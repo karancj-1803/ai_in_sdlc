@@ -1,0 +1,109 @@
+:root {
+  --brand: #2563eb;
+  --brand-dark: #1e40af;
+  --brand-soft: #dbeafe;
+  --text: #172033;
+  --muted: #64748b;
+  --line: #dbe3ef;
+  --surface: #ffffff;
+  --background: #f4f7fb;
+  --success: #15803d;
+  --warning: #a16207;
+  --danger: #b91c1c;
+  --radius: 10px;
+  --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+* { box-sizing: border-box; }
+html { font-family: Segoe UI, Arial, sans-serif; color: var(--text); background: var(--background); }
+body { margin: 0; min-height: 100vh; }
+a { color: var(--brand); }
+.skip-link { position: absolute; left: -9999px; }
+.skip-link:focus { left: 12px; top: 12px; z-index: 1000; background: white; padding: 10px; }
+.app-header { min-height: 64px; display: flex; align-items: center; gap: 24px; padding: 0 32px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.brand { font-weight: 700; font-size: 18px; }
+.brand a { text-decoration: none; color: var(--text); }
+.main-nav { display: flex; gap: 18px; flex: 1; }
+.main-nav a { text-decoration: none; font-size: 14px; }
+.main-nav a:hover { text-decoration: underline; }
+.user-menu { display: flex; gap: 12px; font-size: 14px; }
+.page-shell { width: min(1180px, calc(100% - 48px)); margin: 32px auto 64px; }
+.page-header { display: flex; flex-direction: column; margin-bottom: 24px; }
+.page-header h1 { margin: 4px 0 8px; font-size: 32px; }
+.page-description { margin: 0; color: var(--muted); }
+.eyebrow { margin: 0; color: var(--brand); text-transform: uppercase; letter-spacing: 0.08em; font-size: 12px; font-weight: 700; }
+.kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+.kpi-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; box-shadow: var(--shadow); }
+.kpi-label { display: block; color: var(--muted); font-size: 14px; }
+.kpi-value { display: block; margin-top: 8px; font-size: 28px; }
+.dashboard-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; margin-top: 16px; }
+.detail-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+.panel, .form-panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 20px; margin-bottom: 16px; }
+.panel h2 { margin-top: 0; }
+.data-table { width: 100%; border-collapse: collapse; }
+.data-table th, .data-table td { padding: 12px 10px; border-bottom: 1px solid var(--line); text-align: left; }
+.data-table th { color: var(--muted); font-size: 12px; text-transform: uppercase; }
+.data-table tbody tr:hover { background: #f8fafc; }
+.status { display: inline-block; border-radius: 999px; padding: 4px 8px; font-size: 12px; }
+.status.success { background: #dcfce7; color: var(--success); }
+.status.warning { background: #fef3c7; color: var(--warning); }
+.status.danger { background: #fee2e2; color: var(--danger); }
+.status.neutral { background: #e2e8f0; color: var(--muted); }
+.toolbar { display: flex; justify-content: space-between; align-items: end; margin-bottom: 16px; }
+.search-form { display: flex; align-items: end; gap: 10px; }
+.search-form label, .data-form label { display: block; font-weight: 600; margin-bottom: 6px; }
+.search-form input, .search-form select, .data-form input, .data-form select, .data-form textarea { width: 100%; min-height: 40px; border: 1px solid #b9c4d2; border-radius: 6px; padding: 8px 10px; background: white; }
+.data-form { max-width: 620px; }
+.data-form label { margin-top: 14px; }
+.primary-button, .secondary-button { display: inline-block; min-height: 40px; padding: 9px 14px; border-radius: 6px; border: 1px solid var(--brand); text-decoration: none; cursor: pointer; }
+.primary-button { background: var(--brand); color: white; }
+.secondary-button { background: white; color: var(--brand); }
+.validation-summary { border: 1px solid #fecaca; background: #fff1f2; color: #9f1239; border-radius: 6px; padding: 12px; margin: 12px 0; }
+.flash-message { border-radius: 6px; padding: 12px; margin-bottom: 16px; }
+.flash-message.success { background: #dcfce7; color: var(--success); }
+.detail-list { display: grid; grid-template-columns: 160px 1fr; gap: 10px; }
+.detail-list dt { color: var(--muted); }
+.detail-list dd { margin: 0; }
+.empty-state { text-align: center; padding: 64px 20px; }
+.activity-list { list-style: none; padding: 0; margin: 0; }
+.activity-list li { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.login-shell { max-width: 520px; }
+.app-footer { display: flex; justify-content: space-between; padding: 24px 32px; border-top: 1px solid var(--line); background: white; color: var(--muted); }
+.calculation-list { display: grid; grid-template-columns: 1fr 1fr; max-width: 320px; }
+.calculation-list dd { text-align: right; }
+.tab-list { display: flex; gap: 8px; }
+.tab-list a { padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; text-decoration: none; }
+.report-chart { height: 220px; display: flex; align-items: end; gap: 12px; padding: 20px; }
+.report-chart .bar { flex: 1; background: var(--brand-soft); border-radius: 6px 6px 0 0; }
+.error-shell { max-width: 700px; }
+@media (max-width: 900px) {
+  .app-header { align-items: flex-start; flex-wrap: wrap; height: auto; padding: 16px 20px; }
+  .main-nav { order: 3; width: 100%; overflow-x: auto; }
+  .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+  .dashboard-grid, .detail-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .page-shell { width: calc(100% - 24px); }
+  .kpi-grid { grid-template-columns: 1fr; }
+  .toolbar { align-items: stretch; flex-direction: column; gap: 12px; }
+  .search-form { align-items: stretch; flex-direction: column; }
+  .app-footer { flex-direction: column; gap: 8px; }
+}
+/* layout baseline: root colors */
+/* layout baseline: reset */
+/* layout baseline: links */
+/* layout baseline: header */
+/* layout baseline: navigation */
+/* layout baseline: page shell */
+/* layout baseline: headings */
+/* layout baseline: cards */
+/* layout baseline: tables */
+/* layout baseline: status */
+/* layout baseline: toolbar */
+/* layout baseline: forms */
+/* layout baseline: validation */
+/* layout baseline: detail lists */
+/* layout baseline: empty states */
+/* layout baseline: footer */
+/* layout baseline: reports */
+/* layout baseline: responsive tablet */
+/* layout baseline: responsive mobile */

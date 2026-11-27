@@ -1,0 +1,314 @@
+from langgraph.graph import StateGraph, START, END
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import interrupt, Command
+from langgraph.errors import GraphInterrupt
+
+from app.graph.state import AgentState
+from app.utils import log_agent_file, log_agent_terminal
+
+
+def _snapshot_agent_input(agent_name: str, state: AgentState):
+    ticket_id = state.get("ticket_id")
+    if agent_name == "jira_ingestion":
+        return {"ticket_id": ticket_id}
+    if agent_name == "jira_analysis":
+        return {
+            "ticket_id": ticket_id,
+            "jira_raw_data": state.get("jira_raw_data"),
+        }
+    if agent_name == "code_analysis":
+        return {
+            "ticket_id": ticket_id,
+            "jira_raw_data": state.get("jira_raw_data"),
+            "analysis_report": state.get("analysis_report"),
+        }
+    if agent_name == "code_development":
+        return {
+            "ticket_id": ticket_id,
+            "code_analysis_report": state.get("code_analysis_report"),
+            "needs_code_change": state.get("needs_code_change"),
+        }
+    if agent_name == "code_review":
+        return {
+            "ticket_id": ticket_id,
+            "code_patch": state.get("code_patch"),
+        }
+    if agent_name == "stp_preparation":
+        return {
+            "ticket_id": ticket_id,
+            "jira_raw_data": state.get("jira_raw_data"),
+            "analysis_report": state.get("analysis_report"),
+            "issue_scope": state.get("issue_scope"),
+            "review_feedback": state.get("review_feedback"),
+            "decision_reason": state.get("decision_reason"),
+        }
+    if agent_name == "stp_execution":
+        return {
+            "ticket_id": ticket_id,
+            "stp_plan": state.get("stp_plan"),
+        }
+    if agent_name == "jira_closure":
+        return {
+            "ticket_id": ticket_id,
+            "stp_execution_report": state.get("stp_execution_report"),
+            "l3_approval_status": state.get("l3_approval_status"),
+        }
+    if agent_name == "human_approval":
+        return {
+            "ticket_id": ticket_id,
+            "pending_approval": state.get("pending_approval"),
+            "step_outputs": state.get("step_outputs"),
+        }
+    return {"ticket_id": ticket_id}
+
+
+def _snapshot_agent_output(agent_name: str, result):
+    if isinstance(result, Command):
+        update = getattr(result, "update", None) or {}
+        goto = getattr(result, "goto", None)
+        if agent_name == "human_approval":
+            return {
+                "human_decision": update.get("human_decision"),
+                "goto": goto,
+                "update": update,
+            }
+        return {"goto": goto, "update": update}
+
+    if not isinstance(result, dict):
+        return {"result": result}
+
+    if agent_name == "jira_ingestion":
+        return {"jira_raw_data": result.get("jira_raw_data"), "error": result.get("error")}
+    if agent_name == "jira_analysis":
+        return {
+            "analysis_report": result.get("analysis_report"),
+            "issue_scope": result.get("issue_scope"),
+            "route": result.get("route"),
+            "decision_reason": result.get("decision_reason"),
+            "error": result.get("error"),
+        }
+    if agent_name == "code_analysis":
+        return {
+            "code_analysis_report": result.get("code_analysis_report"),
+            "needs_code_change": result.get("needs_code_change"),
+            "route": result.get("route"),
+            "decision_reason": result.get("decision_reason"),
+            "error": result.get("error"),
+        }
+    if agent_name == "code_development":
+        return {"code_patch": result.get("code_patch"), "error": result.get("error")}
+    if agent_name == "code_review":
+        return {"review_feedback": result.get("review_feedback"), "error": result.get("error")}
+    if agent_name == "stp_preparation":
+        return {"stp_plan": result.get("stp_plan"), "error": result.get("error")}
+    if agent_name == "stp_execution":
+        return {"stp_execution_report": result.get("stp_execution_report"), "error": result.get("error")}
+    if agent_name == "jira_closure":
+        return {"jira_closure_status": result.get("jira_closure_status"), "error": result.get("error")}
+    if agent_name == "human_approval":
+        return {"human_decision": result.get("human_decision"), "current_step": result.get("current_step")}
+
+    return {
+        key: value
+        for key, value in result.items()
+        if key not in {"logs", "current_step", "completed_steps", "pending_approval", "approval_next", "error"}
+    }
+
+from app.agents.jira_ingestion import run_jira_ingestion
+from app.agents.jira_analysis import run_jira_analysis
+from app.agents.code_analysis_agent.code_analysis import run_code_analysis
+from app.agents.code_development import run_code_development
+from app.agents.code_review import run_code_review
+from app.agents.stp_preparation import run_stp_preparation
+from app.agents.stp_execution import run_stp_execution
+from app.agents.jira_closure import run_jira_closure
+
+
+def _human_approval_decision(result):
+    if isinstance(result, Command):
+        update = getattr(result, "update", None) or {}
+        if isinstance(update, dict):
+            return update.get("human_decision")
+        return None
+    if isinstance(result, dict):
+        return result.get("human_decision")
+    return None
+
+
+def wrap_agent_node(agent_name: str, node_fn):
+    def wrapped(state: AgentState):
+        ticket_id = state.get("ticket_id")
+        agent_input = _snapshot_agent_input(agent_name, state)
+
+        if agent_name == "human_approval":
+            log_agent_terminal(agent_name, "requested", ticket_id)
+            log_agent_file(agent_name, "requested", ticket_id)
+        else:
+            log_agent_terminal(agent_name, "start", ticket_id)
+            log_agent_file(agent_name, "start", ticket_id, input_data=agent_input)
+        try:
+            result = node_fn(state)
+            if agent_name == "human_approval":
+                decision = _human_approval_decision(result)
+                if decision in {"approved", "rejected"}:
+                    log_agent_terminal(agent_name, decision, ticket_id)
+                    log_agent_file(agent_name, decision, ticket_id)
+                else:
+                    log_agent_terminal(agent_name, "complete", ticket_id)
+                    log_agent_file(agent_name, "end", ticket_id, output_data={"final_output": result})
+                return result
+
+            log_agent_terminal(agent_name, "complete", ticket_id)
+            log_agent_file(agent_name, "end", ticket_id, output_data=_snapshot_agent_output(agent_name, result))
+            return result
+        except GraphInterrupt as exc:
+            if agent_name != "human_approval":
+                log_agent_terminal(agent_name, "complete", ticket_id)
+                log_agent_file(
+                    agent_name,
+                    "end",
+                    ticket_id,
+                    output_data={"final_output": {"interrupted": True, "interrupts": getattr(exc, "interrupts", [])}},
+                )
+            raise
+        except Exception as exc:
+            log_agent_terminal(agent_name, "error", ticket_id, error=str(exc))
+            log_agent_file(agent_name, "error", ticket_id, error=str(exc))
+            raise
+    return wrapped
+
+def route_after_jira_analysis(state: AgentState):
+    issue_scope = state.get("issue_scope")
+    if issue_scope is None:
+        return None
+    return "jira_closure" if str(issue_scope).lower() == "external" else "code_analysis"
+
+
+def route_after_code_analysis(state: AgentState):
+    needs_code_change = state.get("needs_code_change")
+    if needs_code_change is None:
+        return "code_development" if str(state.get("issue_scope") or "application").lower() == "application" else "stp_preparation"
+    return "code_development" if bool(needs_code_change) else "stp_preparation"
+
+
+def normalize_human_decision(value):
+    if value is None:
+        return None
+
+    normalized = str(value).strip().lower()
+    aliases = {
+        "approve": "approved",
+        "approved": "approved",
+        "accept": "approved",
+        "finished": "approved",
+        "complete": "approved",
+        "completed": "approved",
+        "ok": "approved",
+        "okay": "approved",
+        "done": "approved",
+        "reject": "rejected",
+        "rejected": "rejected",
+        "deny": "rejected",
+        "decline": "rejected",
+    }
+    return aliases.get(normalized, normalized if normalized in {"approved", "rejected"} else None)
+
+
+def resolve_approval_target(state: AgentState):
+    pending_approval = state.get("pending_approval")
+
+    if pending_approval == "jira_ingestion":
+        return state.get("approval_next") or "jira_analysis"
+    if pending_approval == "jira_analysis":
+        return route_after_jira_analysis(state) or state.get("approval_next") or "jira_closure"
+    if pending_approval == "code_analysis":
+        return route_after_code_analysis(state) or state.get("approval_next") or "stp_preparation"
+    if pending_approval == "code_development":
+        return state.get("approval_next") or "code_review"
+    if pending_approval == "code_review":
+        return state.get("approval_next") or "stp_preparation"
+    if pending_approval == "stp_preparation":
+        return state.get("approval_next") or "stp_execution"
+    if pending_approval == "stp_execution":
+        return state.get("approval_next") or "jira_closure"
+    if pending_approval == "jira_closure":
+        return END
+
+    approval_next = state.get("approval_next")
+    if approval_next:
+        return approval_next
+    return END
+
+
+def human_approval(state: AgentState):
+    agent_name = state.get("pending_approval")
+    decision = interrupt(
+        {
+            "type": "approval",
+            "ticket_id": state.get("ticket_id"),
+            "agent": agent_name,
+            "output": state.get('step_outputs', {}).get(agent_name)
+        }
+    )
+    decision = normalize_human_decision(decision)
+
+    if decision == 'rejected':
+        return Command(goto=END, update={
+            "human_decision": "rejected",
+            "pending_approval": None,
+            "approval_next": None,
+            "next_nodes": [],
+            "current_step": "human_approval"
+        })
+
+    next_node = resolve_approval_target(state)
+    if next_node in (None, END):
+        return Command(goto=END, update={
+            "human_decision": "approved",
+            "pending_approval": None,
+            "approval_next": None,
+            "next_nodes": [],
+            "current_step": 'completed'
+        })
+    return Command(goto=next_node, update={
+        "human_decision": "approved",
+        "pending_approval": None,
+        "approval_next": None,
+        "next_nodes": [next_node],
+        "current_step": next_node
+    })
+
+def build_sdlc_graph(interrupt_nodes=None):
+    builder = StateGraph(AgentState)
+    
+    # Add Agent Nodes
+    builder.add_node("jira_ingestion", wrap_agent_node("jira_ingestion", run_jira_ingestion))
+    builder.add_node("jira_analysis", wrap_agent_node("jira_analysis", run_jira_analysis))
+    builder.add_node("code_analysis", wrap_agent_node("code_analysis", run_code_analysis))
+    builder.add_node("code_development", wrap_agent_node("code_development", run_code_development))
+    builder.add_node("code_review", wrap_agent_node("code_review", run_code_review))
+    builder.add_node("stp_preparation", wrap_agent_node("stp_preparation", run_stp_preparation))
+    builder.add_node("stp_execution", wrap_agent_node("stp_execution", run_stp_execution))
+    builder.add_node("jira_closure", wrap_agent_node("jira_closure", run_jira_closure))
+    builder.add_node("human_approval", wrap_agent_node("human_approval", human_approval))
+
+    # Approval acts as the routing gate: each step sets `approval_next`, and the
+    # approval node resolves the actual target using the conditional routing logic.
+    builder.add_edge(START, "jira_ingestion")
+    builder.add_edge("jira_ingestion", "human_approval")
+    builder.add_edge("jira_analysis", "human_approval")
+    builder.add_edge("code_analysis", "human_approval")
+    builder.add_edge("code_development", "human_approval")
+    builder.add_edge("code_review", "human_approval")
+    builder.add_edge("stp_preparation", "human_approval")
+    builder.add_edge("stp_execution", "human_approval")
+    builder.add_edge("jira_closure", "human_approval")
+    builder.add_edge("human_approval", END)
+    
+    checkpointer = MemorySaver()
+    
+    compiled_graph = builder.compile(
+        checkpointer=checkpointer,
+    )
+    return compiled_graph
+

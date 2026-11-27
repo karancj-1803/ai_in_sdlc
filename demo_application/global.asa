@@ -1,0 +1,55 @@
+<script language="VBScript" runat="server">
+
+Sub Application_OnStart
+    Application("ApplicationName") = "Classic ASP Demo"
+    Application("ApplicationVersion") = "1.0.0"
+    Application("ActiveSessions") = 0
+    Application("MaintenanceMode") = False
+End Sub
+
+Sub Session_OnStart
+    Session("StartedAt") = Now
+    Session("DisplayName") = ""
+    Session("UserId") = 0
+    Session("Role") = "Guest"
+    Session("Language") = "en-US"
+    Session.Timeout = 30
+    Application.Lock
+    Application("ActiveSessions") = Application("ActiveSessions") + 1
+    Application.UnLock
+End Sub
+
+Sub Session_OnEnd
+    Application.Lock
+    If Application("ActiveSessions") > 0 Then
+        Application("ActiveSessions") = Application("ActiveSessions") - 1
+    End If
+    Application.UnLock
+End Sub
+
+Sub Application_OnEnd
+End Sub
+
+</script>
+<!-- application lifecycle: startup -->
+<!-- application lifecycle: session startup -->
+<!-- application lifecycle: session shutdown -->
+<!-- application lifecycle: application shutdown -->
+<!-- application lifecycle: active session tracking -->
+<!-- application lifecycle: maintenance status -->
+<!-- application lifecycle: application name -->
+<!-- application lifecycle: application version -->
+<!-- application lifecycle: default language -->
+<!-- application lifecycle: session timeout -->
+<!-- application lifecycle: display name -->
+<!-- application lifecycle: user identifier -->
+<!-- application lifecycle: role -->
+<!-- application lifecycle: audit marker -->
+<!-- application lifecycle: telemetry marker -->
+<!-- application lifecycle: cache marker -->
+<!-- application lifecycle: security marker -->
+<!-- application lifecycle: release marker -->
+<!-- application lifecycle: deployment marker -->
+<!-- application lifecycle: environment marker -->
+<!-- application lifecycle: health marker -->
+<!-- application lifecycle: monitoring marker -->

@@ -1,0 +1,94 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  body {
+    @apply antialiased overflow-hidden select-none;
+    background: #f8fafc;
+    color: #0f172a;
+    font-family: 'Google Sans', sans-serif;
+  }
+
+  body.dark {
+    background: #020617;
+    color: #f8fafc;
+  }
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #e2e8f0;
+}
+body.dark ::-webkit-scrollbar-track {
+  background: #090d16;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+}
+body.dark ::-webkit-scrollbar-thumb {
+  background: #1e293b;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+body.dark ::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
+/* n8n React Flow Canvas Styling */
+.react-flow__background {
+  background-color: #f8fafc !important;
+}
+body.dark .react-flow__background {
+  background-color: #0b0f19 !important;
+}
+.react-flow__controls {
+  box-shadow: 0 0 20px rgba(15, 23, 42, 0.1) !important;
+  border-radius: 8px !important;
+  overflow: hidden;
+  border: 1px solid #cbd5e1 !important;
+  background-color: #f8fafc !important;
+}
+body.dark .react-flow__controls {
+  box-shadow: 0 0px 20px rgba(0, 0, 0, 0.5) !important;
+  border: 1px solid #1e293b !important;
+  background-color: #0f172a !important;
+}
+.react-flow__controls-button {
+  background-color: #f8fafc !important;
+  border-bottom: 1px solid #e2e8f0 !important;
+  fill: #475569 !important;
+  color: #475569 !important;
+}
+body.dark .react-flow__controls-button {
+  background-color: #0f172a !important;
+  border-bottom: 1px solid #1e293b !important;
+  fill: #94a3b8 !important;
+  color: #94a3b8 !important;
+}
+.react-flow__controls-button:hover {
+  background-color: #e2e8f0 !important;
+  fill: #0f172a !important;
+}
+body.dark .react-flow__controls-button:hover {
+  background-color: #1e293b !important;
+  fill: #f8fafc !important;
+}
+
+/* Node Handle styling */
+.react-flow__handle {
+  width: 10px !important;
+  height: 10px !important;
+  background: #38bdf8 !important;
+  border: 2px solid #f8fafc !important;
+}
+body.dark .react-flow__handle {
+  border: 2px solid #0f172a !important;
+}

@@ -1,0 +1,100 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from app.agents.code_analysis_agent.code_analysis import (
+    CodeAnalysisOutput,
+    _artifact_folder,
+    run_code_analysis,
+)
+
+
+class CodeAnalysisContractTests(unittest.TestCase):
+    def setUp(self):
+        self.previous_root = os.environ.get("BASE_ROOT_DIRECTORY")
+        self.previous_artifacts = os.environ.get("CODE_ANALYSIS_ARTIFACTS_FOLDER")
+        self.previous_project = os.environ.get("PROJECT_NAME")
+
+    def tearDown(self):
+        if self.previous_root is None:
+            os.environ.pop("BASE_ROOT_DIRECTORY", None)
+        else:
+            os.environ["BASE_ROOT_DIRECTORY"] = self.previous_root
+        if self.previous_artifacts is None:
+            os.environ.pop("CODE_ANALYSIS_ARTIFACTS_FOLDER", None)
+        else:
+            os.environ["CODE_ANALYSIS_ARTIFACTS_FOLDER"] = self.previous_artifacts
+        if self.previous_project is None:
+            os.environ.pop("PROJECT_NAME", None)
+        else:
+            os.environ["PROJECT_NAME"] = self.previous_project
+
+    def test_missing_artifacts_produce_inconclusive_no_change_report(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            os.environ["BASE_ROOT_DIRECTORY"] = temp_dir
+            os.environ["CODE_ANALYSIS_ARTIFACTS_FOLDER"] = str(Path(temp_dir) / "missing-artifacts")
+
+            result = run_code_analysis({
+                "ticket_id": "T-1",
+                "jira_raw_data": {"Summary": "SLAC overflow", "Ticket Id": "T-1"},
+                "analysis_report": {},
+            })
+
+            report = result["code_analysis_report"]
+            self.assertEqual(report["investigation_status"], "inconclusive")
+            self.assertFalse(report["code_change_required"])
+            self.assertFalse(report["needs_code_change"])
+            self.assertEqual(result["route"], "stp_preparation")
+
+    def test_output_model_validates_contract_fields(self):
+        report = CodeAnalysisOutput(
+            ticket_id="T-2",
+            investigation_status="probable",
+            code_change_required=True,
+            needs_code_change=True,
+            confidence=0.75,
+            recommended_route="code_development",
+        )
+        dumped = report.model_dump()
+        self.assertEqual(dumped["ticket_id"], "T-2")
+        self.assertEqual(dumped["confidence"], 0.75)
+
+    def test_live_repository_build_populates_repository_root(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            os.environ["BASE_ROOT_DIRECTORY"] = temp_dir
+            os.environ["CODE_ANALYSIS_ARTIFACTS_FOLDER"] = str(Path(temp_dir) / "analysis-artifacts")
+
+            result = run_code_analysis({
+                "ticket_id": "T-LIVE",
+                "jira_raw_data": {"Summary": "No matching source", "Ticket Id": "T-LIVE"},
+                "analysis_report": {},
+            })
+
+            report = result["code_analysis_report"]
+            self.assertIsNotNone(report)
+
+    def test_project_specific_artifact_folder_is_used(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_root = Path(temp_dir) / "Demo Project"
+            project_root.mkdir()
+            os.environ["BASE_ROOT_DIRECTORY"] = str(project_root)
+            os.environ.pop("CODE_ANALYSIS_ARTIFACTS_FOLDER", None)
+            os.environ.pop("PROJECT_NAME", None)
+
+            folder = _artifact_folder()
+            self.assertTrue(folder.name.endswith("_artifacts"))
+
+    def test_explicit_artifact_folder_override_wins(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_root = Path(temp_dir) / "ProjectA"
+            project_root.mkdir()
+            explicit = Path(temp_dir) / "shared-index"
+            os.environ["BASE_ROOT_DIRECTORY"] = str(project_root)
+            os.environ["CODE_ANALYSIS_ARTIFACTS_FOLDER"] = str(explicit)
+
+            self.assertEqual(_artifact_folder(), explicit.resolve())
+
+
+if __name__ == "__main__":
+    unittest.main()

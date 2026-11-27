@@ -1,0 +1,302 @@
+import os
+from pathlib import Path
+from typing import Dict, List, Literal
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from langgraph.types import Command
+from uuid import uuid4
+
+from app.graph.state import AgentState
+from app.graph.workflow import build_sdlc_graph, normalize_human_decision
+from app.utils import configure_terminal_logging, reset_ticket_log_file
+
+from app.agents.jira_analysis import run_jira_analysis
+from app.agents.code_development import CodingAgent, PatchProposal
+
+configure_terminal_logging()
+
+WORKFLOW_ORDER: List[str] = [
+    "jira_ingestion",
+    "jira_analysis",
+    "code_analysis",
+    "code_development",
+    "code_review",
+    "stp_preparation",
+    "stp_execution",
+    "jira_closure",
+]
+
+app = FastAPI(
+    title="SDLC Workflow Orchestrator API",
+    description="Multi-Agent SDLC Automation System with LangGraph & FastAPI",
+    version="1.0.0",
+)
+
+# Enable CORS for React frontend (Vite default localhost:5173)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+graph = build_sdlc_graph()
+ATTACHMENTS_DIR = (Path(__file__).resolve().parent / "attachments").resolve()
+ATTACHMENTS_DIR.mkdir(exist_ok=True, parents=True)
+app.mount(
+    "/attachments", StaticFiles(directory=str(ATTACHMENTS_DIR)), name="attachments"
+)
+
+STP_OUTPUT_DIR = (Path(__file__).resolve().parent / "agents" / "Output").resolve()
+STP_OUTPUT_DIR.mkdir(exist_ok=True, parents=True)
+app.mount(
+    "/stp-output", StaticFiles(directory=str(STP_OUTPUT_DIR)), name="stp-output"
+)
+
+
+def _validated_stp_file(filename: str) -> Path:
+    safe_name = Path(filename).name
+    if not safe_name or safe_name != filename or not safe_name.lower().endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="Only generated STP workbook files may be accessed here.")
+
+    target_path = (STP_OUTPUT_DIR / safe_name).resolve()
+    if not target_path.is_file() or not (target_path.parent == STP_OUTPUT_DIR or STP_OUTPUT_DIR in target_path.parents):
+        raise HTTPException(status_code=404, detail="Workbook not found.")
+
+    return target_path
+
+
+@app.get("/stp-output/{filename}")
+async def serve_stp_output(filename: str):
+    target_path = _validated_stp_file(filename)
+    return FileResponse(
+        path=str(target_path),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename=target_path.name,
+        headers={"Content-Disposition": f'attachment; filename="{target_path.name}"'},
+    )
+
+
+@app.get("/stp-preview/{filename}")
+async def preview_stp_output(filename: str):
+    target_path = _validated_stp_file(filename)
+    file_url = f"http://127.0.0.1:8000/stp-output/{target_path.name}"
+    viewer_url = f"https://view.officeapps.live.com/op/embed.aspx?src={file_url}"
+    return HTMLResponse(
+        f"""
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+            <meta charset="utf-8" />
+            <title>STP Workbook Preview</title>
+            <style>
+                body {{ margin: 0; font-family: Arial, sans-serif; background: #0f172a; color: #e2e8f0; }}
+                .topbar {{ display: flex; justify-content: space-between; align-items: center; padding: 12px 18px; background: #111827; border-bottom: 1px solid #334155; }}
+                .title {{ font-size: 14px; font-weight: 600; }}
+                .link {{ color: #67e8f9; text-decoration: none; font-size: 12px; }}
+                iframe {{ width: 100%; height: calc(100vh - 58px); border: 0; background: white; }}
+            </style>
+        </head>
+        <body>
+            <div class="topbar">
+                <div class="title">STP Workbook Preview: {target_path.name}</div>
+                <a class="link" href="{file_url}" target="_blank" rel="noreferrer">Download workbook</a>
+            </div>
+            <iframe src="{viewer_url}" title="STP Workbook Preview"></iframe>
+        </body>
+        </html>
+        """
+    )
+
+
+class ApproveWorkflowRequest(BaseModel):
+    ticket_id: str
+    thread_id: str | None = None
+    decision: Literal["approved", "approve", "rejected", "reject"]
+    approval_text: str | None = None
+    jira_ingestion_edits: Dict[str, object] | None = None
+    jira_analysis_edits: Dict[str, object] | None = None
+
+
+def apply_approved_code_patch(current_values: Dict[str, object], ticket_id: str) -> Dict[str, object]:
+    code_patch = current_values.get("code_patch")
+    code_analysis_report = current_values.get("code_analysis_report")
+
+    if not isinstance(code_patch, dict):
+        raise HTTPException(status_code=409, detail="Code Development patch is missing from workflow state.")
+    if code_patch.get("patch_applied") is True:
+        return code_patch
+
+    patch_data = code_patch.get("patch")
+    patched_files = code_patch.get("patched_files")
+    if not isinstance(patch_data, dict):
+        raise HTTPException(status_code=409, detail="Approved patch proposal is missing.")
+    if not isinstance(patched_files, list) or not patched_files:
+        raise HTTPException(status_code=409, detail="Approved patch target file is missing.")
+
+    target_entry = patched_files[0]
+    if not isinstance(target_entry, dict) or not isinstance(target_entry.get("file_path"), str):
+        raise HTTPException(status_code=409, detail="Approved patch target file is invalid.")
+
+    report = code_analysis_report if isinstance(code_analysis_report, dict) else {}
+    repo_root_value = report.get("repo_root") or report.get("repository_root")
+    if not isinstance(repo_root_value, str) or not repo_root_value.strip():
+        repo_root_value = os.getenv("BASE_ROOT_DIRECTORY")
+    if not isinstance(repo_root_value, str) or not repo_root_value.strip():
+        raise HTTPException(status_code=409, detail="Application root is not configured.")
+
+    repo_root = Path(repo_root_value).expanduser().resolve()
+    target_path = Path(str(target_entry["file_path"])).expanduser()
+    if not target_path.is_absolute():
+        target_path = repo_root / target_path
+    target_path = target_path.resolve()
+
+    try:
+        target_path.relative_to(repo_root)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Approved patch target is outside the application root.")
+
+    if not target_path.is_file():
+        raise HTTPException(status_code=404, detail="Approved patch target file was not found.")
+
+    try:
+        patch = PatchProposal.model_validate(patch_data)
+        application_result = CodingAgent().apply_patch(
+            target_path,
+            patch,
+            backup_root=repo_root / "backup",
+            ticket_id=ticket_id,
+            repo_root=repo_root,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=f"Patch application failed: {exc}")
+
+    updated_patch = dict(code_patch)
+    updated_patch.update(application_result)
+    updated_patch["status"] = "APPLIED"
+    updated_patch["patched_file"] = str(target_path)
+    return updated_patch
+
+
+@app.get("/")
+def read_root():
+    return {
+        "status": "online",
+        "system": "SDLC Agentic AI Orchestrator",
+        "version": "1.0.0",
+        "docs_url": "/docs",
+    }
+
+
+@app.get("/api/v1/{ticket_id}")
+def run_agentic_workflow(ticket_id: str):
+    reset_ticket_log_file(ticket_id)
+    state = {"ticket_id": ticket_id}
+    thread_id = str(uuid4())
+    config = {
+        "configurable": {
+            "thread_id": thread_id,
+        }
+    }
+    result = graph.invoke(state, config=config)
+    result["thread_id"] = thread_id
+    result["ticket_id"] = ticket_id
+    return result
+
+
+@app.post("/api/v1/approve")
+def approve_workflow(req: ApproveWorkflowRequest):
+    normalized_decision = normalize_human_decision(req.approval_text) or normalize_human_decision(req.decision)
+    if normalized_decision is None:
+        raise ValueError(f"Unsupported approval decision: {req.decision}")
+
+    thread_id = req.thread_id or req.ticket_id
+    config = {
+        "configurable": {
+            "thread_id": thread_id,
+        }
+    }
+
+    update_payload = {}
+
+    current_state = graph.get_state(config)
+    current_values = current_state.values or {}
+
+    if normalized_decision == "approved" and current_values.get("pending_approval") == "code_development":
+        applied_patch = apply_approved_code_patch(current_values, req.ticket_id)
+        existing_step_outputs = dict(current_values.get("step_outputs") or {})
+        existing_step_outputs["code_development"] = applied_patch
+        update_payload["code_patch"] = applied_patch
+        update_payload["step_outputs"] = existing_step_outputs
+    if req.jira_ingestion_edits:
+        current_state = graph.get_state(config)
+        existing_raw_data = dict((current_state.values or {}).get("jira_raw_data") or {})
+        merged_raw_data = {**existing_raw_data, **req.jira_ingestion_edits}
+        update_payload["jira_raw_data"] = merged_raw_data
+
+    if req.jira_analysis_edits:
+        current_state = graph.get_state(config)
+        current_values = current_state.values or {}
+        existing_report = dict(current_values.get("analysis_report") or {})
+
+        nested_keys = (
+            "issue_summary",
+            "evidence_analysis",
+            "documentation_insights",
+            "root_cause_analysis",
+            "recommended_action",
+            "verification_plan",
+            "jira_decision",
+            "llm_usage",
+        )
+
+        merged_report = {
+            **existing_report,
+            **req.jira_analysis_edits,
+        }
+        for key in nested_keys:
+            if key in req.jira_analysis_edits:
+                edited_value = req.jira_analysis_edits[key]
+                existing_value = existing_report.get(key)
+                if isinstance(edited_value, dict) and isinstance(existing_value, dict):
+                    merged_nested = {**existing_value, **edited_value}
+                    if key == "root_cause_analysis" and isinstance(existing_value.get("confidence"), dict) and isinstance(edited_value.get("confidence"), dict):
+                        merged_nested["confidence"] = {**existing_value["confidence"], **edited_value["confidence"]}
+                    merged_report[key] = merged_nested
+
+        jira_decision = merged_report.get("jira_decision") or {}
+        issue_scope = jira_decision.get("issue_scope") or current_values.get("issue_scope")
+        route = jira_decision.get("route") or current_values.get("route")
+        decision_reason = jira_decision.get("decision_reason") or current_values.get("decision_reason")
+
+        if issue_scope not in {"application", "external"}:
+            issue_scope = current_values.get("issue_scope") or "application"
+        if route not in {"code_analysis", "jira_closure"}:
+            route = "jira_closure" if issue_scope == "external" else "code_analysis"
+
+        existing_step_outputs = dict(current_values.get("step_outputs") or {})
+        existing_step_outputs["jira_analysis"] = merged_report
+
+        update_payload["analysis_report"] = merged_report
+        update_payload["step_outputs"] = existing_step_outputs
+        update_payload["issue_scope"] = issue_scope
+        update_payload["route"] = route
+        update_payload["decision_reason"] = decision_reason
+        update_payload["approval_next"] = route
+
+    command = Command(resume=normalized_decision, update=update_payload) if update_payload else Command(resume=normalized_decision)
+    result = graph.invoke(command, config=config)
+    result["thread_id"] = thread_id
+    result["ticket_id"] = req.ticket_id
+    return result
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("app.main:app", reload=True)

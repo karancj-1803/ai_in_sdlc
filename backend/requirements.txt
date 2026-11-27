@@ -1,0 +1,28 @@
+# Core web/app
+fastapi>=0.110.0
+uvicorn>=0.28.0
+pydantic>=2.6.0
+python-multipart>=0.0.9
+
+# LLM / agent orchestration
+langgraph>=0.0.30
+langchain-core>=0.1.30
+langchain-openai>=0.2.0
+langchain-google-genai>=2.0.0
+langchain-anthropic>=0.3.0
+langchain-groq>=0.3.0
+google-generativeai>=0.8.3
+
+# Help portal / RAG utilities
+beautifulsoup4>=4.12.0
+playwright>=1.45.0
+python-dotenv>=1.0.0
+requests>=2.31.0
+langchain-text-splitters>=0.2.0
+sentence-transformers>=2.7.0
+tqdm>=4.66.0
+qdrant-client>=1.12.0
+rank-bm25>=0.2.2
+
+# Optional dev/test tooling
+pytest>=8.0.0
