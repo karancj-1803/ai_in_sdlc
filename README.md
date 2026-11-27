@@ -1,369 +1,443 @@
 # SDLC Workflow Orchestrator
 
-A React + FastAPI + LangGraph prototype for automating the software development lifecycle from Jira ticket intake to UAT closure. The application simulates an autonomous multi-agent pipeline that ingests a ticket, analyzes requirements, evaluates code impact, generates a patch or test plan, executes validation, and closes the loop in Jira.
+A full-stack demonstration platform that takes a Jira ticket through an automated, human-assisted software delivery workflow. It combines a React workflow dashboard, a FastAPI API, LangGraph orchestration, Jira integration, repository analysis, code patch proposals, test-plan generation, and guided approval checkpoints.
 
-## Overview
+## What the application does
 
-This project demonstrates an AI-driven SDLC orchestration workflow with the following stages:
+The application is designed to reduce the repetitive work involved in moving a Jira issue from intake to UAT readiness.
 
-1. Jira Ingestion Agent
-2. Jira Analysis Agent
-3. Code Analysis Agent
-4. Code Development Agent
-5. Code Review Agent
-6. STP Preparation Agent
-7. STP Execution Agent
-8. Jira Closure Agent
+A typical run follows these stages:
 
-The application is built as a full-stack system:
+1. **Jira Ingestion** - retrieves the issue, description, comments, status, and supported attachments from Jira.
+2. **Jira Analysis** - converts the issue into a structured analysis containing scope, requirements, evidence, root-cause ideas, and a recommended route.
+3. **Code Analysis** - searches the configured application repository and determines whether the issue is application-related or external and whether code changes are likely.
+4. **Code Development** - creates a patch proposal and, after approval, can apply the patch to an approved target file with a backup.
+5. **Code Review** - provides review feedback for the proposed change.
+6. **STP Preparation** - generates a Software Test Plan and test cases, including an Excel workbook for STP execution.
+7. **STP Execution** - creates an execution report for the generated test plan.
+8. **Jira Closure** - produces a final workflow summary and closure result.
 
-- Frontend: React + Vite + Tailwind CSS
-- Backend: FastAPI
-- Orchestration: LangGraph
-- Workflow behavior: Human-in-the-loop (HITL) and auto-pilot modes
+The workflow pauses after agent stages for human review. Users can inspect generated artifacts, edit supported Jira analysis or ingestion data, approve or reject a stage, and resume execution.
 
----
+## Routing behavior
 
-## Product vision
+The Jira analysis node identifies whether an issue is:
 
-The core idea is to reduce manual SDLC effort by automating the path from Jira issue to release readiness.
+- **application-related** - continues to code analysis and, when required, code development;
+- **external** - routes directly to Jira closure.
 
-The intended flow is:
+The code-analysis node decides whether a code change is required. If it is required, the graph runs code development and code review. Otherwise, it routes directly to STP preparation.
 
-- User provides a Jira ticket ID
-- Jira Ingestion Agent fetches the ticket details
-- Jira Analysis Agent interprets the requirement and generates an analysis report
-- Code Analysis Agent decides whether a code change is required
-- If needed, Code Development Agent creates a patch
-- Code Review Agent validates the patch
-- STP Preparation Agent creates a Software Test Plan
-- STP Execution Agent runs the validation flow
-- Jira Closure Agent updates the ticket status and marks execution as ready for UAT
+## Human-in-the-loop approvals
 
-The system also supports two execution modes:
+Workflow execution is checkpoint-based:
 
-- Step-by-step HITL: pause after each node for manual approval
-- Auto-pilot: run continuously, only stopping at the final approval gate
+- After Jira ingestion
+- After Jira analysis
+- After code analysis
+- After code development
+- After code review
+- After STP preparation
+- After STP execution
+- After Jira closure
 
----
+An approval resumes the workflow. A rejection ends the current workflow run.
 
-## Repository structure
+Approved code patches are applied only after confirmation and only when the target file is contained within `BASE_ROOT_DIRECTORY`.
+
+## Technology stack
+
+### Backend
+
+- Python 3.11 or newer
+- FastAPI
+- LangGraph
+- Pydantic
+- LangChain provider integrations
+- Google, OpenAI, Azure OpenAI, Anthropic, or Groq models
+- Jira REST API
+- python-dotenv
+- Playwright and Beautiful Soup for optional help-portal crawling
+- Sentence Transformers and Qdrant for optional help-portal RAG
+- openpyxl and Excel workbook support for STP outputs
+
+### Frontend
+
+- React 19
+- Vite 8
+- Tailwind CSS 4
+- React Flow
+- Lucide React
+- React Markdown
+
+## Repository layout
 
 ```text
 jira-agent-main/
-├── archive/                 # Legacy implementation retained for reference
 ├── backend/
-│   ├── app/                 # FastAPI application and agents
-│   ├── data/runtime/        # Generated runtime data (ignored by Git)
-│   ├── scripts/             # Manual diagnostics and maintenance scripts
-│   ├── tests/               # Backend test suite
-│   ├── .env.example
+│   ├── app/
+│   │   ├── agents/                 # Jira, code, STP, review, and closure agents
+│   │   ├── graph/                  # LangGraph state and workflow construction
+│   │   ├── help_portal/            # Help-portal crawling and RAG components
+│   │   └── main.py                 # FastAPI entry point and REST endpoints
+│   ├── scripts/                    # Manual reports and probe utilities
+│   ├── tests/                      # Backend automated tests
 │   ├── pyproject.toml
 │   └── requirements.txt
-├── demo_application/        # Classic ASP demo application
-├── docs/                    # Product and repository documentation
-├── fixtures/jira/           # Jira issue fixtures
-├── frontend/                # React/Vite interface
-├── scripts/                 # Repository-level utilities
-├── .env.example
+├── demo_application/               # Classic ASP application used for demonstrations
+├── docs/                           # Product documentation and repository overview
+├── fixtures/jira/                  # Representative Jira issue fixtures
+├── frontend/
+│   ├── src/components/             # React workflow and inspector components
+│   ├── src/App.jsx                 # Main workflow UI
+│   └── package.json
+├── .env.example                    # Non-sensitive configuration template
 ├── .gitignore
 └── README.md
 ```
 
-Generated logs, reports, indexes, databases, backups, and crawler data belong in ignored runtime locations and must not be committed.
+Runtime logs, reports, indexes, databases, backups, crawler output, downloaded attachments, and generated STP files should remain local and must not be committed.
 
----
+## Prerequisites
 
-## Backend architecture
+Before starting, install:
 
-### FastAPI server
-The main backend application is created in [backend/app/main.py](backend/app/main.py). It:
+- Python 3.11 or newer
+- Node.js 20 or newer
+- npm
+- Git
+- Access to Jira, where live Jira integration is required
+- An API key for at least one supported LLM provider
 
-- creates the FastAPI app
-- enables CORS for frontend communication
-- includes the SDLC router
-- exposes a health endpoint at `/`
+Windows PowerShell commands are shown below. They can be adapted for Linux or macOS.
 
-### Workflow orchestration
-The orchestrator is built in [backend/app/graph/workflow.py](backend/app/graph/workflow.py) using LangGraph.
+## Initial setup
 
-Workflow behavior:
+Clone the repository and open the project directory:
 
-- Flow starts at Jira Ingestion
-- Continues through Jira Analysis and Code Analysis
-- Branches after Code Analysis
-  - if code change is needed, run Code Development and Code Review
-  - always continue with STP Preparation
-- Converges at STP Execution
-- Ends with Jira Closure
-
-This is implemented as a directed graph with conditional branching and interrupt points for human approval.
-
-### State model
-The workflow state is defined in [backend/app/graph/state.py](backend/app/graph/state.py). It tracks:
-
-- ticket metadata
-- workflow mode
-- approved steps
-- logs
-- completed steps
-- per-node step outputs
-- current step
-- branch decisions like `needs_code_change`
-
-This keeps each execution session consistent and allows the frontend to render live progress.
-
-### API endpoints
-The API surface is defined in [backend/app/api/endpoints.py](backend/app/api/endpoints.py). It provides:
-
-- `POST /api/sdlc/start` to start a workflow with a ticket ID and mode
-- `GET /api/sdlc/state/{thread_id}` to read workflow status
-- `POST /api/sdlc/step/approve` to advance a paused workflow
-- `GET /api/sdlc/nodes` to return static graph metadata for the UI
-
----
-
-## Agent layer
-
-### 1. Jira Ingestion Agent
-File: [backend/app/agents/jira_ingestion.py](backend/app/agents/jira_ingestion.py)
-
-Responsibilities:
-
-- fetches the Jira issue through the Jira REST API
-- handles Atlassian Document Format (ADF) descriptions
-- extracts key issue metadata
-- falls back to a generated synthetic ticket payload if Jira config is missing
-
-This is the integration point for real Jira data.
-
-### 2. Jira Analysis Agent
-File: [backend/app/agents/jira_analysis.py](backend/app/agents/jira_analysis.py)
-
-Responsibilities:
-
-- transforms ticket data into a structured analysis report
-- identifies functional and non-functional requirements
-- highlights edge cases and suggested actions
-
-### 3. Code Analysis Agent
-File: [backend/app/agents/code_analysis.py](backend/app/agents/code_analysis.py)
-
-Responsibilities:
-
-- determine whether the issue requires code changes
-- identify likely files impacted
-- produce a code impact assessment
-
-This node is central to the workflow decision tree.
-
-### 4. Code Development Agent
-File: [backend/app/agents/code_development.py](backend/app/agents/code_development.py)
-
-Responsibilities:
-
-- create a code patch summary
-- list patch targets and diffs
-- produce a development artifact for review
-
-### 5. Code Review Agent
-File: [backend/app/agents/code_review.py](backend/app/agents/code_review.py)
-
-Responsibilities:
-
-- validate generated code
-- check for basic syntax/lint/security quality
-- return pass/fail review feedback
-
-### 6. STP Preparation Agent
-File: [backend/app/agents/stp_preparation.py](backend/app/agents/stp_preparation.py)
-
-Responsibilities:
-
-- design a software test plan
-- create test cases and expected results
-- specify the validation environment
-
-### 7. STP Execution Agent
-File: [backend/app/agents/stp_execution.py](backend/app/agents/stp_execution.py)
-
-Responsibilities:
-
-- simulate execution of the test plan
-- record pass/fail metrics
-- set the approval gate to wait for L3 action
-
-### 8. Jira Closure Agent
-File: [backend/app/agents/jira_closure.py](backend/app/agents/jira_closure.py)
-
-Responsibilities:
-
-- generate tickets closure/update notes
-- transition issue status toward UAT readiness
-- document completion summary
-
----
-
-## Frontend architecture
-
-### Main app shell
-File: [frontend/src/App.jsx](frontend/src/App.jsx)
-
-This file is the user-facing orchestration screen. It includes:
-
-- workflow state management
-- node status synchronization with backend state
-- start workflow logic
-- approve-and-advance workflow logic
-- node selection and inspection
-- live execution logging integration
-
-### Landing page
-File: [frontend/src/components/HeroLanding.jsx](frontend/src/components/HeroLanding.jsx)
-
-This component provides the “launch screen” with:
-
-- ticket ID input
-- workflow mode selection
-- quick-start UI for demo use
-- polished branding for the autonomous SDLC concept
-
-### Header controls
-File: [frontend/src/components/HeaderBar.jsx](frontend/src/components/HeaderBar.jsx)
-
-This component provides:
-
-- ticket ID editing
-- HITL vs Auto-Pilot toggle
-- restart pipeline button
-- workflow state display
-
-### Node visualization
-File: [frontend/src/components/AgentNodeCard.jsx](frontend/src/components/AgentNodeCard.jsx)
-
-This component renders each workflow node with:
-
-- badge status (pending, running, paused, completed, skipped)
-- icon mapping
-- conditional branch styling
-- node handles for the workflow graph
-
-### Node details panel
-File: [frontend/src/components/NodeInspectorSidebar.jsx](frontend/src/components/NodeInspectorSidebar.jsx)
-
-This is a key product feature because it lets the user inspect the artifact generated by each node and optionally modify it before approval.
-
-It contains:
-
-- JSON artifact viewer
-- editable artifact mode
-- status banner
-- approve-and-advance action
-- re-run agent button
-
-### Execution log console
-File: [frontend/src/components/LiveLogFooter.jsx](frontend/src/components/LiveLogFooter.jsx)
-
-This gives users a live operational console with logs for workflow events, status updates, and agent actions.
-
----
-
-## Frontend styling and design system
-
-The UI is styled with Tailwind and supports a dark command-center aesthetic.
-
-Relevant styles:
-
-- [frontend/src/index.css](frontend/src/index.css)
-- [frontend/src/App.jsx](frontend/src/App.jsx)
-
-The product uses a technical, mission-control visual theme designed to feel like an operations dashboard and workflow console.
-
----
-
-## Configuration
-
-The backend expects Jira environment variables configured in a `.env` file.
-
-Example values are provided in [backend/.env.example](backend/.env.example):
-
-```bash
-JIRA_URL=https://your-domain.atlassian.net
-JIRA_EMAIL=your-email@company.com
-JIRA_API_TOKEN=your-atlassian-api-token
+```powershell
+cd C:\path\to\jira-agent-main
+git clone <repository-url>
+cd jira-agent-main
 ```
 
-If these values are not set, the system falls back to a synthetic ticket payload so the workflow can still run in demo mode.
+### 1. Configure the backend environment
 
----
+Copy the environment template into the location used by the application:
 
-## Current maturity level
+```powershell
+Copy-Item .env.example .env
+```
 
-This project is best classified as a product prototype or workflow demo.
+The backend loads environment variables through `python-dotenv`. Populate `.env` with values appropriate for the Jira instance and selected LLM provider.
 
-### Strengths
+Never commit `.env`, API keys, Jira credentials, passwords, generated tokens, or internal hostnames.
 
-- strong product story
-- clear workflow decomposition
-- working multi-stage orchestration
-- polished UI for demo storytelling
-- active-state graph with HITL approval points
+### 2. Configure Jira
 
-### Gaps
+Jira Cloud using basic authentication:
 
-- agent logic is mostly static/mock rather than true AI-driven behavior
-- no real repo integration
-- no database or persistent job tracking
-- no authentication/authorization
-- no production-grade release/deployment integration
-- no real end-to-end automated test execution against a target environment
+```dotenv
+JIRA_AUTH_MODE=basic
+JIRA_DOMAIN=https://your-domain.atlassian.net
+JIRA_EMAIL=you@example.com
+JIRA_TOKEN=your-jira-api-token
+```
 
----
+Jira Server or Data Center using bearer authentication:
 
-## Suggested next steps
+```dotenv
+JIRA_AUTH_MODE=bearer
+JIRA_DOMAIN=https://jira.example.internal
+JIRA_TOKEN=your-bearer-token
+JIRA_EMAIL=
+```
 
-1. Integrate real LLM or agent frameworks for each stage
-2. Connect to real Jira, GitHub/GitLab, and CI/CD APIs
-3. Add persistent workflow storage with jobs and history
-4. Add auth/authorization and user roles
-5. Replace simulated test execution with actual service validation
-6. Add deployment gates and release approval workflows
-7. Add observability, telemetry, and run analytics
+The Jira domain must be the base URL without a `/rest/api/2/issue/...` suffix.
 
----
+The ingestion node retrieves REST API issue data and downloads HTTPS attachments only when the attachment host matches the configured Jira domain.
 
-## How to run locally
+### 3. Configure an LLM provider
 
-### Backend
+Choose one provider and set its matching key:
 
-```bash
+```dotenv
+API_PROVIDER=google
+LLM_PROVIDER=google
+LLM_MODEL=gemini-2.0-flash
+GOOGLE_API_KEY=your-google-api-key
+```
+
+Supported provider environment variables include:
+
+| Provider | Provider setting | API key variable |
+|---|---|---|
+| OpenAI | `openai` | `OPENAI_API_KEY` |
+| Azure OpenAI | `azure` | `AZURE_OPENAI_API_KEY` |
+| Google Gemini | `google` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` |
+| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` |
+| Groq | `groq` | `GROQ_API_KEY` |
+
+Azure OpenAI also requires:
+
+```dotenv
+AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com
+AZURE_OPENAI_DEPLOYMENT=your-deployment-name
+AZURE_OPENAI_API_VERSION=2024-02-01
+```
+
+STP preparation uses `STP_PREPARATION_AGENT_API_KEY` when configured. Otherwise, keep the STP and provider configuration consistent with the Google setup described in `.env.example`.
+
+### 4. Configure repository and code-analysis access
+
+Set the root of the application repository that the code-analysis and patch agents must inspect:
+
+```dotenv
+BASE_ROOT_DIRECTORY=C:\path\to\application-repository
+CODE_ANALYSIS_ARTIFACTS_FOLDER=
+CODE_ANALYSIS_MAX_STEPS=8
+CODE_ANALYSIS_PROPOSE_FIX=true
+PROJECT_NAME=your-project-name
+```
+
+`BASE_ROOT_DIRECTORY` must point to the local source repository containing the code for the Jira issue. For the included demonstration, this can point to `demo_application`:
+
+```dotenv
+BASE_ROOT_DIRECTORY=C:\path\to\jira-agent-main\demo_application
+```
+
+Generated patch backups are stored below the configured repository root.
+
+### 5. Configure optional help-portal RAG features
+
+These settings are needed only when using the help-portal crawler or RAG integration:
+
+```dotenv
+HELP_PORTAL_BASE_URL=https://help.example.internal
+DETAIL_PAGE_URL=https://help.example.internal/detail-page
+HELP_PORTAL_USERNAME=your-username
+HELP_PORTAL_PASSWORD=your-password
+EMBEDDING_MODEL_URL=sentence-transformers/all-MiniLM-L6-v2
+QDRANT_URL=
+QDRANT_COLLECTION_NAME=help_portal_knowledge_with_url
+```
+
+An empty or local Qdrant configuration may require a locally running Qdrant instance. Download browser binaries when Playwright is used:
+
+```powershell
 cd backend
-pip install -r requirements.txt
+python -m playwright install chromium
+```
+
+## Backend setup
+
+Create and activate a virtual environment:
+
+```powershell
+cd backend
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+Start the API server:
+
+```powershell
 python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-### Frontend
+Useful backend URLs:
 
-```bash
+- API root: <http://127.0.0.1:8000/>
+- Swagger UI: <http://127.0.0.1:8000/docs>
+- ReDoc: <http://127.0.0.1:8000/redoc>
+
+The server creates an in-memory LangGraph checkpoint store. Restarting the backend clears active workflow state, so this setup is intended for local development rather than durable production use.
+
+## Frontend setup
+
+Open a second terminal:
+
+```powershell
 cd frontend
 npm install
 npm run dev
 ```
 
-Then open the frontend in the browser, typically at:
+Open <http://localhost:5173>.
 
-- http://localhost:5173
+The Vite configuration proxies `/api` requests to `http://127.0.0.1:8000`. The frontend also uses direct localhost backend URLs for workflow requests.
 
-The frontend is already configured to proxy requests to the backend.
+To produce a frontend build:
 
----
+```powershell
+npm run build
+npm run preview
+```
 
-## E2E smoke test
+## Running the application
 
-A simple end-to-end flow script is included in [backend/test_e2e_flow.py](backend/test_e2e_flow.py). It starts the workflow, advances through the graph, and prints the final state and logs.
+1. Start the backend.
+2. Start the frontend.
+3. Open the React application.
+4. Enter a valid Jira ticket ID, such as `DEMO-101` or an issue from the configured Jira instance.
+5. Start the workflow.
+6. Inspect each paused stage in the node sidebar.
+7. Edit supported Jira ingestion or analysis fields when needed.
+8. Approve or reject each stage to advance or end the workflow.
+9. Download or preview generated STP Excel files when available.
 
----
+The workflow may stop with an error if required Jira or provider credentials are missing.
 
-## Conclusion
+## REST API
 
-This repository is a strong concept demonstration for an autonomous SDLC workflow orchestration system. It transforms a standard ticket-driven engineering lifecycle into a visual, guided, and controllable AI workflow. While the current implementation is a prototype, its architecture and UX are a solid foundation for a real enterprise-grade SDLC copilot product.
+### Start a workflow
+
+```http
+GET /api/v1/{ticket_id}
+```
+
+Example:
+
+```powershell
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/v1/DEMO-101"
+```
+
+The response includes the ticket ID, LangGraph thread ID, workflow state, step outputs, and pending approval information.
+
+### Approve or reject a workflow stage
+
+```http
+POST /api/v1/approve
+Content-Type: application/json
+```
+
+Example:
+
+```json
+{
+  "ticket_id": "DEMO-101",
+  "thread_id": "your-thread-id",
+  "decision": "approved",
+  "approval_text": null,
+  "jira_ingestion_edits": null,
+  "jira_analysis_edits": null
+}
+```
+
+Supported decisions include `approved`, `approve`, `rejected`, and `reject`.
+
+### STP preview and download
+
+```text
+GET /stp-output/{filename}
+GET /stp-preview/{filename}
+```
+
+STP filename access is restricted to generated `.xlsx` files located in the configured STP output directory.
+
+## Demo application
+
+The `demo_application/` directory contains a Classic ASP application and SQL scripts. It provides a realistic local target for code analysis and patch demonstrations.
+
+Database setup:
+
+- Create a SQL Server database named `DemoClassicAsp`.
+- Execute `demo_application/database/schema.sql`.
+- Execute `demo_application/database/seed.sql`.
+- Update `demo_application/includes/config.inc` if SQL Server Express is not running on `localhost\SQLEXPRESS` or Windows authentication is unavailable.
+
+The demo application is a separate test target and is not required to run the FastAPI or React interface.
+
+## Testing
+
+Run backend tests from the `backend` directory:
+
+```powershell
+cd backend
+pytest
+```
+
+Run the lint and frontend build checks:
+
+```powershell
+cd frontend
+npm run lint
+npm run build
+```
+
+Tests cover workflow contracts, Jira ingestion, Jira analysis, code analysis and development, STP preparation, help-portal components, and repository search behavior.
+
+## Generated files and cleanup
+
+Generated runtime paths may include:
+
+- `backend/logs/`
+- `backend/data/runtime/`
+- `backend/app/attachments/`
+- `backend/app/agents/Output/`
+- `backend/app/help_portal/output/`
+- `backend/app/help_portal/qdrant_db/`
+- `backend/app/help_portal/crawler_logs.txt`
+- `backend/app/agents/code_analysis_agent/artifacts/`
+- `backend/app/agents/code_analysis_agent/outputs/`
+
+Review these directories before publishing artifacts. STP workbooks and Jira logs can contain issue descriptions, internal hostnames, ticket identifiers, test details, or downloaded documents.
+
+## Security recommendations
+
+- Store credentials only in ignored environment files or a secret manager.
+- Restrict CORS and add authentication before exposing the API outside a trusted development network.
+- Rotate any API key or Jira token that may have been committed or shared.
+- Restrict network access to Jira, LLM providers, Qdrant, and help portals.
+- Review code patches and generated test artifacts before applying or publishing them.
+- Keep generated backups and runtime data outside version control.
+
+## Troubleshooting
+
+### The backend cannot read environment values
+
+Confirm that `.env` is in the repository root or that the variables are set in the current process. Restart the backend after changing environment variables.
+
+### Jira authentication fails
+
+Check:
+
+- `JIRA_AUTH_MODE` is `basic` or `bearer`.
+- Jira Cloud uses `JIRA_EMAIL` plus `JIRA_TOKEN`.
+- Jira Server/Data Center uses `JIRA_TOKEN` with bearer authentication.
+- `JIRA_DOMAIN` is the exact base URL.
+- The account can access the requested issue and attachments.
+
+### No LLM response is produced
+
+Verify:
+
+- `API_PROVIDER` and `LLM_PROVIDER` match.
+- The matching API key variable is populated.
+- `LLM_MODEL` is valid for the provider.
+- STP preparation has `STP_PREPARATION_AGENT_API_KEY` or the required Google key.
+
+### Code analysis cannot find the repository
+
+Verify `BASE_ROOT_DIRECTORY` is an absolute path and points to the repository or application directory that should be inspected.
+
+### The frontend cannot reach the backend
+
+Verify that:
+
+- FastAPI is running on port `8000`.
+- Vite is running on port `5173`.
+- Browser requests are not blocked by firewall or proxy settings.
+
+### An attachment is not downloaded
+
+Only HTTPS URLs with a host matching `JIRA_DOMAIN` are allowed. Confirm the Jira attachment metadata contains a supported HTTPS URL and the Jira account can access it.
+
+## Further documentation
+
+- [Project overview](docs/project_overview.md)
+- [Product requirements](docs/Product_Requirement_Document.txt)
+- [Jira fixture: DEMO-101](fixtures/jira/DEMO-101.md)
+- [Backend configuration example](.env.example)
