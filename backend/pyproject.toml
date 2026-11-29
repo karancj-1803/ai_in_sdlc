@@ -6,3 +6,6 @@ testpaths = ["tests", "app/agents/code_analysis_agent/tests"]
 [tool.ruff]
 line-length = 120
 target-version = "py311"
+
+[tool.pyright]
+extraPaths = ["app/agents/code_review/src"]

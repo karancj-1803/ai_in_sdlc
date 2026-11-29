@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "asp-code-review-agent"
+version = "1.0.0"
+description = "Deterministic and Gemini-assisted review agent for ASP-family code fixes"
+requires-python = ">=3.11"
+dependencies = [
+  "pydantic>=2.8,<3",
+  "google-genai>=1.0,<2",
+  "typer>=0.12,<1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<9"]
+
+[project.scripts]
+asp-review = "code_review_agent.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

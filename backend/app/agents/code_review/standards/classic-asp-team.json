@@ -1,0 +1,29 @@
+{
+  "profile": "classic-asp-team",
+  "blockingRules": [
+    "Do not concatenate Request, Form, QueryString, or session values into SQL; use parameterized ADO queries.",
+    "Validate and close all VBScript, ASP, and XML blocks correctly.",
+    "Guard COM and XML objects with IsObject, Nothing, ParseError, and documentElement checks.",
+    "Close ADODB Recordsets and Connections and set them to Nothing.",
+    "Prevent XXE, XML injection, XPath injection, command injection, authentication bypass, and authorization bypass.",
+    "Do not hardcode credentials or leak sensitive values.",
+    "Validate all user-controlled ASP request values before database, file, XML, or response operations.",
+    "Do not use eval or unsafe innerHTML with unvalidated values."
+  ],
+  "nonBlockingRules": [
+    "Reuse existing utilities, helper methods, logging patterns, and validation conventions.",
+    "Use consistent team naming and folder conventions.",
+    "Keep include references accurate and avoid circular dependencies.",
+    "Provide concise comments and explicit error handling where the existing team style requires it.",
+    "Avoid empty catch or exception handlers."
+  ],
+  "languageRules": {
+    "asp": ["Validate VBScript blocks", "Validate Request and Response values", "Clean up ADO objects", "Use guarded XML dereferences", "Reuse existing utilities"],
+    "inc": ["Validate VBScript blocks", "Guard COM and XML objects", "Check include references", "Reuse existing helpers"],
+    "js": ["Avoid eval and unsafe innerHTML", "Validate inputs", "Handle errors", "Use team naming conventions"],
+    "xml": ["Validate well-formed XML", "Prevent XXE and XML injection", "Validate ParseError and dereferences"],
+    "xsl": ["Prevent unsafe external references", "Validate template structure", "Avoid dynamic XPath injection"],
+    "typescript": ["Avoid unsafe casts", "Handle null and undefined", "Do not leak secrets"],
+    "java": ["Handle exceptions", "Close resources", "Validate nulls and authorization"]
+  }
+}

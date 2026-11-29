@@ -7,6 +7,7 @@ import JiraIngestionMetadata from './JiraIngestionMetadata';
 import JiraAnalysisMetadata from './JiraAnalysisMetadata';
 import CodeAnalysisMetadata from './CodeAnalysisMetadata';
 import CodeDevelopmentMetadata from './CodeDevelopmentMetadata';
+import CodeReviewMetadata from './CodeReviewMetadata';
 import STPPreparationMetadata from './STPPreparationMetadata';
 
 const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, theme }) => {
@@ -152,6 +153,10 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
               ) : nodeId === 'code_development' ? (
                 <div className="max-h-[28rem] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/80 p-3 transition-all duration-300 ease-out transform-gpu dark:border-slate-800 dark:bg-slate-950/60">
                   <CodeDevelopmentMetadata data={artifactData} />
+                </div>
+              ) : nodeId === 'code_review' ? (
+                <div className="max-h-[28rem] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/80 p-3 transition-all duration-300 ease-out transform-gpu dark:border-slate-800 dark:bg-slate-950/60">
+                  <CodeReviewMetadata data={artifactData} />
                 </div>
               ) : nodeId === 'stp_preparation' ? (
                 <div className="max-h-[28rem] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/80 p-3 transition-all duration-300 ease-out transform-gpu dark:border-slate-800 dark:bg-slate-950/60">

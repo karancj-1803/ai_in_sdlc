@@ -95,7 +95,16 @@ backend/caa_result_*.txt
 **/.*.tmp
 
 backend/app/agents/Output/
+backend/app/agents/code_review/examples
 backend/app/attachments/
 backend/app/help_portal/crawler_logs.txt
 backend/app/help_portal/model/
 **/backup/
+
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.pytest_cache/
+reports/*.json
+
