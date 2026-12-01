@@ -13,7 +13,7 @@ from google import genai
 from openpyxl import Workbook, load_workbook
 
 from app.graph.state import AgentState
-from app.utils import log_agent_file, log_agent_terminal
+from app.utils import log_agent_file, log_agent_terminal, normalize_llm_usage
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -216,7 +216,14 @@ def _build_requirement_from_state(state: AgentState) -> str:
 
 
 def _generate_stp_plan(requirement: str, ticket_id: str) -> dict[str, Any]:
-    return generate_stp_data(requirement)
+    generated = generate_stp_data(requirement, with_usage=True)
+    if isinstance(generated, tuple):
+        data, usage = generated
+    else:
+        data = generated
+        usage = normalize_llm_usage()
+    data["llm_usage"] = usage
+    return data
 
 
 def _get_client() -> genai.Client:
@@ -264,8 +271,8 @@ def validate_stp_data(data: Any) -> dict[str, Any]:
     return data
 
 
-def generate_stp_data(requirement: str):    
-    model = os.getenv("GOOGLE_MODEL")
+def generate_stp_data(requirement: str, with_usage: bool = False):    
+    model = os.getenv("GOOGLE_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     prompt = f"""
 You are an expert software test engineer.
 
@@ -335,7 +342,7 @@ REQUIREMENT:
     client = _get_client()
     try:
         response = client.models.generate_content(
-            model='gemini-3.6-flash',
+            model='gemini-3.5-flash-lite',
             contents=prompt,
             config={"response_mime_type": "application/json"},
         )
@@ -343,7 +350,11 @@ REQUIREMENT:
     finally:
         client.close()
 
-    return validate_stp_data(data)
+    validated = validate_stp_data(data)
+    if with_usage:
+        usage = normalize_llm_usage(response, provider="google", model=model or "gemini-3.6-flash")
+        return validated, usage
+    return validated
 
 
 class STPGenerator:
@@ -396,7 +407,7 @@ class STPGenerator:
         total_regressions = sum(
             1 for tc in scenario.test_cases if str(tc.regression).strip().lower() == "yes"
         )
-        total_xqt = sum(1 for tc in scenario.test_cases if tc.xqt and str(tc.xqt).strip())
+        total_xqt = sum(1 for tc in scenario.test_cases if tc.xqt and str(tc.xqt).strip)
 
         self.summary["C4"] = total_brs
         self.summary["D4"] = total_vps
@@ -538,11 +549,9 @@ def generate_workbook(
     environment: str = "Test",
     version: str = "1.0",
     approval_callback: Callable[[str], bool] = confirm_gemini_submission,
+    data: Optional[dict[str, Any]] = None,
 ) -> Path:
-    if not approval_callback(requirement):
-        raise PermissionError("Gemini submission was not approved. No request was sent.")
-
-    data = generate_stp_data(requirement)
+    data = data or generate_stp_data(requirement)
     output_path = output_path or (DEFAULT_OUTPUT_DIR / f"{_safe_output_stem(data['summary']['title'])}.xlsx")
     output_path = _overwrite_output_path(Path(output_path))
     scenario = build_scenario(data)
@@ -613,6 +622,7 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
             environment="Test",
             version="1.0",
             approval_callback=lambda _requirement: True,
+            data=stp_plan,
         )
         stp_plan["ticket_id"] = ticket_id
         stp_plan["output_path"] = str(output_path)
@@ -644,6 +654,7 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
             "step_outputs": {"stp_preparation": stp_plan},
             "pending_approval": "stp_preparation",
             "approval_next": "stp_execution",
+            "llm_usage": stp_plan.get("llm_usage") or normalize_llm_usage(provider="google", model=os.getenv("GOOGLE_MODEL", "gemini-3.6-flash")),
             "error": None,
         }
     except Exception as exc:

@@ -505,14 +505,16 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             "score": 0.93,
         }]
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="google"), patch(
+        with patch.dict("os.environ", {"RAG": "1"}), patch(
+            "app.agents.jira_analysis._validate_llm_configuration", return_value="google"
+        ), patch(
             "app.agents.jira_analysis.retrieve_help_context", return_value=retrieved_docs
         ), patch("app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response) as mock_llm:
             result = run_jira_analysis(state)
 
         self.assertIsNone(result["error"])
         self.assertEqual(mock_llm.call_args.args[0], state["jira_raw_data"])
-        self.assertEqual(mock_llm.call_args.args[1], [])
+        self.assertEqual(mock_llm.call_args.args[1], retrieved_docs)
 
     def test_run_jira_analysis_does_not_pass_retrieved_docs_to_llm(self):
         state = {
@@ -542,11 +544,16 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             },
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="google"), patch(
+        with patch.dict("os.environ", {"RAG": "0"}), patch(
+            "app.agents.jira_analysis._validate_llm_configuration", return_value="google"
+        ), patch(
+            "app.agents.jira_analysis.retrieve_help_context"
+        ) as mock_retrieve, patch(
             "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
 
+        mock_retrieve.assert_not_called()
         self.assertIsNone(result["error"])
         self.assertNotIn("retrieved_docs", result)
 

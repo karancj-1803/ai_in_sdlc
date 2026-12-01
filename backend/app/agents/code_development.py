@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
 from app.graph.state import AgentState
+from app.utils import normalize_llm_usage
 
 load_dotenv()
 CONTEXT_BUFFER = 200
@@ -43,6 +44,7 @@ class PatchValidationResult(BaseModel):
 class CodingAgent:
     def __init__(self) -> None:
         self.logger_name = "Code Development Agent"
+        self.last_llm_usage = normalize_llm_usage()
 
     def _get_report(self, state: Dict[str, Any]) -> Dict[str, Any]:
         report = state.get("code_analysis_report")
@@ -214,6 +216,7 @@ class CodingAgent:
                     "step_outputs": {"code_development": None},
                     "pending_approval": "code_development",
                     "approval_next": "code_review",
+                    "llm_usage": self.last_llm_usage,
                     "error": "; ".join(validation.errors),
                 }
 
@@ -234,6 +237,8 @@ class CodingAgent:
                     "match_count": validation.match_count,
                     "structural_warnings": structural_validation["warnings"],
                 },
+                "llm_usage": self.last_llm_usage,
+                "error": None,
             }
 
             response = {
@@ -517,14 +522,27 @@ class CodingAgent:
 
             structured_llm = getattr(llm, "with_structured_output", None)
             if structured_llm is not None:
-                structured_model = structured_llm(PatchProposal)
+                try:
+                    structured_model = structured_llm(PatchProposal, include_raw=True)
+                except TypeError:
+                    structured_model = structured_llm(PatchProposal)
                 result = (prompt | structured_model).invoke({"patch_request": patch_prompt})
+                raw_response = result.get("raw") if isinstance(result, dict) else None
+                if raw_response is not None:
+                    self.last_llm_usage = normalize_llm_usage(raw_response, provider=(os.getenv("API_PROVIDER") or os.getenv("LLM_PROVIDER") or "unknown"), model=os.getenv("LLM_MODEL", ""))
+                if isinstance(result, dict) and "parsed" in result:
+                    parsed = result["parsed"]
+                    if isinstance(parsed, PatchProposal):
+                        return parsed
+                    if isinstance(parsed, dict):
+                        return PatchProposal.model_validate(parsed)
                 if isinstance(result, PatchProposal):
                     return result
                 if isinstance(result, dict):
                     return PatchProposal.model_validate(result)
 
             response = llm.invoke(prompt.format_messages(patch_request=patch_prompt))
+            self.last_llm_usage = normalize_llm_usage(response, provider=(os.getenv("API_PROVIDER") or os.getenv("LLM_PROVIDER") or "unknown"), model=os.getenv("LLM_MODEL", ""))
             content = getattr(response, "content", str(response))
             if not isinstance(content, str):
                 raise ValueError("The code patch model returned non-text content.")
