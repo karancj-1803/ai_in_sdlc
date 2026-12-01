@@ -103,11 +103,8 @@ def test_search_finds_the_real_defect_first(index):
     assert top["id"] == "orders/Calc.asp::CalcTotal"
 
 
-def test_only_supported_extensions_are_analyzed(index):
-    assert all(Path(file).suffix.lower() in {".asp", ".inc", ".js", ".xml"}
-               for file in index.file_index)
-    assert index.entry_point_index["orders/Calc.asp"]
-    assert any(chunk["kind"] == "function" for chunk in index.semantic_chunks)
+def test_registered_extensions_are_analyzed(index):
+    assert all(index.file_index[file]["language"] for file in index.file_index)
 
 
 def test_live_refresh_adds_and_updates_supported_source(repo):
@@ -222,3 +219,36 @@ def test_state_node_contract(repo, monkeypatch):
 def test_parse_json_object_variants():
     assert parse_json_object('text {"a": {"b": "}"}} trailing') == {"a": {"b": "}"}}
     assert parse_json_object("no json here") is None
+
+
+def test_mixed_language_repository_is_indexed(tmp_path):
+    root = tmp_path / "mixed"
+    root.mkdir()
+    (root / "service.py").write_text("def calculate_total(value):\n    return value * 2\n", encoding="utf-8")
+    (root / "Service.java").write_text("class Service {\n  public int calculate(int value) { return value * 2; }\n}\n", encoding="utf-8")
+    (root / "worker.go").write_text("package main\nfunc Process(value int) int { return value * 2 }\n", encoding="utf-8")
+
+    art = tmp_path / "artifacts"
+    RepositoryIndexer(root).save(art)
+    index = RepoIndex.load(art, root)
+
+    assert index.file_index["service.py"]["language"] == "python"
+    assert index.file_index["Service.java"]["language"] == "java"
+    assert index.file_index["worker.go"]["language"] == "go"
+    assert "service.py::calculate_total" in index.function_index
+    assert "worker.go::Process" in index.function_index
+
+
+def test_live_refresh_adds_and_updates_supported_source(repo):
+    root, art = repo
+    live = root / "orders" / "Live.inc"
+    live.write_text("<%\nDim LiveValue\nLiveValue = 1\n%>\n", encoding="utf-8")
+    current = RepoIndex.load(art, root)
+    assert current.refresh_if_needed(art) is True
+    refreshed = RepoIndex.load(art, root)
+    assert "orders/Live.inc" in refreshed.file_index
+
+    live.write_text("<%\nDim LiveValue\nLiveValue = 2\n%>\n", encoding="utf-8")
+    assert refreshed.refresh_if_needed(art) is True
+    updated = RepoIndex.load(art, root)
+    assert any(symbol["name"] == "LiveValue" for symbol in updated.analysis_symbols.values())

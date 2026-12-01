@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 
 from .indexer import read_text_file, tokenize
+from .language_registry import SKIP_DIRS, TEXT_EXTENSIONS
 
 load_dotenv()
 
@@ -208,12 +209,12 @@ class RepoIndex:
         project_name = os.getenv("PROJECT_NAME")
         manifest = self.repository_manifest if isinstance(self.repository_manifest, dict) else {}
         changed = False
-        allowed = {".asp", ".inc", ".js", ".xml"}
+        allowed = TEXT_EXTENSIONS
         current_files = set()
         for path in self.repo_root.rglob("*"):
             if not path.is_file() or path.suffix.lower() not in allowed:
                 continue
-            if set(path.relative_to(self.repo_root).parts) & {".git", "node_modules", "bin", "obj", ".svn", "__pycache__"}:
+            if set(path.relative_to(self.repo_root).parts) & SKIP_DIRS:
                 continue
             rel = path.relative_to(self.repo_root).as_posix()
             current_files.add(rel)
@@ -226,7 +227,7 @@ class RepoIndex:
         if not changed:
             return False
 
-        RepositoryIndexer(self.repo_root).save(artifact_folder, project_name)
+        RepositoryIndexer(self.repo_root).save(artifact_folder)
         refreshed = RepoIndex.load(artifact_folder, self.repo_root)
         for name in REQUIRED_ARTIFACTS:
             setattr(self, name, getattr(refreshed, name))

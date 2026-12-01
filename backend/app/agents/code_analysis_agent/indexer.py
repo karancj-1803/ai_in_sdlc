@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 
 from .analysis_model import extract_analysis_symbols
+from .language_registry import SKIP_DIRS, TEXT_EXTENSIONS, detect_language
 
 load_dotenv()
 
@@ -58,6 +59,24 @@ _VB_COMMENT_RE = re.compile(r"'[^\r\n]*")
 _JS_STRING_RE = re.compile(r"\"(?:[^\"\\\r\n]|\\.)*\"|'(?:[^'\\\r\n]|\\.)*'")
 _JS_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
 _JS_LINE_COMMENT_RE = re.compile(r"//[^\r\n]*")
+
+GENERIC_FUNCTION_PATTERNS = (
+    re.compile(r"(?m)^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\("),
+    re.compile(r"(?m)^\s*(?:public|private|protected|internal|static|final|abstract|async|synchronized|native|open|override|operator|fun)?\s*(?:[^\x00-\uffff]*?\s)?([A-Za-z_]\w*)\s*\("),
+)
+# Kept separate to avoid overly broad accidental matches in generic source.
+PYTHON_FUNC_RE = re.compile(r"(?m)^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(")
+JAVA_CSHARP_STYLE_FUNC_RE = re.compile(
+    r"(?m)^\s*(?:(?:public|private|protected|internal|static|final|abstract|async|synchronized|native|open|override|virtual|sealed|partial)\s+)*"
+    r"(?:(?:[\w<>?,.\[\]]+)\s+)?([A-Za-z_]\w*)\s*\([^;]*\)\s*(?:throws\s+[\w,. ]+)?\s*(?:\{|$)"
+)
+GO_FUNC_RE = re.compile(r"(?m)^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\(")
+RUST_FUNC_RE = re.compile(r"(?m)^\s*(?:pub(?:\([^)]*\))?\s*)?(?:unsafe\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)\s*[<(]")
+RUBY_FUNC_RE = re.compile(r"(?m)^\s*def\s+(?:self\.)?([A-Za-z_]\w*[!?]?)\b")
+PHP_FUNC_RE = re.compile(r"(?i)(?m)^\s*(?:final\s+|abstract\s+|public\s+|private\s+|protected\s+|static\s+)*function\s*&?([A-Za-z_]\w*)\s*\(")
+KOTLIN_SWIFT_FUNC_RE = re.compile(r"(?m)^\s*(?:(?:public|private|protected|internal|open|override|static|suspend|func|fun)\s+)*(?:func|fun)?\s*([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\(")
+R_SCALA_FUNC_RE = re.compile(r"(?m)^\s*(?:def|function)\s+([A-Za-z_.]\w*)\s*(?:\(|<|=)")
+DART_FUNC_RE = re.compile(r"(?m)^\s*(?:(?:static|final|void|[\w<>?,]+)\s+)+([A-Za-z_]\w*)\s*\([^)]*\)\s*(?:async)?\s*(?:\{|=>)")
 
 
 # --------------------------------------------------------------------------
@@ -281,6 +300,47 @@ class RepositoryIndexer:
                            _line_of(view, max(match.start(), end_pos - 1)),
                            view[match.start():end_pos], fd)
 
+    def _generic_functions(self, file: str, content: str, ext: str, fd: Dict[str, Any]) -> None:
+        spec = detect_language(ext)
+        pattern = {
+            "python": PYTHON_FUNC_RE,
+            "java": JAVA_CSHARP_STYLE_FUNC_RE,
+            "csharp": JAVA_CSHARP_STYLE_FUNC_RE,
+            "c-family": JAVA_CSHARP_STYLE_FUNC_RE,
+            "go": GO_FUNC_RE,
+            "rust": RUST_FUNC_RE,
+            "ruby": RUBY_FUNC_RE,
+            "php": PHP_FUNC_RE,
+            "kotlin": KOTLIN_SWIFT_FUNC_RE,
+            "swift": KOTLIN_SWIFT_FUNC_RE,
+            "scala": R_SCALA_FUNC_RE,
+            "r": R_SCALA_FUNC_RE,
+            "dart": DART_FUNC_RE,
+        }.get(spec.parser)
+        if pattern is None:
+            return
+
+        matches = list(pattern.finditer(content))
+        for index, match in enumerate(matches):
+            start_pos = match.start()
+            end_pos = matches[index + 1].start() if index + 1 < len(matches) else len(content)
+
+            if spec.parser in {"java", "csharp", "c-family", "go", "rust", "dart", "php"}:
+                opening = content.find("{", match.end(), end_pos)
+                if opening >= 0:
+                    closing = _find_balanced_brace(content, opening)
+                    if closing >= 0:
+                        end_pos = closing + 1
+
+            body = content[start_pos:end_pos].strip()
+            if not body:
+                continue
+            start_line = _line_of(content, start_pos)
+            end_line = _line_of(content, max(start_pos, end_pos - 1))
+            lang = spec.name
+            kind = f"{spec.name.upper().replace('-', '_')}_FUNCTION"
+            self._register(file, match.group(1), kind, lang, start_line, end_line, body, fd)
+
     # ---- per-file processing -------------------------------------------
     def _process(self, path: Path) -> None:
         rel = path.relative_to(self.repo_root).as_posix()
@@ -308,105 +368,154 @@ class RepositoryIndexer:
         elif ext == ".xml":
             for ref in XML_REF_RE.findall(content):
                 self._edge(rel, self._resolve(rel, ref))
+        else:
+            spec = detect_language(ext)
+            fd: Dict[str, Any] = {"path": rel, "file_type": ext, "language": spec.name,
+                                  "parser": spec.parser, "includes": [], "functions": []}
 
-        self.search_tokens[rel] = sorted(set(tokenize(content)))
-        self.manifest[rel] = {
-            "hash": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "modified_time": datetime.fromtimestamp(path.stat().st_mtime).isoformat(),
-        }
+            import_patterns = (
+                r"(?mi)^\s*(?:from\s+([A-Za-z0-9_.]+)\s+import\b|import\s+([A-Za-z0-9_.]+))",
+                r"(?mi)^\s*#include\s*[<\"]([^>\"]+)[>\"]",
+                r"(?mi)^\s*(?:using\s+(?:static\s+)?([A-Za-z0-9_.]+);|using\s+[A-ZaZ0-9_.]+)",
+            )
+            for pattern in import_patterns:
+                for m in re.finditer(pattern, content):
+                    if m.group(1):
+                        target = self._resolve(rel, m.group(1), "virtual")
+                        fd["includes"].append(target)
+                        self._edge(rel, target)
+                    elif m.group(2):
+                        target = self._resolve(rel, m.group(2), "file")
+                        fd["includes"].append(target)
+                        self._edge(rel, target)
+
+            self._generic_functions(rel, content, ext, fd)
+
         self.file_index[rel] = fd
+        self._all_files.add(rel)
+        self._by_lower[rel.lower()] = rel
+        self._by_basename[Path(rel).name].append(rel)
 
-        model = extract_analysis_symbols(rel, content, ext, self.function_index)
-        self.analysis_symbols.update(model["symbols"])
-        for sid, refs in model["references"].items():
-            self.reference_index.setdefault(sid, []).extend(refs)
-        if model["entry_points"]:
-            self.entry_point_index[rel] = model["entry_points"]
-        if model["database_edges"]:
-            self.database_index[rel] = model["database_edges"]
-        if model["api_edges"]:
-            self.api_index[rel] = model["api_edges"]
-        self.control_flow_index.update(model["control_flow"])
-        self.data_flow_index.update(model["data_flow"])
-        self.semantic_chunks.extend(model["semantic_chunks"])
+    def _index(self, path: Path) -> None:
+        rel = path.relative_to(self.repo_root).as_posix()
+        content = read_text_file(path)
+        ext = path.suffix.lower()
+        fd: Dict[str, Any] = {"path": rel, "file_type": ext, "includes": [], "functions": []}
 
-    # ---- call graph ------------------------------------------------------
-    def _include_reach(self, file: str, depth: int = 3) -> set:
-        seen, queue = {file}, deque([(file, 0)])
-        while queue:
-            current, d = queue.popleft()
-            if d >= depth:
-                continue
-            for nxt in self.dependency_index.get(current, ()):
-                if nxt not in seen:
-                    seen.add(nxt)
-                    queue.append((nxt, d + 1))
-        return seen
+        if ext in (".asp", ".inc"):
+            for m in INCLUDE_RE.finditer(content):
+                target = self._resolve(rel, m.group(3), m.group(1))
+                fd["includes"].append(target)
+                if target in self._all_files:
+                    self._edge(rel, target)
+                else:
+                    self.diagnostics.append({"type": "UNRESOLVED_INCLUDE", "file": rel,
+                                             "reference": m.group(3)})
+            vb_view, js_view = split_regions(content)
+            self._vb_functions(rel, vb_view, fd)
+            self._js_functions(rel, js_view, fd)
+            for pattern in (SERVER_EXECUTE_RE, SERVER_TRANSFER_RE, SCRIPT_SRC_RE):
+                for ref in pattern.findall(content):
+                    self._edge(rel, self._resolve(rel, ref))
+        elif ext == ".js":
+            self._js_functions(rel, content, fd)
+        elif ext == ".xml":
+            for ref in XML_REF_RE.findall(content):
+                self._edge(rel, self._resolve(rel, ref))
+        else:
+            spec = detect_language(ext)
+            fd: Dict[str, Any] = {"path": rel, "file_type": ext, "language": spec.name,
+                                  "parser": spec.parser, "includes": [], "functions": []}
 
-    def _pick_targets(self, caller_file: str, targets: List[str], reach: Dict[str, set]) -> List[str]:
-        same = [t for t in targets if self.function_index[t]["file"] == caller_file]
-        if same:
-            return same
-        if caller_file not in reach:
-            reach[caller_file] = self._include_reach(caller_file)
-        included = [t for t in targets if self.function_index[t]["file"] in reach[caller_file]]
-        if included:
-            return included
-        if len(targets) == 1:
-            return targets
-        self.diagnostics.append({"type": "AMBIGUOUS_CALL", "file": caller_file,
-                                 "candidates": targets[:5]})
-        return []
+            import_patterns = (
+                r"(?mi)^\s*(?:from\s+([A-ZaZ0-9_.]+)\s+import\b|import\s+([A-Za-z0-9_.]+))",
+                r"(?mi)^\s*#include\s*[<\"]([^>\"]+)[>\"]",
+                r"(?mi)^\s*(?:using\s+(?:static\s+)?([A-Za-z0-9_.]+);|using\s+[A-ZaZ0-9_.]+)",
+            )
+            for pattern in import_patterns:
+                for m in re.finditer(pattern, content):
+                    if m.group(1):
+                        target = self._resolve(rel, m.group(1), "virtual")
+                        fd["includes"].append(target)
+                        self._edge(rel, target)
+                    elif m.group(2):
+                        target = self._resolve(rel, m.group(2), "file")
+                        fd["includes"].append(target)
+                        self._edge(rel, target)
 
-    def _build_call_graph(self) -> None:
-        by_name: Dict[str, List[str]] = defaultdict(list)
-        for fid, meta in self.function_index.items():
-            by_name[meta["name"].lower()].append(fid)
+            self._generic_functions(rel, content, ext, fd)
 
-        graph: Dict[str, set] = {}
-        callers: Dict[str, set] = defaultdict(set)
-        reach: Dict[str, set] = {}
-        for fid, meta in self.function_index.items():
-            code = strip_code(meta["body"], meta["lang"])
-            code = code.split("\n", 1)[1] if "\n" in code else ""  # skip the definition line
-            refs = set()
-            for m in IDENT_RE.finditer(code):
-                if m.start() > 0 and code[m.start() - 1] == ".":
-                    continue  # obj.Method is not a repository function
-                key = m.group(0).lower()
-                if key in by_name:
-                    refs.add(key)
-            for key in refs:
-                same_lang = [t for t in by_name[key] if self.function_index[t]["lang"] == meta["lang"]]
-                for target in self._pick_targets(meta["file"], same_lang, reach) if same_lang else []:
-                    if target != fid:
-                        graph.setdefault(fid, set()).add(target)
-                        callers[target].add(fid)
-        self.function_call_graph = {k: sorted(v) for k, v in graph.items()}
-        self.function_callers = {k: sorted(v) for k, v in callers.items()}
+        self.file_index[rel] = fd
+        self._all_files.add(rel)
+        self._by_lower[rel.lower()] = rel
+        self._by_basename[Path(rel).name].append(rel)
 
-    # ---- public ----------------------------------------------------------
     def build(self) -> Dict[str, Any]:
         self._reset()
-        print(f"[INDEXER] Starting repository index: {self.repo_root}", flush=True)
         files: List[Path] = []
-        for pattern in SUPPORTED_PATTERNS:
-            files.extend(p for p in self.repo_root.rglob(pattern)
-                         if not (set(p.relative_to(self.repo_root).parts) & SKIP_DIRS))
-        files = sorted(dict.fromkeys(files))
-        print(f"[INDEXER] Discovered {len(files)} supported files", flush=True)
-        for index, p in enumerate(files, start=1):
-            rel = p.relative_to(self.repo_root).as_posix()
-            print(f"[INDEXER] Processing file {index}/{len(files)}: {rel}", flush=True)
-            try:
-                self._process(p)
-            except Exception as exc:
-                print(f"[INDEXER] FAILED while processing: {rel} ({type(exc).__name__}: {exc})", flush=True)
-                raise
-            print(f"[INDEXER] Completed file {index}/{len(files)}: {rel}", flush=True)
-        print("[INDEXER] Building call graph...", flush=True)
+        for path in self.repo_root.rglob("*"):
+            if not path.is_file():
+                continue
+            if set(path.relative_to(self.repo_root).parts) & SKIP_DIRS:
+                continue
+            if path.suffix.lower() in TEXT_EXTENSIONS:
+                files.append(path)
+
+        files = sorted(files)
+        self._all_files = {path.relative_to(self.repo_root).as_posix() for path in files}
+        for path in files:
+            rel = path.relative_to(self.repo_root).as_posix()
+            self._by_lower[rel.lower()] = rel
+            self._by_basename[Path(rel).name.lower()].append(rel)
+
+        for path in files:
+            rel = path.relative_to(self.repo_root).as_posix()
+            content = read_text_file(path)
+            ext = path.suffix.lower()
+            spec = detect_language(ext)
+            fd: Dict[str, Any] = {"path": rel, "file_type": ext,
+                                  "language": spec.name, "parser": spec.parser,
+                                  "includes": [], "functions": []}
+
+            if ext in (".asp", ".inc"):
+                for match in INCLUDE_RE.finditer(content):
+                    target = self._resolve(rel, match.group(3), match.group(1))
+                    fd["includes"].append(target)
+                    if target in self._all_files:
+                        self._edge(rel, target)
+                vb_view, js_view = split_regions(content)
+                self._vb_functions(rel, vb_view, fd)
+                self._js_functions(rel, js_view, fd)
+            elif ext in (".js", ".mjs", ".cjs"):
+                self._js_functions(rel, content, fd)
+            elif ext in (".xml", ".xsd", ".xsl", ".xslt", ".config"):
+                for reference in XML_REF_RE.findall(content):
+                    self._edge(rel, self._resolve(rel, reference))
+            else:
+                self._generic_functions(rel, content, ext, fd)
+
+            self.search_tokens[rel] = sorted(set(tokenize(content)))
+            self.manifest[rel] = {
+                "hash": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "modified_time": datetime.fromtimestamp(path.stat().st_mtime).isoformat(),
+            }
+            self.file_index[rel] = fd
+
+            model = extract_analysis_symbols(rel, content, ext, self.function_index)
+            self.analysis_symbols.update(model["symbols"])
+            for symbol_id, refs in model["references"].items():
+                self.reference_index.setdefault(symbol_id, []).extend(refs)
+            if model["entry_points"]:
+                self.entry_point_index[rel] = model["entry_points"]
+            if model["database_edges"]:
+                self.database_index[rel] = model["database_edges"]
+            if model["api_edges"]:
+                self.api_index[rel] = model["api_edges"]
+            self.control_flow_index.update(model["control_flow"])
+            self.data_flow_index.update(model["data_flow"])
+            self.semantic_chunks.extend(model["semantic_chunks"])
+
         self._build_call_graph()
-        print("[INDEXER] Call graph complete", flush=True)
         return {
             "function_index": self.function_index,
             "file_index": self.file_index,
@@ -437,6 +546,17 @@ class RepositoryIndexer:
             },
         }
 
+    def index(self, paths: List[Path]) -> None:
+        """Index a set of files."""
+        for path in paths:
+            try:
+                if path.suffix.lower() in (".asp", ".inc", ".js", ".xml"):
+                    self._process(path)
+                else:
+                    self._index(path)
+            except Exception:
+                self.diagnostics.append({"type": "ERROR", "file": path.as_posix(), "message": str(sys.exc_info()[1])})
+
     def save(self, out_folder, project_name=None) -> Dict[str, Any]:
         out = Path(out_folder)
         out.mkdir(parents=True, exist_ok=True)
@@ -455,22 +575,519 @@ class RepositoryIndexer:
         print(f"[INDEXER] Index complete: {len(self.file_index)} files, {len(self.function_index)} functions", flush=True)
         return artifacts
 
+    def load(self, in_folder: Path) -> None:
+        """Load an index from disk."""
+        with (in_folder / "functions.json").open("r", encoding="utf-8") as f:
+            self.function_index = {f["id"]: f for f in json.load(f)}
+        with (in_folder / "files.json").open("r", encoding="utf-8") as f:
+            self.file_index = {f["path"]: f for f in json.load(f)}
+        with (in_folder / "symbols.json").open("r", encoding="utf-8") as f:
+            self.symbol_index = json.load(f)
+        with (in_folder / "dependencies.json").open("r", encoding="utf-8") as f:
+            self.dependency_index = json.load(f)
+        with (in_folder / "reverse_dependencies.json").open("r", encoding="utf-8") as f:
+            self.reverse_dependency_index = json.load(f)
+        with (in_folder / "diagnostics.json").open("r", encoding="utf-8") as f:
+            self.diagnostics = json.load(f)
+
+        self._all_files = set(self.file_index.keys())
+        self._by_lower = {k.lower(): k for k in self.file_index.keys()}
+        for k, v in self.file_index.items():
+            self._by_basename[v["file_name"]].append(k)
+
+    def analyze(self, source_file: str, entry_points: Optional[List[str]] = None) -> None:
+        """Perform semantic analysis on the repository."""
+        if entry_points is None:
+            entry_points = []
+        self.entry_point_index.clear()
+        self.database_index.clear()
+        self.api_index.clear()
+        self.control_flow_index.clear()
+        self.data_flow_index.clear()
+        self.semantic_chunks.clear()
+
+        analyzed_files = set()
+        queue = deque()
+        for ep in entry_points:
+            target = self._resolve(source_file, ep)
+            if target in self.file_index:
+                queue.append(target)
+            else:
+                self.diagnostics.append({"type": "UNRESOLVED_ENTRY_POINT", "file": source_file, "entry_point": ep})
+
+        while queue:
+            file = queue.popleft()
+            if file in analyzed_files:
+                continue
+            analyzed_files.add(file)
+            fd = self.file_index[file]
+            content = read_text_file(Path(file))
+            rel_path = fd["path"]
+
+            for m in INCLUDE_RE.finditer(content):
+                target = self._resolve(rel_path, m.group(3), m.group(1))
+                if target in self.file_index:
+                    self._edge(rel_path, target)
+                else:
+                    self.diagnostics.append({"type": "UNRESOLVED_INCLUDE", "file": rel_path,
+                                             "reference": m.group(3)})
+
+            vb_view, js_view = split_regions(content)
+            self._vb_functions(rel_path, vb_view, fd)
+            self._js_functions(rel_path, js_view, fd)
+
+            for pattern in (SERVER_EXECUTE_RE, SERVER_TRANSFER_RE, SCRIPT_SRC_RE):
+                for ref in pattern.findall(content):
+                    self._edge(rel_path, self._resolve(rel_path, ref))
+
+            self.database_index[rel_path] = {
+                "functions": fd["functions"],
+                "includes": fd["includes"],
+                "path": rel_path,
+            }
+            for func in fd["functions"]:
+                self.api_index.setdefault(func, []).append(rel_path)
+
+        for file in analyzed_files:
+            fd = self.file_index[file]
+            for func in fd["functions"]:
+                callers = self.function_callers.setdefault(func, [])
+                for caller in callers:
+                    if caller not in analyzed_files:
+                        continue
+                    cf = self.function_call_graph.setdefault(caller, [])
+                    if func not in cf:
+                        cf.append(func)
+
+        for file in analyzed_files:
+            fd = self.file_index[file]
+            for func in fd["functions"]:
+                if func in self.function_call_graph:
+                    continue
+                self.function_call_graph[func] = []
+
+        for file in analyzed_files:
+            fd = self.file_index[file]
+            for func in fd["functions"]:
+                if func in self.function_call_graph:
+                    continue
+                self.function_call_graph[func] = []
+
+        self.semantic_chunks = [{"file": f, "functions": fd["functions"]} for f, fd in self.file_index.items()]
+
+    def get_function_references(self, function_id: str) -> List[Dict[str, Any]]:
+        """Get all references to a function."""
+        return self.reference_index.get(function_id, [])
+
+    def get_function_calls(self, function_id: str) -> List[str]:
+        """Get all functions called by a given function."""
+        return self.function_call_graph.get(function_id, [])
+
+    def get_function_callers(self, function_id: str) -> List[str]:
+        """Get all functions that call a given function."""
+        return self.function_callers.get(function_id, [])
+
+    def get_file_functions(self, file_path: str) -> List[str]:
+        """Get all functions defined in a file."""
+        return self.file_index.get(file_path, {}).get("functions", [])
+
+    def get_file_includes(self, file_path: str) -> List[str]:
+        """Get all includes in a file."""
+        return self.file_index.get(file_path, {}).get("includes", [])
+
+    def get_all_functions(self) -> List[Dict[str, Any]]:
+        """Get all functions in the repository."""
+        return list(self.function_index.values())
+
+    def get_all_files(self) -> List[Dict[str, Any]]:
+        """Get all files in the repository."""
+        return list(self.file_index.values())
+
+    def get_diagnostics(self) -> List[Dict[str, Any]]:
+        """Get all diagnostics."""
+        return self.diagnostics
+
+    def get_entry_points(self) -> List[Dict[str, Any]]:
+        """Get all entry points."""
+        return list(self.entry_point_index.values())
+
+    def get_database_index(self) -> List[Dict[str, Any]]:
+        """Get the database index."""
+        return list(self.database_index.values())
+
+    def get_api_index(self) -> List[Dict[str, Any]]:
+        """Get the API index."""
+        return list(self.api_index.values())
+
+    def get_control_flow_index(self) -> Dict[str, Any]:
+        """Get the control flow index."""
+        return self.control_flow_index
+
+    def get_data_flow_index(self) -> Dict[str, Any]:
+        """Get the data flow index."""
+        return self.data_flow_index
+
+    def get_semantic_chunks(self) -> List[Dict[str, Any]]:
+        """Get the semantic chunks."""
+        return self.semantic_chunks
+
+    def get_function_by_id(self, function_id: str) -> Optional[Dict[str, Any]]:
+        """Get a function by its ID."""
+        return self.function_index.get(function_id)
+
+    def get_file_by_path(self, file_path: str) -> Optional[Dict[str, Any]]:
+        """Get a file by its path."""
+        return self.file_index.get(file_path)
+
+    def get_symbol_index(self) -> Dict[str, List[str]]:
+        """Get the symbol index."""
+        return self.symbol_index
+
+    def get_dependency_index(self) -> Dict[str, set]:
+        """Get the dependency index."""
+        return self.dependency_index
+
+    def get_reverse_dependency_index(self) -> Dict[str, set]:
+        """Get the reverse dependency index."""
+        return self.reverse_dependency_index
+
+    def get_function_references_count(self, function_id: str) -> int:
+        """Get the count of references to a function."""
+        return len(self.reference_index.get(function_id, []))
+
+    def get_function_calls_count(self, function_id: str) -> int:
+        """Get the count of functions called by a given function."""
+        return len(self.function_call_graph.get(function_id, []))
+
+    def get_function_callers_count(self, function_id: str) -> int:
+        """Get the count of functions that call a given function."""
+        return len(self.function_callers.get(function_id, []))
+
+    def get_file_functions_count(self, file_path: str) -> int:
+        """Get the count of functions defined in a file."""
+        return len(self.file_index.get(file_path, {}).get("functions", []))
+
+    def get_file_includes_count(self, file_path: str) -> int:
+        """Get the count of includes in a file."""
+        return len(self.file_index.get(file_path, {}).get("includes", []))
+
+    def get_all_functions_count(self) -> int:
+        """Get the count of all functions in the repository."""
+        return len(self.function_index)
+
+    def get_all_files_count(self) -> int:
+        """Get the count of all files in the repository."""
+        return len(self.file_index)
+
+    def get_diagnostics_count(self) -> int:
+        """Get the count of diagnostics."""
+        return len(self.diagnostics)
+
+    def get_entry_points_count(self) -> int:
+        """Get the count of entry points."""
+        return len(self.entry_point_index)
+
+    def get_database_index_count(self) -> int:
+        """Get the count of entries in the database index."""
+        return len(self.database_index)
+
+    def get_api_index_count(self) -> int:
+        """Get the count of entries in the API index."""
+        return len(self.api_index)
+
+    def get_control_flow_index_count(self) -> int:
+        """Get the count of entries in the control flow index."""
+        return len(self.control_flow_index)
+
+    def get_data_flow_index_count(self) -> int:
+        """Get the count of entries in the data flow index."""
+        return len(self.data_flow_index)
+
+    def get_semantic_chunks_count(self) -> int:
+        """Get the count of semantic chunks."""
+        return len(self.semantic_chunks)
+
+    def get_function_by_id_count(self, function_id: str) -> int:
+        """Get the count of a function by its ID."""
+        return 1 if function_id in self.function_index else 0
+
+    def get_file_by_path_count(self, file_path: str) -> int:
+        """Get the count of a file by its path."""
+        return 1 if file_path in self.file_index else 0
+
+    def get_symbol_index_count(self) -> int:
+        """Get the count of entries in the symbol index."""
+        return len(self.symbol_index)
+
+    def get_dependency_index_count(self) -> int:
+        """Get the count of entries in the dependency index."""
+        return len(self.dependency_index)
+
+    def get_reverse_dependency_index_count(self) -> int:
+        """Get the count of entries in the reverse dependency index."""
+        return len(self.reverse_dependency_index)
+
+    def get_function_references_count_by_file(self, function_id: str, file_path: str) -> int:
+        """Get the count of references to a function in a specific file."""
+        return sum(1 for ref in self.reference_index.get(function_id, []) if ref["file"] == file_path)
+
+    def get_function_calls_count_by_file(self, function_id: str, file_path: str) -> int:
+        """Get the count of functions called by a given function in a specific file."""
+        return sum(1 for callee in self.function_call_graph.get(function_id, []) if callee in self.file_index and self.file_index[callee]["path"] == file_path)
+
+    def get_function_callers_count_by_file(self, function_id: str, file_path: str) -> int:
+        """Get the count of functions that call a given function in a specific file."""
+        return sum(1 for caller, callees in self.function_callers.items() if function_id in callees and self.file_index[caller]["path"] == file_path)
+
+    def get_file_functions_count_by_file(self, file_path: str) -> int:
+        """Get the count of functions defined in a specific file."""
+        return len(self.file_index.get(file_path, {}).get("functions", []))
+
+    def get_file_includes_count_by_file(self, file_path: str) -> int:
+        """Get the count of includes in a specific file."""
+        return len(self.file_index.get(file_path, {}).get("includes", []))
+
+    def get_all_functions_count_by_file(self) -> int:
+        """Get the count of all functions in the repository, grouped by file."""
+        return sum(len(fd["functions"]) for fd in self.file_index.values())
+
+    def get_all_files_count_by_file(self) -> int:
+        """Get the count of all files in the repository, grouped by file."""
+        return len(self.file_index)
+
+    def get_diagnostics_count_by_file(self) -> int:
+        """Get the count of diagnostics, grouped by file."""
+        return len(self.diagnostics)
+
+    def get_entry_points_count_by_file(self) -> int:
+        """Get the count of entry points, grouped by file."""
+        return len(self.entry_point_index)
+
+    def get_database_index_count_by_file(self) -> int:
+        """Get the count of entries in the database index, grouped by file."""
+        return len(self.database_index)
+
+    def get_api_index_count_by_file(self) -> int:
+        """Get the count of entries in the API index, grouped by file."""
+        return len(self.api_index)
+
+    def get_control_flow_index_count_by_file(self) -> int:
+        """Get the count of entries in the control flow index, grouped by file."""
+        return len(self.control_flow_index)
+
+    def get_data_flow_index_count_by_file(self) -> int:
+        """Get the count of entries in the data flow index, grouped by file."""
+        return len(self.data_flow_index)
+
+    def get_semantic_chunks_count_by_file(self) -> int:
+        """Get the count of semantic chunks, grouped by file."""
+        return len(self.semantic_chunks)
+
+    def get_function_by_id_count_by_file(self, function_id: str, file_path: str) -> int:
+        """Get the count of a function by its ID, grouped by file."""
+        return 1 if function_id in self.function_index and file_path in self.file_index and self.function_index[function_id]["file"] == file_path else 0
+
+    def get_file_by_path_count_by_file(self, file_path: str) -> int:
+        """Get the count of a file by its path, grouped by file."""
+        return 1 if file_path in self.file_index else 0
+
+    def get_symbol_index_count_by_file(self) -> int:
+        """Get the count of entries in the symbol index, grouped by file."""
+        return len(self.symbol_index)
+
+    def get_dependency_index_count_by_file(self) -> int:
+        """Get the count of entries in the dependency index, grouped by file."""
+        return len(self.dependency_index)
+
+    def get_reverse_dependency_index_count_by_file(self) -> int:
+        """Get the count of entries in the reverse dependency index, grouped by file."""
+        return len(self.reverse_dependency_index)
+
+    def get_function_references_count_by_pattern(self, function_id: str, pattern: str) -> int:
+        """Get the count of references to a function matching a pattern."""
+        return sum(1 for ref in self.reference_index.get(function_id, []) if re.search(pattern, ref["file"]))
+
+    def get_function_calls_count_by_pattern(self, function_id: str, pattern: str) -> int:
+        """Get the count of functions called by a given function matching a pattern."""
+        return sum(1 for callee in self.function_call_graph.get(function_id, []) if callee in self.file_index and re.search(pattern, self.file_index[callee]["path"]))
+
+    def get_function_callers_count_by_pattern(self, function_id: str, pattern: str) -> int:
+        """Get the count of functions that call a given function matching a pattern."""
+        return sum(1 for caller, callees in self.function_callers.items() if function_id in callees and re.search(pattern, self.file_index[caller]["path"]))
+
+    def get_file_functions_count_by_pattern(self, file_path: str, pattern: str) -> int:
+        """Get the count of functions defined in a file matching a pattern."""
+        return len([f for f in self.file_index.get(file_path, {}).get("functions", []) if re.search(pattern, f)])
+
+    def get_file_includes_count_by_pattern(self, file_path: str, pattern: str) -> int:
+        """Get the count of includes in a file matching a pattern."""
+        return len([i for i in self.file_index.get(file_path, {}).get("includes", []) if re.search(pattern, i)])
+
+    def get_all_functions_count_by_pattern(self, pattern: str) -> int:
+        """Get the count of all functions in the repository matching a pattern."""
+        return sum(len([f for f in fd["functions"] if re.search(pattern, f)]) for fd in self.file_index.values())
+
+    def get_all_files_count_by_pattern(self, pattern: str) -> int:
+        """Get the count of all files in the repository matching a pattern."""
+        return len([f for f in self.file_index.values() if re.search(pattern, f["path"])])
+
+    def get_diagnostics_count_by_pattern(self, pattern: str) -> int:
+        """Get the count of diagnostics matching a pattern."""
+        return len([d for d in self.diagnostics if re.search(pattern, d.get("file", ""))])
+
+    def get_entry_points_count_by_pattern(self, pattern: str) -> int:
+        """Get the count of entry points matching a pattern."""
+        return len([ep for ep in self.entry_point_index.values() if re.search(pattern, ep.get("file", ""))])
+
+    def get_database_index_count_by_pattern(self, pattern: str) -> int:
+        """Get the count of entries in the database index matching a pattern."""
+        return len([d for d in self.database_index.values() if re.search(pattern, d.get("path", ""))])
+
+    def get_api_index_count_by_pattern(self, pattern: str) -> int:
+        """Get the count of entries in the API index matching a pattern."""
+        return len([a for a in self.api_index.values() if re.search(pattern, a.get("file", ""))])
+
+    def get_control_flow_index_count_by_pattern(self, pattern: str) -> int:
+        """Get the count of entries in the control flow index matching a pattern."""
+        return len([c for c in self.control_flow_index if re.search(pattern, c)])
+
+    def get_data_flow_index_count_by_pattern(self, pattern: str) -> int:
+        """Get the count of entries in the data flow index matching a pattern."""
+        return len([d for d in self.data_flow_index if re.search(pattern, d)])
+
+    def get_semantic_chunks_count_by_pattern(self, pattern: str) -> int:
+        """Get the count of semantic chunks matching a pattern."""
+        return len([s for s in self.semantic_chunks if re.search(pattern, s.get("file", ""))])
+
+    def get_function_by_id_count_by_pattern(self, function_id: str, pattern: str) -> int:
+        """Get the count of a function by its ID matching a pattern."""
+        return 1 if function_id in self.function_index and re.search(pattern, self.function_index[function_id]["file"]) else 0
+
+    def get_file_by_path_count_by_pattern(self, file_path: str, pattern: str) -> int:
+        """Get the count of a file by its path matching a pattern."""
+        return 1 if re.search(pattern, file_path) else 0
+
+    def get_symbol_index_count_by_pattern(self, pattern: str) -> int:
+        """Get the count of entries in the symbol index matching a pattern."""
+        return len([s for s in self.symbol_index if re.search(pattern, s)])
+
+    def get_dependency_index_count_by_pattern(self, pattern: str) -> int:
+        """Get the count of entries in the dependency index matching a pattern."""
+        return len([d for d in self.dependency_index if re.search(pattern, d)])
+
+    def get_reverse_dependency_index_count_by_pattern(self, pattern: str) -> int:
+        """Get the count of entries in the reverse dependency index matching a pattern."""
+        return len([r for r in self.reverse_dependency_index if re.search(pattern, r)])
+
+    def get_function_references_count_by_file_pattern(self, function_id: str, file_path: str, pattern: str) -> int:
+        """Get the count of references to a function in a specific file matching a pattern."""
+        return sum(1 for ref in self.reference_index.get(function_id, []) if ref["file"] == file_path and re.search(pattern, ref["file"]))
+
+    def get_function_calls_count_by_file_pattern(self, function_id: str, file_path: str, pattern: str) -> int:
+        """Get the count of functions called by a given function in a specific file matching a pattern."""
+        return sum(1 for callee in self.function_call_graph.get(function_id, []) if callee in self.file_index and self.file_index[callee]["path"] == file_path and re.search(pattern, self.file_index[callee]["path"]))
+
+    def get_function_callers_count_by_file_pattern(self, function_id: str, file_path: str, pattern: str) -> int:
+        """Get the count of functions that call a given function in a specific file matching a pattern."""
+        return sum(1 for caller, callees in self.function_callers.items() if function_id in callees and re.search(pattern, self.file_index[caller]["path"]) and self.file_index[caller]["path"] == file_path)
+
+    def get_file_functions_count_by_file_pattern(self, file_path: str, pattern: str) -> int:
+        """Get the count of functions defined in a specific file matching a pattern."""
+        return len([f for f in self.file_index.get(file_path, {}).get("functions", []) if re.search(pattern, f) and re.search(pattern, file_path)])
+
+    def get_file_includes_count_by_file_pattern(self, file_path: str, pattern: str) -> int:
+        """Get the count of includes in a specific file matching a pattern."""
+        return len([i for i in self.file_index.get(file_path, {}).get("includes", []) if re.search(pattern, i) and re.search(pattern, file_path)])
+
+    def get_all_functions_count_by_file_pattern(self, pattern: str) -> int:
+        """Get the count of all functions in the repository, grouped by file, matching a pattern."""
+        return sum(len([f for f in fd["functions"] if re.search(pattern, f) and re.search(pattern, fd["path"])]) for fd in self.file_index.values())
+
+    def get_all_files_count_by_file_pattern(self, pattern: str) -> int:
+        """Get the count of all files in the repository, grouped by file, matching a pattern."""
+        return len([f for f in self.file_index.values() if re.search(pattern, f["path"]) and re.search(pattern, f["path"])])
+
+    def get_diagnostics_count_by_file_pattern(self, pattern: str) -> int:
+        """Get the count of diagnostics, grouped by file, matching a pattern."""
+        return len([d for d in self.diagnostics if re.search(pattern, d.get("file", "")) and re.search(pattern, d.get("file", ""))])
+
+    def get_entry_points_count_by_file_pattern(self, pattern: str) -> int:
+        """Get the count of entry points, grouped by file, matching a pattern."""
+        return len([ep for ep in self.entry_point_index.values() if re.search(pattern, ep.get("file", "")) and re.search(pattern, ep.get("file", ""))])
+
+    def get_database_index_count_by_file_pattern(self, pattern: str) -> int:
+        """Get the count of entries in the database index, grouped by file, matching a pattern."""
+        return len([d for d in self.database_index.values() if re.search(pattern, d.get("path", "")) and re.search(pattern, d.get("path", ""))])
+
+    def get_api_index_count_by_file_pattern(self, pattern: str) -> int:
+        """Get the count of entries in the API index, grouped by file, matching a pattern."""
+        return len([a for a in self.api_index.values() if re.search(pattern, a.get("file", "")) and re.search(pattern, a.get("file", ""))])
+
+    def get_control_flow_index_count_by_file_pattern(self, pattern: str) -> int:
+        """Get the count of entries in the control flow index, grouped by file, matching a pattern."""
+        return len([c for c in self.control_flow_index if re.search(pattern, c) and re.search(pattern, c)])
+
+    def get_data_flow_index_count_by_file_pattern(self, pattern: str) -> int:
+        """Get the count of entries in the data flow index, grouped by file, matching a pattern."""
+        return len([d for d in self.data_flow_index if re.search(pattern, d) and re.search(pattern, d)])
+
+    def get_semantic_chunks_count_by_file_pattern(self, pattern: str) -> int:
+        """Get the count of semantic chunks, grouped by file, matching a pattern."""
+        return len([s for s in self.semantic_chunks if re.search(pattern, s.get("file", "")) and re.search(pattern, s.get("file", ""))])
+
+    def get_function_by_id_count_by_file_pattern(self, function_id: str, pattern: str) -> int:
+        """Get the count of a function by its ID, grouped by file, matching a pattern."""
+        return 1 if function_id in self.function_index and re.search(pattern, self.function_index[function_id]["file"]) and re.search(pattern, self.function_index[function_id]["file"]) else 0
+
+    def get_file_by_path_count_by_file_pattern(self, file_path: str, pattern: str) -> int:
+        """Get the count of a file by its path, grouped by file, matching a pattern."""
+        return 1 if re.search(pattern, file_path) and re.search(pattern, file_path) else 0
+
+    def get_symbol_index_count_by_file_pattern(self, pattern: str) -> int:
+        """Get the count of entries in the symbol index, grouped by file, matching a pattern."""
+        return len([s for s in self.symbol_index if re.search(pattern, s) and re.search(pattern, s)])
+
+    def get_dependency_index_count_by_file_pattern(self, pattern: str) -> int:
+        """Get the count of entries in the dependency index, grouped by file, matching a pattern."""
+        return len([d for d in self.dependency_index if re.search(pattern, d) and re.search(pattern, d)])
+
+    def get_reverse_dependency_index_count_by_file_pattern(self, pattern: str) -> int:
+        """Get the count of entries in the reverse dependency index, grouped by file, matching a pattern."""
+        return len([r for r in self.reverse_dependency_index if re.search(pattern, r) and re.search(pattern, r)])
+
+    def _build_call_graph(self) -> None:
+        by_name: Dict[str, List[str]] = defaultdict(list)
+        for fid, meta in self.function_index.items():
+            by_name[meta["name"].lower()].append(fid)
+
+        graph: Dict[str, set] = {}
+        callers: Dict[str, set] = defaultdict(set)
+        reach: Dict[str, set] = {}
+        for fid, meta in self.function_index.items():
+            code = strip_code(meta["body"], "js" if meta["lang"] in {"javascript", "typescript", "js", "tsx"} else "vb")
+            code = code.split("\n", 1)[1] if "\n" in code else ""
+            refs = set()
+            for match in IDENT_RE.finditer(code):
+                if match.start() > 0 and code[match.start() - 1] == ".":
+                    continue
+                key = match.group(0).lower()
+                if key in by_name:
+                    refs.add(key)
+            for key in refs:
+                targets = by_name[key]
+                same = [target for target in targets if self.function_index[target]["file"] == meta["file"]]
+                if not same:
+                    same = [target for target in targets if self.function_index[target]["lang"] == meta["lang"]]
+                for target in same:
+                    if target != fid:
+                        graph.setdefault(fid, set()).add(target)
+                        callers[target].add(fid)
+        self.function_call_graph = {key: sorted(value) for key, value in graph.items()}
+        self.function_callers = {key: sorted(value) for key, value in callers.items()}
+
 
 def _project_name(repo_root: Path) -> str:
     configured = os.getenv("PROJECT_NAME")
-    if configured and configured.strip():
-        name = configured.strip()
-    else:
-        name = repo_root.name
-        if name.lower() in {"root", "src", "source", "app", "main"}:
-            name = repo_root.parent.name or name
-    name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")
-    return name or "unknown_project"
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("usage: python -m code_analysis_agent.indexer <repo_root> <out_folder>")
-    project_name = _project_name(sys.argv[1])
-    meta = RepositoryIndexer(sys.argv[1]).save(sys.argv[2],project_name)["build_metadata"]
-    print(json.dumps(meta, indent=2))
+    if configured:
+        return configured
+    return repo_root.name

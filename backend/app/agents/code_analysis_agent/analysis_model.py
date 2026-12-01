@@ -9,24 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Tuple
 
-ALLOWED_EXTENSIONS = {".asp", ".inc", ".js", ".xml"}
-
-VB_DECL_RE = re.compile(
-    r"^[ \t]*(?:Option\s+Explicit|(?:Public|Private)\s+)?"
-    r"(?:Dim|Redim|Const|Public|Private)\s+(.+?)\s*$",
-    re.I | re.M,
-)
-VB_SIMPLE_DECL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_$]*)\s*(?:\([^;]*?\))?")
-JS_DECL_RE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)", re.I)
-JS_ROUTE_RE = re.compile(r"(?:fetch\s*\(|XMLHttpRequest|axios\.[a-z]+|addEventListener\s*\(['\"]([^'\"]+))")
-XML_ATTR_RE = re.compile(r"\b(?:src|href|file|path|action|url|endpoint)\s*=\s*[\"']([^\"']+)[\"']", re.I)
-IDENT_RE = re.compile(r"\b[A-Za-z_$][A-Za-z0-9_$]*\b")
-ASSIGN_RE = re.compile(r"\b([A-Za-z_$][A-Za-z0-9_$]*)\b\s*(?:=|:=)")
-VB_SET_RE = re.compile(r"^\s*Set\s+([A-Za-z_$][A-Za-z0-9_$]*)", re.I | re.M)
-SQL_RE = re.compile(
-    r"(?is)(?:\b(?:select|insert|update|delete|from|join|exec(?:ute)?|call)\b|adodb\.(?:recordset|command|connection))"
-)
-CONFIG_RE = re.compile(r"(?:Application|Session|Request)\s*\(\s*[\"']([^\"']+)[\"']\s*\)", re.I)
+from .language_registry import TEXT_EXTENSIONS, detect_language
 
 
 def line_of(text: str, pos: int) -> int:
@@ -43,7 +26,7 @@ def split_assignment_names(declaration: str) -> Iterable[str]:
 def extract_analysis_symbols(file: str, content: str, ext: str,
                              functions: Dict[str, Any]) -> Dict[str, Any]:
     """Extract symbols/references only for the four supported repository types."""
-    if ext not in ALLOWED_EXTENSIONS:
+    if ext not in TEXT_EXTENSIONS:
         return {"symbols": {}, "references": {}, "entry_points": [], "database_edges": [],
                 "api_edges": [], "control_flow": {}, "data_flow": {}, "semantic_chunks": []}
 
@@ -71,7 +54,7 @@ def extract_analysis_symbols(file: str, content: str, ext: str,
             "kind": kind, "snippet": snippet.strip()[:300],
         })
 
-    lang = "vb" if ext in (".asp", ".inc") else "js" if ext == ".js" else "xml"
+    lang = detect_language(ext).name
 
     # VB declarations and assignments.
     if ext in (".asp", ".inc"):
@@ -191,7 +174,52 @@ def extract_analysis_symbols(file: str, content: str, ext: str,
         "start_line": 1, "end_line": len(content.splitlines()), "text": content[:8000],
     })
 
+    # Generic language-neutral facts for registered languages beyond the legacy adapters.
+    if lang not in {"vb", "javascript", "xml"}:
+        class_patterns = (
+            r"(?m)^\s*(?:public\s+|private\s+|protected\s+|internal\s+|abstract\s+|final\s+|sealed\s+)*"
+            r"(?:class|struct|interface|enum|trait|record)\s+([A-Za-z_]\w*)",
+            r"(?m)^\s*class\s+([A-Za-z_]\w*)",
+        )
+        for pattern in class_patterns:
+            for match in re.finditer(pattern, content):
+                name = match.group(1)
+                ln = line_of(content, match.start())
+                sid = add_symbol(name, "class", ln, ln, lang)
+                add_reference(sid, name, ln, "declaration", match.group(0))
+
+        generic_import_patterns = (
+            r"(?m)^\s*(?:import|from)\s+([^;\n]+)",
+            r"(?m)^\s*using\s+([^;\n]+);",
+            r"(?m)^\s*#include\s*[<\"]([^>\"]+)[>\"]",
+            r"(?m)^\s*(?:require|require_relative)\s*[\(]?[\"']([^\"']+)",
+        )
+        for pattern in generic_import_patterns:
+            for match in re.finditer(pattern, content):
+                name = match.group(1).strip()
+                ln = line_of(content, match.start())
+                sid = add_symbol(name, "import", ln, ln, lang)
+                add_reference(sid, name, ln, "import", match.group(0))
+
+        assignment_pattern = re.compile(r"(?m)^\s*(?:const\s+|let\s+|var\s+|val\s+|(?:public|private|protected|internal|static|final|var|def|const|let)\s+)*([A-Za-z_]\w*)\s*(?:=|:=)")
+        for match in assignment_pattern.finditer(content):
+            name = match.group(1)
+            ln = line_of(content, match.start())
+            sid = add_symbol(name, "variable", ln, ln, lang)
+            add_reference(sid, name, ln, "assignment", match.group(0))
+
     return {"symbols": symbols, "references": references, "entry_points": entry_points,
             "database_edges": database_edges, "api_edges": api_edges,
             "control_flow": control_flow, "data_flow": data_flow,
             "semantic_chunks": semantic_chunks}
+
+VB_DECL_RE = re.compile(r"^[ \t]*(?:Option\s+Explicit|(?:Public|Private)\s+)?(?:Dim|Redim|Const|Public|Private)\s+(.+?)\s*$", re.I | re.M)
+VB_SIMPLE_DECL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_$]*)\s*(?:\([^;]*?\))?")
+JS_DECL_RE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)", re.I)
+JS_ROUTE_RE = re.compile(r"(?:fetch\s*\(|XMLHttpRequest|axios\.[a-z]+|addEventListener\s*\(['\"]([^'\"]+))")
+XML_ATTR_RE = re.compile(r"\b(?:src|href|file|path|action|url|endpoint)\s*=\s*[\"']([^\"']+)[\"']", re.I)
+IDENT_RE = re.compile(r"\b[A-Za-z_$][A-ZaZ0-9_$]*\b")
+ASSIGN_RE = re.compile(r"\b([A-Za-z_$][A-Za-z0-9_$]*)\b\s*(?:=|:=)")
+VB_SET_RE = re.compile(r"^\s*Set\s+([A-Za-z_$][A-ZaZ0-9_$]*)", re.I | re.M)
+SQL_RE = re.compile(r"(?is)(?:\b(?:select|insert|update|delete|from|join|execute|exec|call)\b|adodb\.(?:recordset|command|connection))")
+CONFIG_RE = re.compile(r"(?:Application|Session|Request)\s*\(\s*[\"']([^\"']+)[\"']\s*\)", re.I)
