@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, field_validator
 from .agent import investigate
 from .llm import get_provider
 from .repo_index import RepoIndex
+from app.utils import normalize_llm_usage
 
 try:  # inside the real project
     from app.graph.state import AgentState  # type: ignore
@@ -119,6 +120,7 @@ class CodeAnalysisOutput(BaseModel):
     decision_reason: str = ""
     recommended_route: str = "stp_preparation"
     llm_provider: str = ""
+    llm_usage: Dict[str, Any] = Field(default_factory=dict)
 
     # Backward-compatible fields used by the existing workflow contract.
     target_files: List[str] = Field(default_factory=list)
@@ -272,6 +274,7 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
             decision_reason=f"Code analysis could not be completed: {exc}",
             impact_assessment=f"Code analysis could not be completed: {exc}",
             llm_provider=provider,
+            llm_usage=normalize_llm_usage(provider=provider),
             notes=[f"ERROR: {exc}"],
         ).model_dump()
 
@@ -387,6 +390,16 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
             "code_development" if result["code_change_required"] else "stp_preparation"
         ),
         llm_provider=provider,
+        llm_usage={
+            "provider": provider,
+            "model": os.getenv("LLM_MODEL", ""),
+            "input_tokens": int(result["token_usage"]["input"]),
+            "output_tokens": int(result["token_usage"]["output"]),
+            "total_tokens": int(result["token_usage"]["total"]),
+            "usage_available": not bool(result["token_usage"]["estimated"]),
+            "source": "estimated" if result["token_usage"]["estimated"] else "provider",
+            "call_count": int(result.get("steps_used") or 1),
+        },
         target_files=[e["file"] for e in ev],
         impact_assessment=result["impact"]["notes"] or reason,
         proposed_changes=[

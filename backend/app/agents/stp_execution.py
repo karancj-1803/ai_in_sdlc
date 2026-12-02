@@ -1,6 +1,7 @@
 import datetime
 from typing import Dict, Any
 from app.graph.state import AgentState
+from app.utils import normalize_llm_usage
 
 def run_stp_execution(state: AgentState) -> Dict[str, Any]:
     ticket_id = state.get("ticket_id", "PROJ-101")
@@ -17,7 +18,8 @@ def run_stp_execution(state: AgentState) -> Dict[str, Any]:
             {"test_id": "TC-AUTH-02", "status": "PASSED", "duration": "650ms"},
             {"test_id": "TC-AUTH-03", "status": "PASSED", "duration": "650ms"}
         ],
-        "overall_status": "PASSED"
+        "overall_status": "PASSED",
+        "llm_usage": normalize_llm_usage()
     }
     
     new_logs = [
@@ -34,5 +36,6 @@ def run_stp_execution(state: AgentState) -> Dict[str, Any]:
         "l3_approval_status": "PENDING",
         "pending_approval": "stp_execution",
         "approval_next": "jira_closure",
+        "llm_usage": stp_execution_report["llm_usage"],
         "error": None,
     }
