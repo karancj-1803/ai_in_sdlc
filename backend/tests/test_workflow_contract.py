@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from app.graph.workflow import (
@@ -7,6 +8,8 @@ from app.graph.workflow import (
     route_after_code_analysis,
     normalize_human_decision,
 )
+from app.utils import merge_llm_usage, normalize_llm_usage
+from app.agents.jira_closure import run_jira_closure
 
 
 class WorkflowContractTests(unittest.TestCase):
@@ -66,6 +69,34 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(normalize_human_decision("deny"), "rejected")
         rejected_state = {"pending_approval": "code_development"}
         self.assertIsNotNone(rejected_state)
+
+    def test_normalizes_google_usage_metadata_object(self):
+        class UsageMetadata:
+            prompt_token_count = 736
+            candidates_token_count = 509
+            total_token_count = 1245
+        class Response:
+            usage_metadata = UsageMetadata()
+
+        usage = normalize_llm_usage(Response(), provider="google", model="gemini-3.5-flash-lite")
+        self.assertEqual(usage["input_tokens"], 736)
+        self.assertEqual(usage["output_tokens"], 509)
+        self.assertEqual(usage["total_tokens"], 1245)
+        self.assertTrue(usage["usage_available"])
+
+    def test_closure_result_is_json_serializable(self):
+        result = run_jira_closure({
+            "ticket_id": "TEST-1",
+            "l3_approval_status": "APPROVED",
+            "run_llm_usage": {
+                "input_tokens": 736,
+                "output_tokens": 509,
+                "total_tokens": 1245,
+                "call_count": 1,
+                "by_agent": {},
+            },
+        })
+        json.dumps(result)
 
 
 if __name__ == "__main__":

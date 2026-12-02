@@ -333,9 +333,15 @@ def _fallback_answer(tools: CodeTools, reason: str) -> Dict[str, Any]:
 
 def _add_usage(usage, resp, prompt, raw):
     meta = getattr(resp, "usage_metadata", None) or {}
-    if meta:
-        i, o = int(meta.get("input_tokens", 0)), int(meta.get("output_tokens", 0))
-    else:  # provider reports nothing: rough estimate
+    if isinstance(meta, dict):
+        i = int(meta.get("input_tokens") or meta.get("prompt_tokens") or meta.get("prompt_token_count") or 0)
+        o = int(meta.get("output_tokens") or meta.get("completion_tokens") or meta.get("candidates_token_count") or 0)
+    else:
+        i = int(getattr(meta, "input_tokens", getattr(meta, "prompt_token_count", 0)) or 0)
+        o = int(getattr(meta, "output_tokens", getattr(meta, "candidates_token_count", 0)) or 0)
+    if i or o:
+        usage["estimated"] = False
+    else:
         i, o = len(prompt) // 4, len(raw) // 4
         usage["estimated"] = True
     usage["input"] += i

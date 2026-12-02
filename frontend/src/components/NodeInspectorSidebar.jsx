@@ -9,6 +9,7 @@ import CodeAnalysisMetadata from './CodeAnalysisMetadata';
 import CodeDevelopmentMetadata from './CodeDevelopmentMetadata';
 import CodeReviewMetadata from './CodeReviewMetadata';
 import STPPreparationMetadata from './STPPreparationMetadata';
+import LlmUsageSummary from './LlmUsageSummary';
 
 const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, theme }) => {
   const isVisible = !!selectedNode;
@@ -195,6 +196,18 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
                 3 of 3 Test Scenarios Passed (100% Coverage). Ready for L3 UAT Sign-off.
               </div>
             </div>
+          )}
+
+          {(llmUsage || (nodeId === 'jira_closure' && graphState?.run_llm_usage)) && (
+            <LlmUsageSummary
+              usage={
+                nodeId === 'jira_closure'
+                  ? (artifactData?.llm_usage || artifactData?.run_llm_usage || graphState?.run_llm_usage)
+                  : llmUsage
+              }
+              runUsage={graphState?.run_llm_usage}
+              isClosure={nodeId === 'jira_closure'}
+            />
           )}
         </div>
 
