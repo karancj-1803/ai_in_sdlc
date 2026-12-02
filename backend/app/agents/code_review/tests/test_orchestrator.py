@@ -1,4 +1,4 @@
-from code_review_agent.models import ChangedRegion, ReviewInput, TicketDetails
+from code_review_agent.models import ChangedRegion, ReviewInput, TicketDetails, LLMReviewResult
 from code_review_agent.orchestrator import CodeReviewOrchestrator
 
 
@@ -35,3 +35,31 @@ def test_missing_developed_code_returns_insufficient_input():
     assert report.overall_result == "INSUFFICIENT_INPUT"
     assert report.ready_for_merge is False
     assert "Developed_code" in report.llm_provider_error
+
+
+def test_critical_llm_security_finding_fails():
+    orchestrator = CodeReviewOrchestrator()
+    llm_result = LLMReviewResult.model_validate({
+        "issueAddressed": True,
+        "rootCauseResolved": True,
+        "changeStatus": "CORRECT",
+        "confidence": 95,
+        "summary": "The fix logic is correct but contains a command execution vulnerability.",
+        "findings": [{
+            "severity": "CRITICAL",
+            "category": "security",
+            "title": "Command Injection Risk",
+            "description": "Untrusted input reaches a shell command and can allow unauthorized command execution.",
+            "line": 7,
+        }],
+    })
+
+    overall, issue_addressed, root_cause_resolved, change_status, reason = orchestrator._determine_result(
+        [], llm_result, "",
+    )
+
+    assert overall == "FAIL"
+    assert issue_addressed is True
+    assert root_cause_resolved is True
+    assert change_status == "INCORRECT"
+    assert "Command Injection Risk" in reason

@@ -2,31 +2,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 from pathlib import Path
 
 from pydantic import ValidationError
 
+from code_review_agent.config import get_gemini_config, load_code_review_env
 from code_review_agent.models import ReviewInput
 from code_review_agent.orchestrator import CodeReviewOrchestrator
 from code_review_agent.report_writer import ReportWriter
-
-
-def _load_dotenv() -> None:
-    project_root = Path(__file__).resolve().parents[2]
-    env_path = project_root / ".env"
-    if not env_path.exists():
-        env_path = Path.cwd() / ".env"
-    if not env_path.exists():
-        return
-    for line in env_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        os.environ[key.strip()] = value.strip().strip('"').strip("'")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -87,6 +72,11 @@ def _load_tolerant_json(text: str) -> dict:
     return payload
 
 
+def _load_dotenv() -> None:
+    project_root = Path(__file__).resolve().parents[2]
+    load_code_review_env(project_root)
+
+
 def main() -> int:
     _load_dotenv()
     args = build_parser().parse_args()
@@ -106,8 +96,7 @@ def main() -> int:
         print(json.dumps({"error": "Input validation failed", "details": exc.errors(include_url=False)}, indent=2))
         return 2
 
-    api_key = args.api_key or os.getenv("GEMINI_API_KEY", "")
-    model = args.model or os.getenv("GEMINI_MODEL", "gemini-3.7-flash")
+    api_key, model = get_gemini_config(args.api_key, args.model)
 
     project_root = Path(__file__).resolve().parents[2]
     orchestrator = CodeReviewOrchestrator(api_key, model, project_root)

@@ -4,6 +4,8 @@ import json
 import re
 from typing import Any
 
+from code_review_agent.config import DEFAULT_GEMINI_MODEL, get_gemini_config
+
 
 class GeminiProviderError(RuntimeError):
     pass
@@ -12,11 +14,12 @@ class GeminiProviderError(RuntimeError):
 class GeminiProvider:
     name = "gemini"
 
-    def __init__(self, api_key: str, model: str = "gemini-3.7-flash") -> None:
-        if not api_key:
+    def __init__(self, api_key: str = "", model: str = "") -> None:
+        resolved_api_key, resolved_model = get_gemini_config(api_key or None, model or None)
+        if not resolved_api_key:
             raise GeminiProviderError("GEMINI_API_KEY is required")
-        self.api_key = api_key
-        self.model = model
+        self.api_key = resolved_api_key
+        self.model = resolved_model or DEFAULT_GEMINI_MODEL
 
     def generate(self, system_prompt: str, user_prompt: str) -> tuple[dict[str, Any], dict[str, Any], str]:
         try:

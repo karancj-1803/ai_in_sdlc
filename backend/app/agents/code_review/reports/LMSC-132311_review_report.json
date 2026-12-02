@@ -1,0 +1,54 @@
+{
+  "ticketId": "LMSC-132311",
+  "overallResult": "FAIL",
+  "confidence": {
+    "score": 60,
+    "reasoning": [
+      "1 deterministic standards finding(s) were analyzed.",
+      "Fail: critical deterministic finding - SQL Injection Risk."
+    ]
+  },
+  "summary": "Fail: critical deterministic finding - SQL Injection Risk.",
+  "ticketAlignment": {
+    "issueAddressed": false,
+    "rootCauseResolved": false,
+    "acceptanceCriteriaProvided": false
+  },
+  "changedRegion": {
+    "file": "pages/user.asp",
+    "extension": ".asp",
+    "function": "LoadUser",
+    "lineStart": 42,
+    "lineEnd": 48,
+    "changeStatus": "INCORRECT"
+  },
+  "standardsAnalysis": {
+    "profile": "classic-asp-team",
+    "blockingFindings": 1,
+    "findings": [
+      {
+        "severity": "CRITICAL",
+        "category": "security",
+        "title": "SQL Injection Risk",
+        "description": "A SQL statement or ADO sink concatenates untrusted ASP request/session data.",
+        "file": "pages/user.asp",
+        "line": 4,
+        "recommendation": "Use parameterized ADO Command parameters instead of dynamic SQL concatenation.",
+        "source": "static"
+      }
+    ]
+  },
+  "reviewFindings": [],
+  "llmUsage": {
+    "provider": "gemini",
+    "model": "gemini-3.7-flash",
+    "promptTokens": 0,
+    "completionTokens": 0,
+    "totalTokens": 0,
+    "usageAvailable": false,
+    "source": "unavailable"
+  },
+  "llmProviderError": "LLM skipped because critical deterministic findings require FAIL",
+  "readyForMerge": false,
+  "finalDecisionReason": "Fail: critical deterministic finding - SQL Injection Risk."
+}

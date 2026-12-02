@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from code_review_agent.analyzers.static_analyzer import StaticAnalyzer
+from code_review_agent.config import DEFAULT_GEMINI_MODEL, get_gemini_config
 from code_review_agent.models import (
     ChangedRegionResult,
     Confidence,
@@ -23,14 +24,17 @@ class CodeReviewOrchestrator:
     def __init__(
         self,
         gemini_api_key: str = "",
-        gemini_model: str = "gemini-3.7-flash",
+        gemini_model: str = DEFAULT_GEMINI_MODEL,
         project_root: Path | None = None,
         *,
         api_key: str | None = None,
     ) -> None:
-        resolved_api_key = api_key if api_key is not None else gemini_api_key
+        resolved_api_key, resolved_model = get_gemini_config(
+            api_key if api_key is not None else gemini_api_key,
+            gemini_model,
+        )
         self.project_root = project_root or Path(__file__).resolve().parents[2]
-        self.provider = GeminiProvider(resolved_api_key, gemini_model) if resolved_api_key else None
+        self.provider = GeminiProvider(resolved_api_key, resolved_model) if resolved_api_key else None
 
     def review(self, review_input: ReviewInput) -> ReviewReport:
         region = review_input.changed_region
@@ -197,6 +201,14 @@ class CodeReviewOrchestrator:
 
         if provider_error.startswith("Insufficient input:"):
             return "INSUFFICIENT_INPUT", False, False, "UNASSESSABLE", provider_error
+
+        if llm_result is not None:
+            critical_llm = [finding for finding in llm_result.findings if finding.get("severity") == "CRITICAL"]
+            if critical_llm:
+                finding = critical_llm[0]
+                title = str(finding.get("title") or "Critical security vulnerability")
+                description = str(finding.get("description") or "The LLM identified a critical security vulnerability.")
+                return "FAIL", llm_result.issue_addressed, llm_result.root_cause_resolved, "INCORRECT", f"Fail: critical LLM security finding - {title}. {description}"
 
         if llm_result is None:
             if provider_error:
