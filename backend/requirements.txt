@@ -26,3 +26,4 @@ rank-bm25>=0.2.2
 
 # Optional dev/test tooling
 pytest>=8.0.0
+openpyxl
