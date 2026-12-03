@@ -84,6 +84,23 @@ class CodeAnalysisContractTests(unittest.TestCase):
 
             folder = _artifact_folder()
             self.assertTrue(folder.name.endswith("_artifacts"))
+            self.assertEqual(folder.parent.name, "artifacts")
+
+    def test_legacy_container_resolves_to_populated_project_folder(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_root = Path(temp_dir) / "DemoProject"
+            project_root.mkdir()
+            container = Path(temp_dir) / "artifacts"
+            legacy = container / "DemoProject_artifacts"
+            legacy.mkdir(parents=True)
+            for name in ("function_index", "file_index", "symbol_index", "dependency_index"):
+                (legacy / f"{name}.json").write_text("{}", encoding="utf-8")
+
+            os.environ["BASE_ROOT_DIRECTORY"] = str(project_root)
+            os.environ["CODE_ANALYSIS_ARTIFACTS_FOLDER"] = str(container)
+            os.environ.pop("PROJECT_NAME", None)
+
+            self.assertEqual(_artifact_folder(), legacy.resolve())
 
     def test_explicit_artifact_folder_override_wins(self):
         with tempfile.TemporaryDirectory() as temp_dir:

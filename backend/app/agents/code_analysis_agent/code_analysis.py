@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from .agent import investigate
+from .artifact_manager import ensure_artifacts
 from .llm import get_provider
 from .repo_index import RepoIndex
 from app.utils import normalize_llm_usage
@@ -173,8 +174,8 @@ def _artifact_folder(state: Optional[Dict[str, Any]] = None) -> Path:
     configured = os.getenv("CODE_ANALYSIS_ARTIFACTS_FOLDER")
     workspace_root = _workspace_root(state)
     project_name = _project_name(workspace_root)
-
-    return (Path(configured) / f"{project_name}_artifacts").resolve()
+    default_root = Path(configured)
+    return (default_root / f"{project_name}_artifacts").resolve()
 
 
 def _first(raw: Dict[str, Any], names: List[str]) -> str:
@@ -214,6 +215,70 @@ def _seed_keywords(
         return []
 
 
+def _as_dict(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_text_list(value: Any) -> List[str]:
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    return []
+
+
+def _format_jira_analysis_context(analysis: Dict[str, Any]) -> str:
+    """Convert Jira analysis findings into labeled context for code investigation."""
+    if not analysis:
+        return ""
+
+    issue = _as_dict(analysis.get("issue_summary"))
+    evidence = _as_dict(analysis.get("evidence_analysis"))
+    docs = _as_dict(analysis.get("documentation_insights"))
+    root_cause = _as_dict(analysis.get("root_cause_analysis"))
+    confidence = _as_dict(root_cause.get("confidence"))
+    recommended = _as_dict(analysis.get("recommended_action"))
+    verification = _as_dict(analysis.get("verification_plan"))
+    decision = _as_dict(analysis.get("jira_decision"))
+
+    sections: List[tuple[str, Any]] = [
+        ("Reported problem", issue.get("reported_problem")),
+        ("Affected area", issue.get("affected_area")),
+        ("Business impact", issue.get("business_impact")),
+        ("Actual output", issue.get("actual_output")),
+        ("Expected output", issue.get("expected_output")),
+        ("Symptoms", _as_text_list(evidence.get("symptoms"))),
+        ("Errors", _as_text_list(evidence.get("errors"))),
+        ("Observations", _as_text_list(evidence.get("observations"))),
+        ("Missing information", _as_text_list(evidence.get("missing_information"))),
+        ("Likely root cause (hypothesis)", root_cause.get("likely_root_cause")),
+        ("Supporting evidence", _as_text_list(root_cause.get("supporting_evidence"))),
+        ("Alternative hypotheses", _as_text_list(root_cause.get("alternative_hypotheses"))),
+        ("Root-cause confidence", f"{confidence.get('confidence_level', '')}: {confidence.get('explanation', '')}".strip(" :")),
+        ("Primary recommendation", recommended.get("primary_recommendation")),
+        ("Alternative actions", _as_text_list(recommended.get("alternative_actions"))),
+        ("Risks", _as_text_list(recommended.get("risks"))),
+        ("Validation steps", _as_text_list(verification.get("validation_steps"))),
+        ("Expected results", _as_text_list(verification.get("expected_results"))),
+        ("Regression checks", _as_text_list(verification.get("regression_checks"))),
+        ("Relevant documents", _as_text_list(docs.get("relevant_documents"))),
+        ("Relevant pages", _as_text_list(docs.get("relevant_pages"))),
+        ("Relevant sections", _as_text_list(docs.get("relevant_sections"))),
+        ("Documentation findings", _as_text_list(docs.get("key_findings"))),
+        ("Jira route decision", f"{decision.get('issue_scope', '')} / {decision.get('route', '')}: {decision.get('decision_reason', '')}".strip(" /:")),
+    ]
+
+    lines = ["JIRA ANALYSIS CONTEXT"]
+    for label, value in sections:
+        if isinstance(value, list):
+            items = [str(item).strip() for item in value if str(item).strip()]
+            if items:
+                lines.append(f"{label}: " + " | ".join(items))
+        elif isinstance(value, str) and value.strip():
+            lines.append(f"{label}: {value.strip()}")
+    return "\n".join(lines)
+
+
 def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
     jira = state.get("jira_raw_data") or {}
     jira = jira if isinstance(jira, dict) else {}
@@ -240,20 +305,15 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
             "error_messages",
         ],
     )
-    extra = "\n".join(
-        str(v)
-        for v in (
-            issue.get("actual_output"),
-            issue.get("expected_output"),
-            issue.get("affected_area"),
-        )
-        if v
-    )
+    jira_context = _format_jira_analysis_context(analysis)
+    extra = jira_context
     provider = get_provider()
 
     try:
-        index = RepoIndex.load(_artifact_folder(state), _workspace_root(state))
-        index.refresh_if_needed(_artifact_folder(state))
+        artifact_folder = _artifact_folder(state)
+        lifecycle = ensure_artifacts(_workspace_root(state), artifact_folder)
+        log.info("Code analysis artifacts %s: %s", lifecycle["action"], artifact_folder)
+        index = RepoIndex.load(artifact_folder, _workspace_root(state))
         result = investigate(
             {"summary": summary, "description": description, "extra": extra},
             index,
@@ -473,13 +533,27 @@ def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # 
 if __name__ == "__main__":
     import json
     state = {
-        "ticket_id": "DUM-3",
+        "ticket_id": "LMSC-101241",
         "jira_raw_data": {
-            "Summary": "A valid user account cannot log in when the username is entered with uppercase letters.",
-            "Description": "The login page performs a case-sensitive lookup against the stored username and then applies normalization in a way that is inconsistent with the data access provider. Mixed-case input must resolve to the same account as lowercase input."
+            "Summary": "DIGI MOBILE ULD Breakdown Issue – PEN | Core Fix for Error Msg",
+            "Description": """Mobile INC: INC11949909
+Description: We have conducted on-site field testing at PEN to verify the ULD Breakdown function and have followed the instructions provided. However, the error still persists despite the validation and testing performed.
+Import ULD-Check in by ULD
+We have verified the ULD check-in process and confirmed that it is functioning as expected. At PEN station, ULDs are typically checked in to 99DUMMY. For testing at other locations, users have successfully performed the check-in process at import locations such as 1IHEA and 1ICAG.
+Import ULD- ULD Breakdown 
+At this stage user is unable to perform the ULD breakdown for master AWB as an error message appears during the process "Error!: There are no records Matching Your request".
+The locations 99DUMMY, 1IHEA, 1ICAG, and Import Location could not be processed during the 2nd stage of the ULD breakdown, although the 1st stage was completed successfully.
+All locations entered have been registered in LMS under the Terminal Structure. However, the system is still displaying the error message 'No records matching your request.' Kindly investigate and rectify the highlighted issue. Thank you.
+Which Environment?: Production
+What product does this Incident relate to?:Mobile
+What screen or transaction are you using?:
+DIGI MOBILE- ULD BREAKDOWN
+What was the system response or error message?:There are no records Matching Your request
+What is the AWB number?: nil"""
         },
     }
     out = run_code_analysis(state)
+    from pprint import pprint
     with open(f'caa_result_{state["ticket_id"]}.txt' , 'w') as f:
         json.dump(out, f , indent=2)
-    print(out['code_analysis_report'])
+    pprint(out['code_analysis_report'])

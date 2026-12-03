@@ -141,7 +141,7 @@ def _verify_range(index: RepoIndex, tools: CodeTools, file: Any, start: Any, end
     total = len(index.lines(resolved))
     s = max(1, _int(start, 1))
     e = min(total or s, max(s, _int(end, s)))
-    if not tools.covers(resolved, s, e):
+    if not tools.covers_direct_read(resolved, s, e):
         return None
     return resolved, s, e
 

@@ -7,10 +7,14 @@ from pathlib import Path
 import pytest
 
 from backend.app.agents.code_analysis_agent.agent import finalize, investigate, parse_json_object
-from backend.app.agents.code_analysis_agent.code_analysis import run_code_analysis
+from backend.app.agents.code_analysis_agent.code_analysis import (
+    _format_jira_analysis_context,
+    run_code_analysis,
+)
 from backend.app.agents.code_analysis_agent.indexer import RepositoryIndexer
 from backend.app.agents.code_analysis_agent.repo_index import RepoIndex
 from backend.app.agents.code_analysis_agent.tools import CodeTools
+from backend.app.agents.code_analysis_agent.artifact_manager import ensure_artifacts, migrate_flat_artifacts, validate_artifacts
 
 FILES = {
     "orders/Calc.asp": '''
@@ -73,6 +77,18 @@ def index(repo):
 
 
 # ---- indexer fixes ---------------------------------------------------------
+def test_save_never_creates_project_name_subfolder(tmp_path):
+    root = tmp_path / "DemoProject"
+    root.mkdir()
+    (root / "sample.asp").write_text("<% Sub Main() %>", encoding="utf-8")
+    out = tmp_path / "artifacts"
+
+    RepositoryIndexer(root).save(out, project_name="DemoProject")
+
+    assert (out / "file_index.json").exists()
+    assert not (out / "DemoProject_artifacts").exists()
+
+
 def test_duplicate_function_names_are_both_kept(index):
     assert "lib/a.inc::Helper" in index.function_index
     assert "lib/b.inc::Helper" in index.function_index
@@ -224,31 +240,201 @@ def test_parse_json_object_variants():
 def test_mixed_language_repository_is_indexed(tmp_path):
     root = tmp_path / "mixed"
     root.mkdir()
-    (root / "service.py").write_text("def calculate_total(value):\n    return value * 2\n", encoding="utf-8")
     (root / "Service.java").write_text("class Service {\n  public int calculate(int value) { return value * 2; }\n}\n", encoding="utf-8")
-    (root / "worker.go").write_text("package main\nfunc Process(value int) int { return value * 2 }\n", encoding="utf-8")
+    (root / "OrderService.cs").write_text("public class OrderService { public int Calculate(int value) { return value * 2; } }", encoding="utf-8")
+    (root / "processor.php").write_text("<?php function calculateTotal($value) { return $value * 2; }", encoding="utf-8")
+    (root / "processor.ts").write_text("export function calculateTotal(value: number): number { return value * 2; }", encoding="utf-8")
 
     art = tmp_path / "artifacts"
     RepositoryIndexer(root).save(art)
     index = RepoIndex.load(art, root)
 
-    assert index.file_index["service.py"]["language"] == "python"
     assert index.file_index["Service.java"]["language"] == "java"
-    assert index.file_index["worker.go"]["language"] == "go"
-    assert "service.py::calculate_total" in index.function_index
-    assert "worker.go::Process" in index.function_index
+    assert index.file_index["OrderService.cs"]["language"] == "csharp"
+    assert index.file_index["processor.php"]["language"] == "php"
+    assert index.file_index["processor.ts"]["language"] == "typescript"
+    assert "Service.java::calculate" in index.function_index
+    assert "processor.php::calculateTotal" in index.function_index
+    assert "processor.ts::calculateTotal" in index.function_index
 
 
-def test_live_refresh_adds_and_updates_supported_source(repo):
-    root, art = repo
-    live = root / "orders" / "Live.inc"
-    live.write_text("<%\nDim LiveValue\nLiveValue = 1\n%>\n", encoding="utf-8")
-    current = RepoIndex.load(art, root)
-    assert current.refresh_if_needed(art) is True
-    refreshed = RepoIndex.load(art, root)
-    assert "orders/Live.inc" in refreshed.file_index
+def test_react_and_angular_sources_are_indexed(tmp_path):
+    root = tmp_path / "web-app"
+    root.mkdir()
+    (root / "OrderPanel.tsx").write_text(
+        "export function OrderPanel() { return <button onClick={submitOrder}>Submit</button>; }",
+        encoding="utf-8",
+    )
+    (root / "order.component.ts").write_text(
+        "@Component({selector: 'order-panel', templateUrl: './order.html'})\n"
+        "export class OrderComponent { submitOrder() { return true; } }",
+        encoding="utf-8",
+    )
 
-    live.write_text("<%\nDim LiveValue\nLiveValue = 2\n%>\n", encoding="utf-8")
-    assert refreshed.refresh_if_needed(art) is True
-    updated = RepoIndex.load(art, root)
-    assert any(symbol["name"] == "LiveValue" for symbol in updated.analysis_symbols.values())
+    art = tmp_path / "artifacts"
+    RepositoryIndexer(root).save(art)
+    index = RepoIndex.load(art, root)
+
+    assert index.file_index["OrderPanel.tsx"]["language"] == "typescript"
+    assert index.file_index["order.component.ts"]["language"] == "typescript"
+    assert "OrderPanel.tsx::OrderPanel" in index.function_index
+    assert "order.component.ts::submitOrder" in index.function_index
+
+    # Check that the files are correctly indexed and the functions are detected
+    assert index.file_index["OrderPanel.tsx"]["language"] == "typescript"
+    assert index.file_index["order.component.ts"]["language"] == "typescript"
+    assert "OrderPanel.tsx::OrderPanel" in index.function_index
+    assert "order.component.ts::submitOrder" in index.function_index
+
+
+def test_p2_qualified_and_framework_metadata(tmp_path):
+    root = tmp_path / "p2"
+    root.mkdir()
+    (root / "src").mkdir()
+    (root / "src" / "Service.java").write_text(
+        "import com.example.Helper;\n"
+        "public class Service {\n"
+        "  public void run() { Helper.help(); }\n"
+        "  public void help() { }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "OrderPanel.tsx").write_text(
+        "import React from 'react';\nexport function OrderPanel() { return <div />; }",
+        encoding="utf-8",
+    )
+
+    art = tmp_path / "artifacts"
+    RepositoryIndexer(root).save(art)
+    index = RepoIndex.load(art, root)
+
+    assert "src::run" in index.qualified_symbols
+    assert index.resolve_function("src::run")
+    assert "src/Service.java" in index.import_index
+    assert any("react" in value["entries"] for value in index.framework_index.values())
+
+
+# ---- artifact lifecycle tests ------------------------------------------------
+def test_artifact_lifecycle_builds_missing_folder(tmp_path):
+    root = tmp_path / "Project"
+    root.mkdir()
+    (root / "main.java").write_text("class Main { void run() {} }", encoding="utf-8")
+    art = tmp_path / "Project_artifacts"
+
+    lifecycle = ensure_artifacts(root, art)
+
+    assert lifecycle["action"] == "built"
+    assert lifecycle["refreshed"] is True
+    assert (art / "file_index.json").is_file()
+    assert validate_artifacts(root, art)[0] is True
+
+
+def test_artifact_lifecycle_loads_unchanged_folder(tmp_path):
+    root = tmp_path / "Project"
+    root.mkdir()
+    (root / "main.asp").write_text("<% Sub Main() %>", encoding="utf-8")
+    art = tmp_path / "Project_artifacts"
+
+    assert ensure_artifacts(root, art)["action"] == "built"
+    lifecycle = ensure_artifacts(root, art)
+
+    assert lifecycle["action"] == "loaded"
+    assert lifecycle["refreshed"] is False
+
+
+def test_artifact_lifecycle_refreshes_modified_source(tmp_path):
+    root = tmp_path / "Project"
+    root.mkdir()
+    source = root / "main.inc"
+    source.write_text("<% Function OldName(x) %>", encoding="utf-8")
+    art = tmp_path / "Project_artifacts"
+
+    ensure_artifacts(root, art)
+    source.write_text("<%\nFunction NewName(x)\n  NewName = x\nEnd Function\n%>", encoding="utf-8")
+    lifecycle = ensure_artifacts(root, art)
+
+    assert lifecycle["action"] == "refreshed"
+    assert lifecycle["refreshed"] is True
+    index = RepoIndex.load(art, root)
+    assert any(value["name"] == "NewName" for value in index.function_index.values())
+
+
+def test_artifact_lifecycle_rebuilds_corrupt_artifacts(tmp_path):
+    root = tmp_path / "Project"
+    root.mkdir()
+    (root / "main.php").write_text("<?php function process() {} ?>", encoding="utf-8")
+    art = tmp_path / "Project_artifacts"
+
+    ensure_artifacts(root, art)
+    (art / "file_index.json").write_text("{broken", encoding="utf-8")
+    lifecycle = ensure_artifacts(root, art)
+
+    assert lifecycle["action"] == "built"
+    assert validate_artifacts(root, art)[0] is True
+
+
+def test_migrate_flat_artifacts_to_project_subfolder(tmp_path):
+    root = tmp_path / "DemoProject"
+    root.mkdir()
+    (root / "main.java").write_text("class Main { void run() {} }", encoding="utf-8")
+    artifact_container = tmp_path / "artifacts"
+
+    RepositoryIndexer(root).save(artifact_container)
+
+    assert migrate_flat_artifacts(root, artifact_container) is True
+    project_artifacts = artifact_container / "DemoProject_artifacts"
+    assert (project_artifacts / "file_index.json").is_file()
+    assert not (artifact_container / "file_index.json").exists()
+
+
+def test_format_jira_analysis_context_includes_investigation_findings():
+    analysis = {
+        "issue_summary": {
+            "reported_problem": "CInt overflow",
+            "affected_area": "orders/Calc.asp",
+            "actual_output": "overflow",
+            "expected_output": "80000",
+        },
+        "evidence_analysis": {
+            "symptoms": ["total is negative"],
+            "errors": ["overflow error"],
+            "observations": ["occurs above 32767"],
+            "missing_information": ["production data range"],
+        },
+        "root_cause_analysis": {
+            "likely_root_cause": "CInt truncates the product",
+            "supporting_evidence": ["CInt appears in CalcTotal"],
+            "alternative_hypotheses": ["bad source prices"],
+            "confidence": {"confidence_level": "medium", "explanation": "source evidence exists"},
+        },
+        "recommended_action": {"primary_recommendation": "Use CLng", "risks": ["compatibility"]},
+        "verification_plan": {"validation_steps": ["test 40000 x 2"], "regression_checks": ["normal totals"]},
+        "documentation_insights": {"relevant_pages": ["Order summary"], "key_findings": ["uses ASP"]},
+        "jira_decision": {"issue_scope": "application", "route": "code_analysis", "decision_reason": "application defect"},
+    }
+
+    context = _format_jira_analysis_context(analysis)
+
+    assert "JIRA ANALYSIS CONTEXT" in context
+    assert "total is negative" in context
+    assert "CInt truncates the product" in context
+    assert "test 40000 x 2" in context
+    assert "hypothesis" in context.lower()
+
+
+def test_full_loop_receives_rich_jira_context_in_prompt(repo, index):
+    llm = ScriptedLLM([
+        json.dumps({"thought": "open it", "action": "read_function", "args": {"function": "CalcTotal"}}),
+        json.dumps(FINAL),
+    ])
+    jira_context = _format_jira_analysis_context({
+        "issue_summary": {"reported_problem": "CInt overflow", "affected_area": "orders/Calc.asp"},
+        "evidence_analysis": {"symptoms": ["negative total"], "missing_information": ["production range"]},
+    })
+
+    investigate({"summary": "List value overflow", "description": "wrong total", "extra": jira_context},
+               index, llm, max_steps=5)
+
+    assert "JIRA ANALYSIS CONTEXT" in llm.prompts[0]
+    assert "negative total" in llm.prompts[0]
+    assert "production range" in llm.prompts[0]

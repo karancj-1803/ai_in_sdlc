@@ -1,5 +1,18 @@
 # code_analysis_agent: verified, Copilot-style code analysis
 
+## Supported source scope
+
+- Java
+- .NET C#
+- PHP
+- JavaScript and TypeScript
+- React JSX/TSX
+- Angular TypeScript
+- HTML
+- CSS
+- XML
+- Classic ASP, INC and VBScript
+
 ## Install into your project
 1. Copy this folder next to your other agent code (e.g. `app/knowlegde_graph/code_analysis_agent/`).
 2. In your LangGraph graph, import the node from here:
@@ -17,8 +30,9 @@
     CODE_ANALYSIS_ARTIFACTS_FOLDER=<optional explicit override>
 
 When `CODE_ANALYSIS_ARTIFACTS_FOLDER` is omitted, artifacts are stored in
-`<code_analysis_agent>/<sanitized-project-name>_artifact`. Changing
-`BASE_ROOT_DIRECTORY` therefore automatically switches to that project's index.
+`<code_analysis_agent>/artifacts/<sanitized-project-name>_artifacts`. An explicit
+`CODE_ANALYSIS_ARTIFACTS_FOLDER` is used directly. Changing `BASE_ROOT_DIRECTORY`
+therefore automatically switches to that project's index.
 
     API_PROVIDER=openai|azure|google|anthropic
     <PROVIDER>_API_KEY=...          (or API_KEY)
@@ -29,10 +43,11 @@ When `CODE_ANALYSIS_ARTIFACTS_FOLDER` is omitted, artifacts are stored in
 ## How it works
 seed search -> LLM picks a tool (search_code / grep / read_function / read_lines /
 find_callers / find_callees / list_includes) -> real code is read -> repeat (<= max steps)
--> final answer, which the program verifies: evidence must be lines the agent opened,
-snippets are re-read from disk, enclosing function is computed from line ranges,
-status/confidence are derived from what verified. Failures are logged and listed in
-`notes` ("ERROR: ...") instead of being swallowed.
+-> final answer, which the program verifies: evidence must come from a range opened
+by `read_function`, `read_lines`, or `read_symbol`, snippets are re-read from disk,
+and enclosing functions are computed from line ranges. Search and grep matches remain
+observation signals, not final evidence. Status/confidence are derived from verified
+results and failures are listed in `notes` ("ERROR: ...").
 
 ## Tests
     python -m pytest -q    (run from the folder that contains code_analysis_agent/)

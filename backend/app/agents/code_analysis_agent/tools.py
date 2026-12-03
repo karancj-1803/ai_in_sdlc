@@ -26,6 +26,7 @@ class CodeTools:
     def __init__(self, index: RepoIndex):
         self.index = index
         self.seen: Dict[str, List[Tuple[int, int]]] = defaultdict(list)
+        self.direct_reads: Dict[str, List[Tuple[int, int]]] = defaultdict(list)
         self.file_scores: Dict[str, float] = {}
         self.function_scores: Dict[str, Tuple[float, str]] = {}
         self.log: List[Dict[str, Any]] = []
@@ -34,9 +35,18 @@ class CodeTools:
     def _see(self, file: str, start: int, end: int) -> None:
         self.seen[file].append((start, end))
 
+    def _read(self, file: str, start: int, end: int) -> None:
+        """Record evidence that came from an explicit source-reading tool."""
+        self._see(file, start, end)
+        self.direct_reads[file].append((start, end))
+
     def covers(self, file: str, start: int, end: int) -> bool:
-        """True if [start, end] overlaps anything the agent has opened in file."""
+        """True if [start, end] overlaps any source range actually opened."""
         return any(s <= end and start <= e for s, e in self.seen.get(file, ()))
+
+    def covers_direct_read(self, file: str, start: int, end: int) -> bool:
+        """True only when explicit read_lines/read_function/read_symbol opened this range."""
+        return any(s <= end and start <= e for s, e in self.direct_reads.get(file, ()))
 
     # ---- dispatch -----------------------------------------------------------
     def run(self, name: str, args: Dict[str, Any]) -> str:
@@ -100,7 +110,7 @@ class CodeTools:
         start, end = meta["start_line"], meta["end_line"]
         body = src[start - 1:end] if src else meta["body"].splitlines()
         shown = body[:MAX_READ_LINES]
-        self._see(meta["file"], start, start + len(shown) - 1)
+        self._read(meta["file"], start, start + len(shown) - 1)
         numbered = "\n".join(f"{start + i:>5}| {line}" for i, line in enumerate(shown))
         note = f"\n... truncated at {MAX_READ_LINES} lines; use read_lines for the rest." if len(body) > len(shown) else ""
         callers = self.index.function_callers.get(ids[0], [])
@@ -118,7 +128,7 @@ class CodeTools:
         end = min(len(src), int(end), start + MAX_READ_LINES - 1)
         if end < start:
             return f"{resolved} has {len(src)} lines."
-        self._see(resolved, start, end)
+        self._read(resolved, start, end)
         return f"{resolved} lines {start}-{end}\n" + "\n".join(
             f"{n:>5}| {src[n - 1]}" for n in range(start, end + 1))
 
@@ -187,6 +197,7 @@ class CodeTools:
         start = max(1, int(meta["start_line"]))
         end = min(len(src), int(meta["end_line"]))
         self._see(resolved, start, end)
+        self._read(resolved, start, end)
         return f"{meta['id']} lines {start}-{end}\n" + "\n".join(
             f"{n:>5}| {src[n - 1]}" for n in range(start, end + 1)
         )

@@ -30,6 +30,7 @@ OPTIONAL_ARTIFACTS = (
     "repository_manifest", "analysis_symbols", "reference_index",
     "entry_point_index", "database_index", "api_index",
     "control_flow_index", "data_flow_index", "semantic_chunks", "build_metadata",
+    "qualified_symbols", "import_index", "framework_index", "unresolved_calls",
 )
 STOP = {
     "the", "and", "for", "with", "that", "this", "when", "from", "have", "not", "are", "was",
@@ -148,7 +149,26 @@ class RepoIndex:
             key = (hit["kind"], hit["id"])
             if key not in unique or hit["score"] > unique[key]["score"]:
                 unique[key] = hit
-        return sorted(unique.values(), key=lambda h: -h["score"] )[:30]
+        results = sorted(unique.values(), key=lambda h: -h["score"] )[:30]
+
+        query_terms = set(str(query).lower().replace("_", " ").split())
+        framework = getattr(self, "framework_index", {})
+        imports = getattr(self, "import_index", {})
+        for hit in results:
+            hit_file = hit.get("file", "")
+            hit_id = str(hit.get("id", "")).lower()
+            hit_name = posixpath.basename(hit_file).lower()
+            if any(term and (term == hit_name or term in hit_id) for term in query_terms):
+                hit["score"] = round(hit["score"] + 2.0, 2)
+            if hit_file in imports:
+                if any(term in " ".join(imports[hit_file]).lower() for term in query_terms):
+                    hit["score"] = round(hit["score"] + 1.5, 2)
+            if hit_file in framework:
+                entries = " ".join(framework[hit_file].get("entries", [])).lower()
+                if any(term in entries for term in query_terms):
+                    hit["score"] = round(hit["score"] + 1.0, 2)
+
+        return sorted(results, key=lambda h: -h["score"] )[:30]
 
     # ---- lookups -----------------------------------------------------------
     def resolve_file(self, path: str) -> Optional[str]:
@@ -163,6 +183,16 @@ class RepoIndex:
         if ref in self.function_index:
             return [ref]
         lowered = ref.lower()
+        qualified = getattr(self, "qualified_symbols", {})
+        if lowered in qualified:
+            fid = qualified[lowered].get("id")
+            return [fid] if fid in self.function_index else []
+        qualified_matches = [
+            meta["id"] for key, meta in qualified.items()
+            if key.endswith("::" + lowered) or meta.get("qualified_name", "").lower().endswith("::" + lowered)
+        ]
+        if len(qualified_matches) == 1:
+            return qualified_matches
         exact = [f for f in self.function_index if f.lower() == lowered]
         if exact:
             return exact
