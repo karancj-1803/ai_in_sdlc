@@ -36,7 +36,6 @@ from .language_registry import SKIP_DIRS, TEXT_EXTENSIONS, detect_language
 load_dotenv()
 
 SUPPORTED_PATTERNS = ("*.asp", "*.inc", "*.js", "*.xml")
-SKIP_DIRS = {".git", "node_modules", "bin", "obj", ".svn", "__pycache__"}
 MAX_BODY_CHARS = 40000
 
 INCLUDE_RE = re.compile(r'<!--\s*#include\s+(file|virtual)\s*=\s*(["\'])([^"\']+)\2', re.I)

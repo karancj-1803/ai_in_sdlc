@@ -31,7 +31,8 @@ EXTENSION_TO_SPEC = {
 }
 
 SKIP_DIRS = {
-    ".git", ".svn", ".hg", "node_modules", "vendor", "packages", "bin", "obj",
+    # "packages" is not listed: monorepos keep their source there.
+    ".git", ".svn", ".hg", "node_modules", "vendor", "bin", "obj",
     "target", "build", "dist", "out", "coverage", ".venv", "venv", "__pycache__",
 }
 

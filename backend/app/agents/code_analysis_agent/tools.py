@@ -45,8 +45,13 @@ class CodeTools:
         return any(s <= end and start <= e for s, e in self.seen.get(file, ()))
 
     def covers_direct_read(self, file: str, start: int, end: int) -> bool:
-        """True only when explicit read_lines/read_function/read_symbol opened this range."""
-        return any(s <= end and start <= e for s, e in self.direct_reads.get(file, ()))
+        """True only when explicit reads, taken together, opened every line of the range."""
+        next_line = start
+        for s, e in sorted(self.direct_reads.get(file, ())):
+            if s > next_line:
+                break
+            next_line = max(next_line, e + 1)
+        return next_line > end
 
     # ---- dispatch -----------------------------------------------------------
     def run(self, name: str, args: Dict[str, Any]) -> str:

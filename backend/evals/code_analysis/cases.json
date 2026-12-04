@@ -1,0 +1,10 @@
+{
+  "DUM-4": {"file": "src/App.jsx", "bug_line": 30, "change_required": true,
+            "fix_patterns": ["toLowerCase|toUpperCase|toLocale(Lower|Upper)Case"]},
+  "DUM-5": {"file": "src/App.jsx", "bug_line": 14, "change_required": true,
+            "fix_patterns": ["trim\\(\\)"]},
+  "DUM-6": {"file": "src/components/TaskForm.jsx", "bug_line": 7, "change_required": true,
+            "fix_patterns": ["event\\.preventDefault\\(\\)"]},
+  "DUM-7": {"file": "src/App.jsx", "bug_line": 26, "change_required": true,
+            "fix_patterns": ["!=="]}
+}

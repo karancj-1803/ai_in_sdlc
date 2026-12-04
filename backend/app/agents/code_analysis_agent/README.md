@@ -29,9 +29,10 @@
     PROJECT_NAME=<optional project name override>
     CODE_ANALYSIS_ARTIFACTS_FOLDER=<optional explicit override>
 
-When `CODE_ANALYSIS_ARTIFACTS_FOLDER` is omitted, artifacts are stored in
-`<code_analysis_agent>/artifacts/<sanitized-project-name>_artifacts`. An explicit
-`CODE_ANALYSIS_ARTIFACTS_FOLDER` is used directly. Changing `BASE_ROOT_DIRECTORY`
+Artifacts are stored in `<root>/<sanitized-project-name>_artifacts`, where `<root>`
+is `CODE_ANALYSIS_ARTIFACTS_FOLDER`, or `<code_analysis_agent>/artifacts` when that
+is unset or empty. The per-project subfolder is always added because the indexer
+replaces its whole output folder. Changing `BASE_ROOT_DIRECTORY`
 therefore automatically switches to that project's index.
 
     API_PROVIDER=openai|azure|google|anthropic

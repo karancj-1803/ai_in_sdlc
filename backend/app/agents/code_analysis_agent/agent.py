@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 
 from .llm import LLMConfigError, build_llm, response_text
 from .repo_index import STOP, RepoIndex
-from .tools import CodeTools
+from .tools import MAX_READ_LINES, CodeTools
 
 log = logging.getLogger("code_analysis_agent")
 
@@ -146,6 +146,10 @@ def _verify_range(index: RepoIndex, tools: CodeTools, file: Any, start: Any, end
     return resolved, s, e
 
 
+def _names_location(location: Any) -> bool:
+    return isinstance(location, dict) and bool(location.get("file"))
+
+
 def finalize(answer: Dict[str, Any], index: RepoIndex, tools: CodeTools, propose_fix: bool) -> Dict[str, Any]:
     evidence: List[Dict[str, Any]] = []
     dropped = 0
@@ -172,7 +176,9 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: CodeTools, propose
         if checked:
             file, s, e = checked
             primary = {"file": file, "start_line": s, "end_line": e, "function": index.function_at(file, s)}
-    if not primary and evidence:
+    # Evidence stands in only when the model named no location. A location it did
+    # name but never read is left empty, never swapped for a different one.
+    if not primary and evidence and not _names_location(loc):
         primary = {k: evidence[0][k] for k in ("file", "start_line", "end_line", "function")}
 
     def valid_ids(values: Any) -> List[str]:
@@ -289,7 +295,7 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: CodeTools, propose
                    "affected_screens": _strs(impact.get("affected_screens")),
                    "notes": str(impact.get("notes") or "").strip()},
         "validation_steps": validation_steps,
-        "code_change_required": bool(propose_fix and status in ("confirmed", "probable")
+        "code_change_required": bool(propose_fix and primary and status in ("confirmed", "probable")
                                      and (fix["code_change"] or fix["minimum_safe_change"])),
         "investigation_checklist": investigation_checklist,
         "evidence_strength": evidence_strength,
@@ -326,7 +332,8 @@ def _fallback_answer(tools: CodeTools, reason: str) -> Dict[str, Any]:
         tools.run("read_function", {"function": fid})
         meta = tools.index.function_index[fid]
         answer["evidence"] = [{"file": meta["file"], "start_line": meta["start_line"],
-                               "end_line": meta["end_line"],
+                               # read_function shows at most MAX_READ_LINES lines
+                               "end_line": min(meta["end_line"], meta["start_line"] + MAX_READ_LINES - 1),
                                "explanation": "Highest retrieval score; not verified as the defect."}]
         answer["primary_location"] = dict(answer["evidence"][0])
     return answer
@@ -373,6 +380,8 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
     answer: Optional[Dict[str, Any]] = None
     tool_calls = parse_failures = 0
     last_call = ""
+    asked_for_primary = False
+    failure = "" if llm is not None else (errors[-1] if errors else "No model available.")
 
     usage = {"input" : 0, "output" : 0, "total" : 0 , "estimated" : False}
     while llm is not None and answer is None:
@@ -383,7 +392,8 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
             raw = response_text(resp)
             _add_usage(usage, resp, prompt, raw)
         except Exception as exc:  # noqa: BLE001 - reported, never silent
-            errors.append(f"LLM call failed: {exc}")
+            failure = f"LLM call failed: {exc}"
+            errors.append(failure)
             log.exception("LLM call failed")
             break
         action = parse_json_object(raw)
@@ -391,7 +401,8 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
             parse_failures += 1
             log.warning("Unparseable model reply (%d): %.200s", parse_failures, raw)
             if parse_failures > 2:
-                errors.append("Model kept returning non-JSON replies.")
+                failure = "Model kept returning non-JSON replies."
+                errors.append(failure)
                 break
             steps.append({"call": "(invalid reply)", "observation": "ERROR: reply was not one valid JSON object. Reply with ONE JSON object only."})
             continue
@@ -414,9 +425,20 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
                         errors.append("Model returned a final answer without verified source evidence.")
                         break
                     continue
+                location = candidate_answer.get("primary_location")
+                if (_names_location(location) and not asked_for_primary and not force
+                        and not _verify_range(index, tools, location.get("file"),
+                                              location.get("start_line"), location.get("end_line"))):
+                    asked_for_primary = True
+                    steps.append({
+                        "call": "(unread primary_location)",
+                        "observation": "ERROR: primary_location covers lines you have not read. Read that exact range, then submit the final answer again.",
+                    })
+                    continue
                 answer = candidate_answer
             else:
-                errors.append("Final reply had no 'answer' object.")
+                failure = "Final reply had no 'answer' object."
+                errors.append(failure)
                 break
             continue
         if force:
@@ -435,7 +457,9 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
 
     if answer is None:
         answer = _fallback_answer(tools, errors[-1] if errors else "loop ended without a final answer")
-    result = finalize(answer, index, tools, propose_fix)
+    result = finalize({} if failure else answer, index, tools, propose_fix)
+    if failure:  # the investigation did not finish, so it names no place and no fix
+        result.update({"status": "analysis_failed", "root_cause": failure})
     result.update({
         "keywords": keywords,
         "steps_used": tool_calls,

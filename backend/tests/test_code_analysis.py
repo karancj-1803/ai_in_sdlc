@@ -10,6 +10,16 @@ from app.agents.code_analysis_agent.code_analysis import (
 )
 
 
+class NoEvidenceLLM:
+    """Answers at once without citing any code, so no real model is called."""
+
+    def invoke(self, prompt):
+        class Reply:
+            content = '{"action": "final", "answer": {"status": "inconclusive", "evidence": []}}'
+            usage_metadata = {}
+        return Reply()
+
+
 class CodeAnalysisContractTests(unittest.TestCase):
     def setUp(self):
         self.previous_root = os.environ.get("BASE_ROOT_DIRECTORY")
@@ -39,7 +49,7 @@ class CodeAnalysisContractTests(unittest.TestCase):
                 "ticket_id": "T-1",
                 "jira_raw_data": {"Summary": "SLAC overflow", "Ticket Id": "T-1"},
                 "analysis_report": {},
-            })
+            }, NoEvidenceLLM())
 
             report = result["code_analysis_report"]
             self.assertEqual(report["investigation_status"], "inconclusive")
@@ -69,7 +79,7 @@ class CodeAnalysisContractTests(unittest.TestCase):
                 "ticket_id": "T-LIVE",
                 "jira_raw_data": {"Summary": "No matching source", "Ticket Id": "T-LIVE"},
                 "analysis_report": {},
-            })
+            }, NoEvidenceLLM())
 
             report = result["code_analysis_report"]
             self.assertIsNotNone(report)
@@ -102,7 +112,7 @@ class CodeAnalysisContractTests(unittest.TestCase):
 
             self.assertEqual(_artifact_folder(), legacy.resolve())
 
-    def test_explicit_artifact_folder_override_wins(self):
+    def test_explicit_artifact_folder_holds_a_project_subfolder(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             project_root = Path(temp_dir) / "ProjectA"
             project_root.mkdir()
@@ -110,7 +120,9 @@ class CodeAnalysisContractTests(unittest.TestCase):
             os.environ["BASE_ROOT_DIRECTORY"] = str(project_root)
             os.environ["CODE_ANALYSIS_ARTIFACTS_FOLDER"] = str(explicit)
 
-            self.assertEqual(_artifact_folder(), explicit.resolve())
+            os.environ.pop("PROJECT_NAME", None)
+
+            self.assertEqual(_artifact_folder(), (explicit / "ProjectA_artifacts").resolve())
 
 
 if __name__ == "__main__":

@@ -208,6 +208,9 @@ def route_after_jira_analysis(state: AgentState):
 
 
 def route_after_code_analysis(state: AgentState):
+    report = state.get("code_analysis_report") or {}
+    if report.get("investigation_status") == "analysis_failed":
+        return END
     needs_code_change = state.get("needs_code_change")
     if needs_code_change is None:
         return "code_development" if str(state.get("issue_scope") or "application").lower() == "application" else "stp_preparation"

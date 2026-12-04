@@ -48,6 +48,14 @@ export default function CodeAnalysisMetadata({ data }) {
 
   return (
     <div className="space-y-3 text-slate-700 dark:text-slate-200">
+      {payload.investigation_status === 'analysis_failed' && (
+        <div role="alert" className="rounded-xl border border-red-300 bg-red-50 p-3 text-xs leading-relaxed break-words text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
+          <div className="font-semibold">Analysis failed. No conclusion was reached about the code.</div>
+          <div className="mt-1">{formatText(payload.decision_reason)}</div>
+          <div className="mt-1">Approving this step ends the run. Start the ticket again once the cause is fixed.</div>
+        </div>
+      )}
+
       <Section title="Investigation Summary">
         <div className="grid grid-cols-2 gap-2">
           <Detail label="Ticket" value={payload.ticket_id || 'N/A'} />

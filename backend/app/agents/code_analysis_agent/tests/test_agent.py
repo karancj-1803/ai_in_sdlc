@@ -6,15 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from backend.app.agents.code_analysis_agent.agent import finalize, investigate, parse_json_object
-from backend.app.agents.code_analysis_agent.code_analysis import (
+from app.agents.code_analysis_agent.agent import finalize, investigate, parse_json_object
+from app.agents.code_analysis_agent.code_analysis import (
     _format_jira_analysis_context,
     run_code_analysis,
 )
-from backend.app.agents.code_analysis_agent.indexer import RepositoryIndexer
-from backend.app.agents.code_analysis_agent.repo_index import RepoIndex
-from backend.app.agents.code_analysis_agent.tools import CodeTools
-from backend.app.agents.code_analysis_agent.artifact_manager import ensure_artifacts, migrate_flat_artifacts, validate_artifacts
+from app.agents.code_analysis_agent.indexer import RepositoryIndexer
+from app.agents.code_analysis_agent.repo_index import RepoIndex
+from app.agents.code_analysis_agent.tools import CodeTools
+from app.agents.code_analysis_agent.artifact_manager import ensure_artifacts, migrate_flat_artifacts, validate_artifacts
 
 FILES = {
     "orders/Calc.asp": '''
@@ -143,8 +143,8 @@ def test_mixed_case_file_path_evidence_is_kept(index):
     tools = CodeTools(index)
     tools.run("read_function", {"function": "CalcTotal"})
     answer = {"status": "confirmed", "confidence": 90, "root_cause": "CInt overflows",
-              "primary_location": {"file": "orders/calc.asp", "start_line": 12, "end_line": 15},
-              "evidence": [{"file": "Orders/Calc.asp", "start_line": 12, "end_line": 15, "explanation": "CInt"}],
+              "primary_location": {"file": "orders/calc.asp", "start_line": 11, "end_line": 14},
+              "evidence": [{"file": "Orders/Calc.asp", "start_line": 11, "end_line": 14, "explanation": "CInt"}],
               "call_chain": ["ProcessOrder", "CalcTotal"],
               "alternatives": [{"cause": "bad input", "why_rejected": "input is constant"}],
               "validation_steps": ["run overflow regression test"],
@@ -159,7 +159,7 @@ def test_mixed_case_file_path_evidence_is_kept(index):
 def test_evidence_not_read_is_dropped_and_status_is_consistent(index):
     tools = CodeTools(index)  # reads nothing
     answer = {"status": "confirmed", "confidence": 95, "root_cause": "guess",
-              "evidence": [{"file": "orders/Calc.asp", "start_line": 12, "end_line": 15, "explanation": "x"}]}
+              "evidence": [{"file": "orders/Calc.asp", "start_line": 11, "end_line": 14, "explanation": "x"}]}
     out = finalize(answer, index, tools, propose_fix=True)
     assert out["evidence"] == [] and out["dropped_evidence"] == 1
     assert out["status"] == "inconclusive" and out["confidence"] <= 25
@@ -181,8 +181,8 @@ class ScriptedLLM:
 FINAL = {"action": "final", "answer": {
     "status": "confirmed", "confidence": 90,
     "root_cause": "CalcTotal narrows the product with CInt, which overflows above 32767.",
-    "primary_location": {"file": "orders/Calc.asp", "start_line": 12, "end_line": 15},
-    "evidence": [{"file": "orders/Calc.asp", "start_line": 12, "end_line": 15, "explanation": "CInt narrowing"}],
+    "primary_location": {"file": "orders/Calc.asp", "start_line": 11, "end_line": 14},
+    "evidence": [{"file": "orders/Calc.asp", "start_line": 11, "end_line": 14, "explanation": "CInt narrowing"}],
     "call_chain": ["ProcessOrder", "CalcTotal"],
     "affected_functions": ["CalcTotal"], "affected_files": ["orders/Calc.asp"],
     "proposed_fix": {"strategy": "Use a wider type", "minimum_safe_change": "Replace CInt with CLng",
@@ -212,7 +212,7 @@ def test_llm_failure_is_reported_not_silent(index):
             raise RuntimeError("model not found")
     out = investigate({"summary": "list value overflow"}, index, Boom())
     assert any("model not found" in e for e in out["errors"])
-    assert out["status"] == "inconclusive"
+    assert out["status"] == "analysis_failed"
 
 
 def test_state_node_contract(repo, monkeypatch):
@@ -228,7 +228,7 @@ def test_state_node_contract(repo, monkeypatch):
     report = out["code_analysis_report"]
     assert out["route"] == "code_development" and out["needs_code_change"] is True
     assert report["investigation_status"] == "confirmed" and 0 <= report["confidence"] <= 1
-    assert report["evidence"][0]["line_range"] == "12-15"
+    assert report["evidence"][0]["line_range"] == "11-14"
     assert out["error"] is None
 
 
@@ -373,7 +373,8 @@ def test_artifact_lifecycle_rebuilds_corrupt_artifacts(tmp_path):
     assert validate_artifacts(root, art)[0] is True
 
 
-def test_migrate_flat_artifacts_to_project_subfolder(tmp_path):
+def test_migrate_flat_artifacts_to_project_subfolder(tmp_path, monkeypatch):
+    monkeypatch.delenv("PROJECT_NAME", raising=False)  # a local .env must not rename the folder
     root = tmp_path / "DemoProject"
     root.mkdir()
     (root / "main.java").write_text("class Main { void run() {} }", encoding="utf-8")

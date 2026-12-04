@@ -30,7 +30,13 @@ except Exception:  # standalone / tests
 
 log = logging.getLogger("code_analysis_agent")
 
+DEFAULT_ARTIFACTS_ROOT = Path(__file__).resolve().parent / "artifacts"
+ATTACHMENTS_ROOT = Path(__file__).resolve().parents[2] / "attachments"
+TEXT_ATTACHMENTS = {".txt", ".log", ".json", ".csv", ".xml", ".md"}
+MAX_ATTACHMENTS, MAX_ATTACHMENT_CHARS, MAX_COMMENT_CHARS = 5, 3000, 4000
+
 INVESTIGATION_STATUSES = {
+    "analysis_failed",
     "confirmed",
     "probable",
     "inconclusive",
@@ -171,11 +177,11 @@ def _project_name(workspace_root: Path) -> str:
 
 
 def _artifact_folder(state: Optional[Dict[str, Any]] = None) -> Path:
-    configured = os.getenv("CODE_ANALYSIS_ARTIFACTS_FOLDER")
-    workspace_root = _workspace_root(state)
-    project_name = _project_name(workspace_root)
-    default_root = Path(configured)
-    return (default_root / f"{project_name}_artifacts").resolve()
+    configured = (os.getenv("CODE_ANALYSIS_ARTIFACTS_FOLDER") or "").strip()
+    project_name = _project_name(_workspace_root(state))
+    root = Path(configured) if configured else DEFAULT_ARTIFACTS_ROOT
+    # Always a per-project subfolder: the indexer replaces its whole output folder.
+    return (root / f"{project_name}_artifacts").resolve()
 
 
 def _first(raw: Dict[str, Any], names: List[str]) -> str:
@@ -279,6 +285,56 @@ def _format_jira_analysis_context(analysis: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _attachment_text(download_url: str) -> str:
+    """Text of a downloaded attachment, only from inside the attachments folder."""
+    if not download_url.startswith("/attachments/"):
+        return ""
+    root = ATTACHMENTS_ROOT.resolve()
+    path = (root / download_url[len("/attachments/"):]).resolve()
+    if root not in path.parents or path.suffix.lower() not in TEXT_ATTACHMENTS:
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")[:MAX_ATTACHMENT_CHARS]
+    except OSError:
+        return ""
+
+
+def _ticket_activity(jira: Dict[str, Any]) -> str:
+    """Comments and attachments as labeled text. Author names are left out."""
+    lines: List[str] = []
+    comments = [str(c.get("comment") or "").strip()
+                for c in jira.get("Comments") or [] if isinstance(c, dict)]
+    joined = "\n- ".join(c for c in comments if c)
+    if joined:  # keep the newest when too long
+        lines.append("JIRA COMMENTS\n- " + joined[-MAX_COMMENT_CHARS:])
+    for item in (jira.get("Attachment") or [])[:MAX_ATTACHMENTS]:
+        if not isinstance(item, dict):
+            continue
+        lines.append(f"ATTACHMENT: {item.get('filename') or 'unnamed'}")
+        text = _attachment_text(str(item.get("download_url") or ""))
+        if text:
+            lines.append(text)
+    return "\n".join(lines)
+
+
+def _handoff_evidence(index: RepoIndex, primary: Dict[str, Any], evidence: List[Dict[str, Any]],
+                      root_cause: str) -> List[Dict[str, Any]]:
+    """Evidence with the primary location first, so every consumer reads the same place."""
+    if not primary:
+        return evidence
+    file, start, end = primary["file"], primary["start_line"], primary["end_line"]
+    same = [e for e in evidence
+            if e["file"] == file and e["start_line"] <= end and start <= e["end_line"]]
+    first = {
+        **primary,
+        "snippet": "\n".join(index.lines(file)[start - 1:min(end, start + 24)]),
+        "explanation": same[0]["explanation"] if same else root_cause,
+    }
+    rest = [e for e in evidence
+            if (e["file"], e["start_line"], e["end_line"]) != (file, start, end)]
+    return [first] + rest
+
+
 def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
     jira = state.get("jira_raw_data") or {}
     jira = jira if isinstance(jira, dict) else {}
@@ -306,7 +362,7 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
         ],
     )
     jira_context = _format_jira_analysis_context(analysis)
-    extra = jira_context
+    extra = "\n".join(part for part in (jira_context, _ticket_activity(jira)) if part)
     provider = get_provider()
 
     try:
@@ -325,22 +381,11 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
         )
     except Exception as exc:  # noqa: BLE001
         log.exception("Code analysis failed")
-        return CodeAnalysisOutput(
-            ticket_id=ticket_id,
-            problem_summary=summary,
-            investigation_status="inconclusive",
-            code_change_required=False,
-            needs_code_change=False,
-            decision_reason=f"Code analysis could not be completed: {exc}",
-            impact_assessment=f"Code analysis could not be completed: {exc}",
-            llm_provider=provider,
-            llm_usage=normalize_llm_usage(provider=provider),
-            notes=[f"ERROR: {exc}"],
-        ).model_dump()
+        return _failed_report(ticket_id, summary, str(exc))
 
     primary = result["primary_location"]
     fix = result["proposed_fix"]
-    ev = result["evidence"]
+    ev = _handoff_evidence(index, primary, result["evidence"], result["root_cause"])
     conf = result["confidence"] / 100.0
 
     deps: List[DependencyPathItem] = []
@@ -441,13 +486,14 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
                 _range(primary["start_line"], primary["end_line"]) if primary else ""
             ),
             function=primary.get("function", ""),
-            snippet=ev[0]["snippet"] if ev else "",
+            snippet=ev[0]["snippet"] if primary else "",
             code_fix_suggestion=fix["code_change"],
         ),
         confidence=conf,
         decision_reason=reason,
         recommended_route=(
-            "code_development" if result["code_change_required"] else "stp_preparation"
+            "" if result["status"] == "analysis_failed"
+            else "code_development" if result["code_change_required"] else "stp_preparation"
         ),
         llm_provider=provider,
         llm_usage={
@@ -460,7 +506,7 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
             "source": "estimated" if result["token_usage"]["estimated"] else "provider",
             "call_count": int(result.get("steps_used") or 1),
         },
-        target_files=[e["file"] for e in ev],
+        target_files=list(dict.fromkeys(e["file"] for e in ev)),
         impact_assessment=result["impact"]["notes"] or reason,
         proposed_changes=[
             s for s in (fix["strategy"], fix["minimum_safe_change"]) if s
@@ -482,6 +528,24 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
     return report.model_dump()
 
 
+def _failed_report(ticket_id: str, summary: str, cause: str) -> Dict[str, Any]:
+    reason = f"Code analysis could not be completed: {cause}"
+    provider = get_provider()
+    report = CodeAnalysisOutput(
+        ticket_id=ticket_id,
+        problem_summary=summary,
+        investigation_status="analysis_failed",
+        decision_reason=reason,
+        impact_assessment=reason,
+        recommended_route="",
+        llm_provider=provider,
+        llm_usage=normalize_llm_usage(provider=provider),
+        notes=[f"ERROR: {cause}"],
+    ).model_dump()
+    report["needs_code_change"] = False
+    return report
+
+
 def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # type: ignore[valid-type]
     stamp = datetime.datetime.now().strftime("%H:%M:%S")
     jira = state.get("jira_raw_data") or {}
@@ -492,7 +556,9 @@ def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # 
         report = build_report(state, llm)
         code_change = bool(report["code_change_required"])
         report["needs_code_change"] = code_change
-        route = "code_development" if code_change else "stp_preparation"
+        failed = report["investigation_status"] == "analysis_failed"
+        # No next step after a failure: approving ends the run instead of testing "no change".
+        route = None if failed else "code_development" if code_change else "stp_preparation"
         errors = [n for n in report["notes"] if n.startswith("ERROR")]
         return {
             "code_analysis_report": report,
@@ -506,7 +572,7 @@ def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # 
                 + (f" errors={len(errors)}" if errors else ""),
             ],
             "current_step": "code_analysis",
-            "completed_steps": ["code_analysis"],
+            "completed_steps": [] if failed else ["code_analysis"],
             "step_outputs": {"code_analysis": report},
             "pending_approval": "code_analysis",
             "approval_next": route,
@@ -515,17 +581,18 @@ def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # 
     except Exception as exc:  # noqa: BLE001
         log.exception("run_code_analysis failed")
         message = f"Code analysis failed: {exc}"
+        report = _failed_report(str(ticket_id), "", str(exc))
         return {
-            "code_analysis_report": None,
+            "code_analysis_report": report,
             "needs_code_change": False,
-            "route": "stp_preparation",
+            "route": None,
             "decision_reason": message,
             "logs": [f"[{stamp}] [Code Analysis Agent] Error: {message}"],
             "current_step": "code_analysis",
             "completed_steps": [],
-            "step_outputs": {"code_analysis": None},
+            "step_outputs": {"code_analysis": report},
             "pending_approval": "code_analysis",
-            "approval_next": "stp_preparation",
+            "approval_next": None,
             "error": message,
         }
 
