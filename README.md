@@ -244,8 +244,10 @@ python -m pip install -r requirements.txt
 Start the API server:
 
 ```powershell
-python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
+
+The API has no authentication, so keep it bound to `127.0.0.1`. Browser pages may read responses only from the local UI (`http://localhost:5173` and `http://127.0.0.1:5173`). To serve the UI from another origin, set `CORS_ALLOWED_ORIGINS` to a comma-separated list.
 
 Useful backend URLs:
 

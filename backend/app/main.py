@@ -36,10 +36,16 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# Enable CORS for React frontend (Vite default localhost:5173)
+def allowed_origins() -> List[str]:
+    """Browser origins that may call the API: the local UI unless CORS_ALLOWED_ORIGINS overrides it."""
+    configured = os.getenv("CORS_ALLOWED_ORIGINS", "")
+    origins = [origin.strip() for origin in configured.split(",") if origin.strip()]
+    return origins or ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -211,9 +217,9 @@ def run_agentic_workflow(ticket_id: str):
 
 @app.post("/api/v1/approve")
 def approve_workflow(req: ApproveWorkflowRequest):
-    normalized_decision = normalize_human_decision(req.approval_text) or normalize_human_decision(req.decision)
-    if normalized_decision is None:
-        raise ValueError(f"Unsupported approval decision: {req.decision}")
+    # A rejection in either field wins: free text must never turn it into an approval.
+    decisions = (normalize_human_decision(req.decision), normalize_human_decision(req.approval_text))
+    normalized_decision = "rejected" if "rejected" in decisions else "approved"
 
     thread_id = req.thread_id or req.ticket_id
     config = {

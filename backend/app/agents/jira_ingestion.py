@@ -214,9 +214,6 @@ def get_ticket_details(
 
     url = f"{JIRA_DOMAIN}/rest/api/2/issue/{ticket_id}"
     auth_request, headers = build_jira_auth(JIRA_EMAIL, JIRA_TOKEN, effective_auth_mode)
-    print("Befoe")
-    print(url)
-    print(auth_request, headers)
     response = requests.get(
         url,
         auth=auth_request,
