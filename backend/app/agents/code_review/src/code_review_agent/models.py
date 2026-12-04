@@ -188,7 +188,7 @@ class ReviewInput(BaseModel):
 
 
 class Finding(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     severity: Severity
     category: Literal["security", "coding-standard", "syntax", "validation", "database", "repository-standard", "general"]
@@ -198,6 +198,7 @@ class Finding(BaseModel):
     line: int | None = None
     recommendation: str | None = None
     source: Literal["static", "llm"] = "static"
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class Confidence(BaseModel):
@@ -244,6 +245,18 @@ class LLMUsage(BaseModel):
     source: Literal["provider", "estimated", "unavailable"] = "unavailable"
 
 
+class LLMAnalysis(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    provider: str = "gemini"
+    model: str = ""
+    executed: bool = False
+    summary: str = ""
+    confidence: int = Field(default=0, ge=0, le=100)
+    reasoning: list[str] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
+
+
 class ReviewReport(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -257,6 +270,7 @@ class ReviewReport(BaseModel):
     review_findings: list[Finding] = Field(default_factory=list, alias="reviewFindings")
     llm_usage: LLMUsage = Field(alias="llmUsage")
     llm_provider_error: str = Field(default="", alias="llmProviderError")
+    llm_analysis: LLMAnalysis = Field(default_factory=LLMAnalysis, alias="llmAnalysis")
     ready_for_merge: bool = Field(alias="readyForMerge")
     final_decision_reason: str = Field(alias="finalDecisionReason")
 

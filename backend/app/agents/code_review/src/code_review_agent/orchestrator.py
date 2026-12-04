@@ -9,6 +9,7 @@ from code_review_agent.models import (
     ChangedRegionResult,
     Confidence,
     Finding,
+    LLMAnalysis,
     LLMReviewResult,
     LLMUsage,
     ReviewInput,
@@ -18,6 +19,7 @@ from code_review_agent.models import (
 )
 from code_review_agent.prompt_builder import SYSTEM_PROMPT, build_user_prompt
 from code_review_agent.providers.gemini_provider import GeminiProvider, GeminiProviderError
+from pydantic import ValidationError
 
 
 class CodeReviewOrchestrator:
@@ -71,7 +73,20 @@ class CodeReviewOrchestrator:
             try:
                 raw, usage_data, usage_message = self.provider.generate(SYSTEM_PROMPT, prompt)
                 llm_result = LLMReviewResult.model_validate(raw)
-                llm_findings = self._normalize_llm_findings(llm_result.findings, region.file)
+                llm_findings = self._normalize_llm_findings(llm_result.findings, region.file, llm_result.confidence)
+
+                if llm_result.summary and not llm_findings:
+                    llm_findings.append(Finding(
+                        severity="MEDIUM",
+                        category="general",
+                        title="LLM correctness and security analysis",
+                        description=llm_result.summary,
+                        file=region.file or None,
+                        line=region.line_start or None,
+                        recommendation="Review the LLM summary and the deterministic findings before merge.",
+                        source="llm",
+                        confidence=llm_result.confidence / 100,
+                    ))
 
                 if usage_data and any(usage_data.values()):
                     llm_usage = LLMUsage(
@@ -101,8 +116,13 @@ class CodeReviewOrchestrator:
                     usage_available=False,
                     source="estimated",
                 )
-            except Exception:
-                provider_error = "Gemini returned an invalid review response"
+            except ValidationError as exc:
+                provider_error = "LLM response failed schema validation: " + "; ".join(
+                    f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+                    for error in exc.errors(include_url=False)
+                )
+            except Exception as exc:
+                provider_error = f"LLM response processing failed: {type(exc).__name__}: {exc}"
 
         standards_analysis = StandardsAnalysis(
             profile=review_input.coding_standards_profile,
@@ -124,6 +144,16 @@ class CodeReviewOrchestrator:
 
         if static_findings:
             llm_reasoning.insert(0, f"{len(static_findings)} deterministic standards finding(s) were analyzed.")
+
+        llm_analysis = LLMAnalysis(
+            provider="gemini",
+            model=self.provider.model if self.provider else "",
+            executed=llm_result is not None,
+            summary=llm_result.summary if llm_result else "",
+            confidence=llm_result.confidence if llm_result else 0,
+            reasoning=llm_reasoning,
+            findings=llm_findings,
+        )
 
         ready = overall in {"PASS", "PASS_WITH_COMMENTS"}
         summary = llm_result.summary if llm_result and llm_result.summary else reason
@@ -149,6 +179,7 @@ class CodeReviewOrchestrator:
             standards_analysis=standards_analysis,
             review_findings=llm_findings,
             llm_usage=llm_usage,
+            llm_analysis=llm_analysis,
             llm_provider_error=provider_error,
             ready_for_merge=ready,
             final_decision_reason=reason,
@@ -163,11 +194,19 @@ class CodeReviewOrchestrator:
         except json.JSONDecodeError:
             return {"profile": profile_name, "languageRules": {}}
 
-    def _normalize_llm_findings(self, raw_findings: list[dict], file_path: str) -> list[Finding]:
+    def _normalize_llm_findings(self, raw_findings: list[dict], file_path: str, default_confidence: int = 0) -> list[Finding]:
         result: list[Finding] = []
         for item in raw_findings:
             try:
                 line = item.get("line")
+                confidence = item.get("confidence")
+                normalized_confidence: float | None = None
+                if isinstance(confidence, (int, float)):
+                    normalized_confidence = float(confidence) if float(confidence) <= 1 else float(confidence) / 100
+                    normalized_confidence = max(0.0, min(1.0, normalized_confidence))
+                elif default_confidence:
+                    normalized_confidence = max(0.0, min(1.0, default_confidence / 100))
+
                 result.append(Finding(
                     severity=item.get("severity", "MEDIUM"),
                     category=item.get("category", "general"),
@@ -177,6 +216,7 @@ class CodeReviewOrchestrator:
                     line=int(line) if isinstance(line, int) else None,
                     recommendation=item.get("recommendation"),
                     source="llm",
+                    confidence=normalized_confidence,
                 ))
             except Exception:
                 continue

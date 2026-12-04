@@ -20,12 +20,17 @@ class GeminiProvider:
             raise GeminiProviderError("GEMINI_API_KEY is required")
         self.api_key = resolved_api_key
         self.model = resolved_model or DEFAULT_GEMINI_MODEL
+        self.raw_response = ""
+        self.raw_error = ""
 
     def generate(self, system_prompt: str, user_prompt: str) -> tuple[dict[str, Any], dict[str, Any], str]:
+        self.raw_response = ""
+        self.raw_error = ""
         try:
             from google import genai
             from google.genai import types
         except ImportError as exc:
+            self.raw_error = str(exc)
             raise GeminiProviderError("The google-genai package is not installed") from exc
 
         try:
@@ -46,9 +51,11 @@ class GeminiProvider:
         except GeminiProviderError:
             raise
         except Exception as exc:
+            self.raw_error = str(exc)
             raise GeminiProviderError(self._sanitize_error(exc)) from exc
 
         text = getattr(response, "text", "") or ""
+        self.raw_response = text
         parsed = self._parse_json(text)
         usage = getattr(response, "usage_metadata", None)
         usage_data = {

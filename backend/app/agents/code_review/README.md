@@ -23,7 +23,7 @@ Set credentials:
 ```powershell
 Copy-Item .env.example .env
 # Edit .env and set GEMINI_API_KEY and GEMINI_MODEL
-# GEMINI_MODEL defaults to gemini-3.7-flash
+# GEMINI_MODEL defaults to gemini-3.5-flash-lite
 ```
 
 ## Run

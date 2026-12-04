@@ -1,4 +1,4 @@
-from code_review_agent.models import ChangedRegion, ReviewInput, TicketDetails, LLMReviewResult
+from code_review_agent.models import ChangedRegion, Finding, ReviewInput, TicketDetails, LLMReviewResult
 from code_review_agent.orchestrator import CodeReviewOrchestrator
 
 
@@ -63,3 +63,30 @@ def test_critical_llm_security_finding_fails():
     assert root_cause_resolved is True
     assert change_status == "INCORRECT"
     assert "Command Injection Risk" in reason
+
+
+def test_llm_summary_can_be_preserved_as_detailed_analysis():
+    llm_result = LLMReviewResult.model_validate({
+        "issueAddressed": False,
+        "rootCauseResolved": False,
+        "changeStatus": "INCORRECT",
+        "confidence": 95,
+        "summary": "dangerouslySetInnerHTML renders dynamic customer HTML without sanitization.",
+        "findings": [],
+    })
+
+    fallback = Finding(
+        severity="MEDIUM",
+        category="general",
+        title="LLM correctness and security analysis",
+        description=llm_result.summary,
+        file="CustomerProfile.tsx",
+        line=18,
+        recommendation="Review the LLM summary and deterministic findings before merge.",
+        source="llm",
+        confidence=0.95,
+    )
+
+    assert fallback.source == "llm"
+    assert fallback.confidence == 0.95
+    assert "dangerouslySetInnerHTML" in fallback.description

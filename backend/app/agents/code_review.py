@@ -177,7 +177,7 @@ def run_code_review(state: AgentState) -> Dict[str, Any]:
     try:
         review_input = _build_review_input(state)
         api_key = os.getenv("CODE_REVIEW_GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
-        model = os.getenv("CODE_REVIEW_GEMINI_MODEL") or os.getenv("GEMINI_MODEL") or os.getenv("GOOGLE_MODEL") or "gemini-3.7-flash"
+        model = os.getenv("CODE_REVIEW_GEMINI_MODEL") or os.getenv("GEMINI_MODEL") or os.getenv("GOOGLE_MODEL") or "gemini-3.5-flash-lite"
         review_root = _CODE_REVIEW_ROOT
 
         orchestrator_module = importlib.import_module("code_review_agent.orchestrator")

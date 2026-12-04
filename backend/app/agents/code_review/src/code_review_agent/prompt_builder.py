@@ -24,6 +24,8 @@ Conditional security checks:
 
 For every security finding:
 - Report concrete source-to-sink evidence when visible in the supplied code.
+- Name the untrusted source and vulnerable sink when visible.
+- Do not return only a broad category name; include why the code is vulnerable.
 - State the affected file and line where possible.
 - Explain the breach impact, such as unauthorized database access, command execution, secret exposure, file access, internal-network access, or script execution.
 - Do not claim a vulnerability when only missing repository context would be required to prove it.
@@ -60,7 +62,8 @@ Return only valid JSON:
       "title": "Short vulnerability title",
       "description": "Concrete source-to-sink issue and possible breach impact",
       "line": 10,
-      "recommendation": "Specific safe implementation recommendation"
+      "recommendation": "Specific safe implementation recommendation",
+      "confidence": 0.95
     }
   ]
 }

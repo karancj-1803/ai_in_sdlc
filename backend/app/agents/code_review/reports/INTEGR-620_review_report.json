@@ -1,0 +1,77 @@
+{
+  "ticketId": "INTEGR-620",
+  "overallResult": "FAIL",
+  "confidence": {
+    "score": 85,
+    "reasoning": [
+      "The developed code implements the missing outbound request for product URL preview metadata as requested by the ticket. However, it directly passes the unvalidated user-supplied `productUrl` to `fetch` without validating or restricting the target host, introducing a Server-Side Request Forgery (SSRF) risk."
+    ]
+  },
+  "summary": "The developed code implements the missing outbound request for product URL preview metadata as requested by the ticket. However, it directly passes the unvalidated user-supplied `productUrl` to `fetch` without validating or restricting the target host, introducing a Server-Side Request Forgery (SSRF) risk.",
+  "ticketAlignment": {
+    "issueAddressed": true,
+    "rootCauseResolved": true,
+    "acceptanceCriteriaProvided": false
+  },
+  "changedRegion": {
+    "file": "backend/src/services/imagePreviewService.js",
+    "extension": ".js",
+    "function": "getPreviewMetadata",
+    "lineStart": 31,
+    "lineEnd": 43,
+    "changeStatus": "INCORRECT"
+  },
+  "standardsAnalysis": {
+    "profile": "classic-asp-team",
+    "blockingFindings": 0,
+    "findings": []
+  },
+  "reviewFindings": [
+    {
+      "severity": "CRITICAL",
+      "category": "security",
+      "title": "Server-Side Request Forgery (SSRF)",
+      "description": "The function `getPreviewMetadata(productUrl)` passes the untrusted parameter `productUrl` directly into `fetch(productUrl, ...)` without validating or sanitizing the destination host. An attacker can supply internal URLs, private network addresses, or cloud metadata endpoints (e.g., `http://169.254.169.254/`), causing the server to perform unintended outbound requests and potentially exposing sensitive internal infrastructure or metadata.",
+      "file": "backend/src/services/imagePreviewService.js",
+      "line": 2,
+      "recommendation": "Validate and parse the URL using a URL parser, enforce an allowlist of permitted domains or protocols (e.g., http/https only), and block loopback, private IP ranges (RFC 1918), and link-local addresses (such as 169.254.169.254) before making the fetch request.",
+      "source": "llm",
+      "confidence": 0.95
+    }
+  ],
+  "llmUsage": {
+    "provider": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "promptTokens": 2166,
+    "completionTokens": 356,
+    "totalTokens": 2522,
+    "usageAvailable": true,
+    "source": "provider"
+  },
+  "llmProviderError": "",
+  "llmAnalysis": {
+    "provider": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "executed": true,
+    "summary": "The developed code implements the missing outbound request for product URL preview metadata as requested by the ticket. However, it directly passes the unvalidated user-supplied `productUrl` to `fetch` without validating or restricting the target host, introducing a Server-Side Request Forgery (SSRF) risk.",
+    "confidence": 85,
+    "reasoning": [
+      "The developed code implements the missing outbound request for product URL preview metadata as requested by the ticket. However, it directly passes the unvalidated user-supplied `productUrl` to `fetch` without validating or restricting the target host, introducing a Server-Side Request Forgery (SSRF) risk."
+    ],
+    "findings": [
+      {
+        "severity": "CRITICAL",
+        "category": "security",
+        "title": "Server-Side Request Forgery (SSRF)",
+        "description": "The function `getPreviewMetadata(productUrl)` passes the untrusted parameter `productUrl` directly into `fetch(productUrl, ...)` without validating or sanitizing the destination host. An attacker can supply internal URLs, private network addresses, or cloud metadata endpoints (e.g., `http://169.254.169.254/`), causing the server to perform unintended outbound requests and potentially exposing sensitive internal infrastructure or metadata.",
+        "file": "backend/src/services/imagePreviewService.js",
+        "line": 2,
+        "recommendation": "Validate and parse the URL using a URL parser, enforce an allowlist of permitted domains or protocols (e.g., http/https only), and block loopback, private IP ranges (RFC 1918), and link-local addresses (such as 169.254.169.254) before making the fetch request.",
+        "source": "llm",
+        "confidence": 0.95
+      }
+    ]
+  },
+  "readyForMerge": false,
+  "finalDecisionReason": "Fail: critical LLM security finding - Server-Side Request Forgery (SSRF). The function `getPreviewMetadata(productUrl)` passes the untrusted parameter `productUrl` directly into `fetch(productUrl, ...)` without validating or sanitizing the destination host. An attacker can supply internal URLs, private network addresses, or cloud metadata endpoints (e.g., `http://169.254.169.254/`), causing the server to perform unintended outbound requests and potentially exposing sensitive internal infrastructure or metadata."
+}

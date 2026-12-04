@@ -109,6 +109,20 @@ def main() -> int:
 
     print(json.dumps(report.model_dump(by_alias=True), indent=2, ensure_ascii=False))
     print(f"Report saved to: {report_path}", file=sys.stderr)
+
+    provider = getattr(orchestrator, "provider", None)
+    print("\n--- Gemini raw response ---", file=sys.stderr)
+    if provider:
+        raw_response = getattr(provider, "raw_response", "")
+        raw_error = getattr(provider, "raw_error", "")
+        if raw_response:
+            print(raw_response, file=sys.stderr)
+        elif raw_error:
+            print(raw_error, file=sys.stderr)
+        else:
+            print("No raw Gemini response was returned.", file=sys.stderr)
+    else:
+        print("Gemini provider was not initialized; no raw response is available.", file=sys.stderr)
     return 0
 
 
