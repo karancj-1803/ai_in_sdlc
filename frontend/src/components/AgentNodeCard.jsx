@@ -3,7 +3,7 @@ import { Handle, Position } from '@xyflow/react';
 import {
   Inbox, FileSearch, Code, GitPullRequest,
   ShieldCheck, ListChecks, PlayCircle, CheckCircle,
-  Clock, Loader2, PauseCircle
+  Clock, Loader2, PauseCircle, XCircle
 } from 'lucide-react';
 
 const ICON_MAP = {
@@ -41,6 +41,12 @@ const AgentNodeCard = memo(({ data, selected }) => {
             <PauseCircle className="w-3 h-3 text-amber-500 dark:text-amber-300" /> HITL Action
           </span>
         );
+      case 'FAILED':
+        return (
+          <span className="flex items-center gap-1 text-[10px] font-semibold text-rose-600 bg-rose-100 border border-rose-200 px-2 py-0.5 rounded-full dark:text-rose-400 dark:bg-rose-950/80 dark:border-rose-800/60">
+            <XCircle className="w-3 h-3" /> Failed
+          </span>
+        );
       case 'SKIPPED':
         return (
           <span className="flex items-center gap-1 text-[10px] font-semibold text-slate-500 bg-slate-200 border border-slate-300 px-2 py-0.5 rounded-full dark:text-slate-400 dark:bg-slate-800/80 dark:border-slate-700">
@@ -64,6 +70,7 @@ const AgentNodeCard = memo(({ data, selected }) => {
 
   const getBorderColor = () => {
     if (status === 'PAUSED') return 'border-amber-500 shadow-lg shadow-amber-200/80 ring-2 ring-amber-500/30 dark:shadow-amber-900/50';
+    if (status === 'FAILED') return 'border-rose-500/70 shadow-md shadow-rose-200/60 ring-2 ring-rose-500/20 dark:shadow-rose-950/40';
     if (status === 'RUNNING') return 'border-sky-400 shadow-md shadow-sky-500/10 ring-2 ring-sky-500/20';
     if (status === 'COMPLETED') return 'border-emerald-500/60 shadow-sm shadow-emerald-200 dark:shadow-emerald-950/30';
     if (status === 'DISABLED') return 'border-slate-300 bg-slate-100/70 opacity-70 dark:border-slate-700 dark:bg-slate-900/70';
@@ -110,6 +117,8 @@ const AgentNodeCard = memo(({ data, selected }) => {
             <span className="inline-block h-2 w-2 rounded-full bg-sky-500 animate-pulse" />
             <span>Running now</span>
           </div>
+        ) : status === 'FAILED' ? (
+          <div className="text-rose-600 dark:text-rose-300">No patch produced. Click to see why.</div>
         ) : status === 'DISABLED' ? (
           <div className="text-slate-400 dark:text-slate-500">Waiting for the previous step to unlock this route</div>
         ) : (

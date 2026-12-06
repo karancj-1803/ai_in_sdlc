@@ -23,7 +23,7 @@ export default function App() {
   }
 
   function deleteTask(id) {
-    setTasks(tasks.filter(task => task.id === id)) // BUG-004: selected task is retained instead of deleted
+    setTasks(tasks.filter(task => task.id !== id))
   }
 
   const visibleTasks = tasks.filter(task =>

@@ -156,11 +156,9 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
     conf = _score(evidence=bool(evidence), primary=bool(primary), fixes=fixes, propose_fix=propose_fix,
                   chain=bool(chain), verdict=review["verdict"], read_anything=bool(tools.read_ranges),
                   no_defect=no_defect)
-    unpatchable = propose_fix and claimed in ("confirmed", "probable") and not fixes
+    # A located defect with no checked fix is still a finding: Code Development writes the fix, and the
+    # fixes here are only a recommendation (and its fallback), so their absence does not demote the finding.
     refuted = review["verdict"] == "refuted" and claimed in ("confirmed", "probable")
-    if unpatchable:
-        # A defect nobody can patch is not a finding the next agent can act on.
-        claimed, conf = "inconclusive", min(conf, 40)
     if refuted:
         # The reviewer found a concrete reason it is wrong and the investigator did not answer it.
         claimed, conf = "inconclusive", min(conf, 39)
@@ -217,7 +215,7 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
     }
     if status == "confirmed" and evidence_strength < 85:
         status = "probable" if conf >= 40 else "inconclusive"
-    if (unpatchable or refuted) and status in ("confirmed", "probable"):
+    if refuted and status in ("confirmed", "probable"):
         status = "inconclusive"
 
     if not evidence:
@@ -264,7 +262,8 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
         "fixes": fixes if status in ("confirmed", "probable") else [],
         "fix_problems": fix_problems,
         "review": {"verdict": review["verdict"], "reasons": list(review["reasons"])},
-        "code_change_required": bool(propose_fix and primary and status in ("confirmed", "probable") and fixes),
+        # The problem is located and a change is needed; the fixes are optional recommendations.
+        "code_change_required": bool(propose_fix and primary and status in ("confirmed", "probable")),
         "investigation_checklist": investigation_checklist,
         "evidence_strength": evidence_strength,
     }

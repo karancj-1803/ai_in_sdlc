@@ -44,6 +44,52 @@ class WorkflowContractTests(unittest.TestCase):
         graph = build_sdlc_graph()
         self.assertIsNotNone(graph)
 
+    def _graph_ready_for_development(self, thread_id):
+        """A graph paused at the first approval, whose approval leads on to code development."""
+        from unittest.mock import patch
+        from app.graph import workflow
+
+        step = {"pending_approval": "jira_ingestion", "approval_next": "code_development",
+                "current_step": "jira_ingestion", "completed_steps": ["jira_ingestion"]}
+        with patch.object(workflow, "run_jira_ingestion", lambda state: dict(step)):
+            graph = workflow.build_sdlc_graph()
+        config = {"configurable": {"thread_id": thread_id}}
+        graph.invoke({"ticket_id": "T-1"}, config=config)
+        return graph, config
+
+    def test_failed_development_ends_the_run_instead_of_waiting_for_approval(self):
+        from unittest.mock import patch
+        from langgraph.types import Command
+        from app.graph import workflow
+
+        self.assertEqual(workflow.route_after_code_development({"code_patch": None}), workflow.END)
+        self.assertEqual(workflow.route_after_code_development({"code_patch": {"status": "WAITING_APPROVAL"}}),
+                         "human_approval")
+
+        failed = {"code_patch": None, "pending_approval": "", "approval_next": "",
+                  "current_step": "code_development", "completed_steps": [],
+                  "error": "Code development failed: no file"}
+        with patch.object(workflow, "run_code_development", lambda state: failed):
+            graph, config = self._graph_ready_for_development("dev-failed")
+            result = graph.invoke(Command(resume="approved"), config=config)
+        self.assertEqual(result["error"], "Code development failed: no file")
+        self.assertFalse(graph.get_state(config).next)  # finished, not paused on an interrupt
+        self.assertFalse(result.get("pending_approval"))
+
+    def test_successful_development_still_waits_for_approval(self):
+        from unittest.mock import patch
+        from langgraph.types import Command
+        from app.graph import workflow
+
+        ok = {"code_patch": {"status": "WAITING_APPROVAL", "patched_files": [], "patch": {}},
+              "step_outputs": {"code_development": {"status": "WAITING_APPROVAL"}},
+              "pending_approval": "code_development", "approval_next": "code_review",
+              "current_step": "code_development", "completed_steps": ["code_development"], "error": None}
+        with patch.object(workflow, "run_code_development", lambda state: ok):
+            graph, config = self._graph_ready_for_development("dev-ok")
+            graph.invoke(Command(resume="approved"), config=config)
+        self.assertEqual(graph.get_state(config).next, ("human_approval",))
+
     def test_application_workflow_approval_sequence(self):
         jira_analysis_state = {
             "pending_approval": "jira_analysis",

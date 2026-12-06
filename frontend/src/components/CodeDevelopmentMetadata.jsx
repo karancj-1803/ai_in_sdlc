@@ -72,9 +72,19 @@ export default function CodeDevelopmentMetadata({ data }) {
         <div className="grid grid-cols-2 gap-2">
           <Detail label="Match Count" value={validation.match_count ?? '—'} />
           <Detail label="Status" value={payload.status || 'Generated'} />
-          <Detail label="Patch Source" value={validation.source === 'analysis_fixes' ? 'Checked fixes from analysis' : validation.source === 'model' ? 'Model-written patch' : '—'} />
+          <Detail label="Patch Source" value={{
+            model: 'Model-written patch',
+            analysis_fixes_fallback: 'Checked fix from analysis (the model could not write a valid patch)',
+            mixed: 'Model-written, with the checked fix from analysis for some files',
+            analysis_fixes: 'Checked fixes from analysis',
+          }[validation.source] || '—'} />
           <Detail label="Files Changed" value={diffs.length || '—'} />
         </div>
+        {normalizeList(validation.model_errors).length > 0 && (
+          <div className="mt-2">
+            <Detail label="Why The Model Patch Was Not Used" value={normalizeList(validation.model_errors)} />
+          </div>
+        )}
         {normalizeList(payload.remaining_fixes).length > 0 && (
           <div className="mt-2">
             <Detail label="Edits Not Patched" value={normalizeList(payload.remaining_fixes).map((fix) => fix?.problem || fix?.file || String(fix))} />

@@ -217,6 +217,10 @@ def route_after_code_analysis(state: AgentState):
     return "code_development" if bool(needs_code_change) else "stp_preparation"
 
 
+def route_after_code_development(state: AgentState):
+    return "human_approval" if state.get("code_patch") else END
+
+
 def normalize_human_decision(value):
     if value is None:
         return None
@@ -324,7 +328,9 @@ def build_sdlc_graph(interrupt_nodes=None):
     builder.add_edge("jira_ingestion", "human_approval")
     builder.add_edge("jira_analysis", "human_approval")
     builder.add_edge("code_analysis", "human_approval")
-    builder.add_edge("code_development", "human_approval")
+    # A failed development run has no patch to approve, so it ends instead of waiting on a dead approval.
+    builder.add_conditional_edges("code_development", route_after_code_development,
+                                  {"human_approval": "human_approval", END: END})
     builder.add_edge("code_review", "human_approval")
     builder.add_edge("stp_preparation", "human_approval")
     builder.add_edge("stp_execution", "human_approval")

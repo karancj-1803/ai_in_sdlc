@@ -119,13 +119,16 @@ def test_fix_that_does_not_match_goes_back_once(index):
     assert result["fixes"][0]["file"] == "first.js"
 
 
-def test_no_valid_fix_means_no_change_required(index):
+def test_no_valid_fix_still_means_a_change_is_required(index):
+    # Code Development writes the fix; the fixes are only a recommendation, so a located defect
+    # without a checked fix is still handed on.
     bad = submit(location("first.js", 1, 5), location("first.js", 1, 5),
                  fixes=[fix("first.js", 1, old="// not in the file")])
     result = investigate(TICKET, index, Scripted(read("first.js"), bad))
     assert result["fixes"] == [] and result["fix_problems"]
-    assert result["code_change_required"] is False
-    assert result["status"] == "inconclusive" and result["confidence"] <= 40
+    assert result["code_change_required"] is True
+    assert result["status"] in ("probable", "confirmed")
+    assert result["primary_location"]["file"] == "first.js"
 
 
 def test_findings_without_fixes_are_sent_back(index):
@@ -139,7 +142,8 @@ def test_fix_changing_nothing_is_not_accepted(index):
     same = submit(location("first.js", 1, 5), location("first.js", 1, 5),
                   fixes=[fix("first.js", 1, new="// first.js line 1")])
     result = investigate(TICKET, index, Scripted(read("first.js"), same))
-    assert result["code_change_required"] is False
+    assert result["fixes"] == []  # a no-op is not a fix; the located defect is still handed on
+    assert result["code_change_required"] is True
 
 
 def test_two_file_fix_is_reported_with_both_files(index):

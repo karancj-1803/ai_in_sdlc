@@ -10,12 +10,30 @@ from typing import Any, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
+from app.agents.code_analysis_agent.indexer import RepositoryIndexer
+from app.agents.code_analysis_agent.language_registry import detect_language
+from app.agents.code_checks import structure_warnings
 from app.graph.state import AgentState
 from app.utils import normalize_llm_usage
 
 load_dotenv()
 CONTEXT_BUFFER = 200
 VBSCRIPT_SUFFIXES = {".asp", ".inc", ".asa", ".vbs", ".bas", ".cls", ".vb"}
+
+# Parser families from the shared language registry, grouped by how a block is delimited.
+VB_PARSERS = {"asp", "vb", "vbnet"}
+BRACE_PARSERS = {"javascript", "typescript", "java", "csharp", "php", "css"}
+PAIRS = {"{": "}", "[": "]", "(": ")"}
+# A line that opens a function, method or class in a brace language.
+BRACE_BLOCK_START = re.compile(
+    r"^\s*(?:(?:export|default|public|private|protected|static|async|final|override|virtual|abstract)\s+)*"
+    r"(?:function\b|class\b|interface\b"
+    r"|(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|\w+\s*=>)"
+    r"|[\w<>\[\],.]+\s+\w+\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*\{?\s*$)"
+)
+PY_BLOCK_START = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+\w+")
+MAX_CHANGES_PER_FILE = 12
+PROMPT_CONTEXT_LINES = 80  # lines of code shown to the model on each side of a place to fix
 
 
 class PatchChange(BaseModel):
@@ -150,6 +168,182 @@ class CodingAgent:
 
         raise ValueError("code_analysis_report.single_problem_file is required.")
 
+    # ---- locating the problem and building the model's request -------------------------------
+    def _locations(self, report: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Where code analysis says the problem is: file and line range, one entry per place."""
+        found: List[Dict[str, Any]] = []
+        for fix in report.get("fixes") or []:
+            if not isinstance(fix, dict) or not str(fix.get("file") or "").strip():
+                continue
+            try:
+                start, end = int(fix["start_line"]), int(fix["end_line"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if 1 <= start <= end:
+                found.append({"file": str(fix["file"]).strip(), "start": start, "end": end})
+        if found:
+            return found
+
+        candidates: List[Tuple[str, str]] = []
+        problem = report.get("single_problem_file")
+        if isinstance(problem, dict) and str(problem.get("file") or "").strip() and str(problem.get("line_range") or "").strip():
+            candidates.append((str(problem["file"]).strip(), str(problem["line_range"])))
+        try:
+            likely = self._extract_likely_files({"code_analysis_report": report})
+        except ValueError:
+            likely = []
+        candidates += [(item["file"], item["line_range"]) for item in likely if item.get("line_range")]
+        for file_name, line_range in candidates:
+            try:
+                start, end = self.parse_line_range(line_range)
+            except ValueError:
+                continue
+            return [{"file": file_name, "start": start, "end": end}]
+        return []
+
+    def _recommendation(self, report: Dict[str, Any], file_fixes: List[Dict[str, Any]]) -> str:
+        """What code analysis recommends for one file, as text for the model to weigh."""
+        parts: List[str] = []
+        for fix in sorted(file_fixes, key=lambda f: int(f.get("start_line") or 0)):
+            why = f"\nWhy: {fix['why']}" if fix.get("why") else ""
+            parts.append(f"Lines {fix.get('start_line')}-{fix.get('end_line')}: replace with\n{fix.get('new_code')}{why}")
+        if not parts:
+            problem = report.get("single_problem_file")
+            suggestion = problem.get("code_fix_suggestion") if isinstance(problem, dict) else ""
+            if str(suggestion or "").strip():
+                parts.append(str(suggestion).strip())
+        for key, label in (("recommended_fix_strategy", "Strategy"), ("minimum_safe_change", "Minimum safe change")):
+            if str(report.get(key) or "").strip():
+                parts.append(f"{label}: {str(report[key]).strip()}")
+        return "\n\n".join(parts)
+
+    def _windows(self, lines: List[str], spans: List[Tuple[int, int]]) -> List[str]:
+        """The code around every span, overlapping windows merged, a marker between separate ones."""
+        merged: List[List[int]] = []
+        for start, end in sorted(spans):
+            first, last = max(1, start - PROMPT_CONTEXT_LINES), min(len(lines), end + PROMPT_CONTEXT_LINES)
+            if merged and first <= merged[-1][1] + 1:
+                merged[-1][1] = max(merged[-1][1], last)
+            else:
+                merged.append([first, last])
+        out: List[str] = []
+        for first, last in merged:
+            if out:
+                out.append(f"--- lines {first}-{last} ---")
+            out += lines[first - 1:last]
+        return out
+
+    def _zero_usage(self) -> Dict[str, Any]:
+        """Usage that is known to be zero: no call made yet, and nothing left over from an earlier run."""
+        return normalize_llm_usage(
+            {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0,
+             "usage_available": True, "source": "provider"},
+            provider=(os.getenv("API_PROVIDER") or os.getenv("LLM_PROVIDER") or "unknown"),
+            model=os.getenv("LLM_MODEL", ""))
+
+    def _sum_usage(self, parts: List[Dict[str, Any]]) -> Dict[str, Any]:
+        if not parts:
+            return self._zero_usage()
+        total = {key: sum(int(p.get(key) or 0) for p in parts) for key in ("input_tokens", "output_tokens", "total_tokens")}
+        total["call_count"] = sum(int(p.get("call_count") or 1) for p in parts)
+        total["usage_available"] = all(p.get("usage_available", True) for p in parts)
+        total["source"] = parts[-1].get("source", "provider")
+        return normalize_llm_usage(total, provider=str(parts[-1].get("provider") or "unknown"),
+                                   model=str(parts[-1].get("model") or ""))
+
+    # ---- one file: the model writes the fix, the checked fix is the fallback ---------------------
+    def _breakage(self, target_file: Path, proposal: PatchProposal) -> List[str]:
+        """New syntax errors the patch would cause, as messages the model can act on."""
+        try:
+            original = self._read_text_with_encoding(target_file)[0]
+            warnings = self.validate_structure(target_file, original, self.apply_changes_for_preview(target_file, proposal))["warnings"]
+        except Exception:  # noqa: BLE001 - validate_patch reports a patch that cannot be applied
+            return []
+        return [w for w in warnings if "no longer parses" in w]
+
+    def _patch_from_checked_fixes(self, lines: List[str], target_file: Path, file_fixes: List[Dict[str, Any]],
+                                  report: Dict[str, Any]) -> Tuple[Optional[Tuple[Path, PatchProposal, Any]], List[Dict[str, Any]]]:
+        """The checked fixes of one file as one patch; fixes that cannot be patched are returned with the reason."""
+        accepted: List[Dict[str, Any]] = []
+        left_over: List[Dict[str, Any]] = []
+        entry: Optional[Tuple[Path, PatchProposal, Any]] = None
+        for fix in file_fixes:
+            try:
+                proposal = self.patch_from_fixes(lines, accepted + [fix], report)
+                validation = self.validate_patch(proposal, target_file)
+                if not validation.valid:
+                    raise ValueError("; ".join(validation.errors))
+            except Exception as exc:
+                left_over.append({**fix, "problem": f"{fix.get('file')}: {exc}"})
+                continue
+            accepted.append(fix)
+            entry = (target_file, proposal, validation)
+        return entry, left_over
+
+    def _patch_file(self, ticket_id: str, report: Dict[str, Any], repo_root: str, target_file: Path,
+                    locations: List[Dict[str, Any]], file_fixes: List[Dict[str, Any]],
+                    usage_parts: List[Dict[str, Any]], usage_marker: Dict[str, Any]):
+        """Patch one file. Returns (entry or None, source, problems, fixes left unpatched)."""
+        lines = self.load_file_lines(target_file)
+        language = self.language_of(target_file)
+        ranges = self.function_ranges(repo_root, target_file)
+        spans = [(min(loc["start"], len(lines)), min(loc["end"], len(lines))) for loc in locations if lines]
+        context_lines = self._windows(lines, spans)
+        shown = "\n".join(context_lines)
+        blocks: List[str] = []
+        for start, end in spans:
+            found = self.expand_to_function(lines, start, end, language=language, ranges=ranges)
+            window = lines[max(0, start - 1 - CONTEXT_BUFFER):min(len(lines), end + CONTEXT_BUFFER)]
+            if found == window:
+                continue  # no enclosing function: this is only the fallback window, which repeats the context
+            block = "\n".join(found)
+            if block and block not in shown and block not in blocks and block.count("\n") < 400:
+                blocks.append(block)
+        function_block = "\n\n".join(blocks).split("\n") if blocks else []
+        snippet = "\n\n".join(f"lines {s}-{e}:\n" + "\n".join(lines[s - 1:e]) for s, e in spans)
+        likely_file = {"file": str(locations[0]["file"]), "line_range": ", ".join(f"{s}-{e}" for s, e in spans)}
+        prompt = self.build_patch_prompt(
+            ticket_id=ticket_id, file_path=str(target_file), analysis_report=report, likely_file=likely_file,
+            snippet=snippet, code_fix_suggestion=self._recommendation(report, file_fixes),
+            context_lines=context_lines, function_block=function_block)
+
+        errors: List[str] = []
+        flagged: Optional[Tuple[Path, PatchProposal, Any]] = None  # applies cleanly but does not parse
+        for _ in range(2):  # the second try gets the reasons the first was rejected
+            request = prompt if not errors else (
+                prompt + "\nYour previous patch was rejected:\n- " + "\n- ".join(errors)
+                + "\nReturn a corrected PatchProposal.\n")
+            try:
+                proposal = self.generate_patch(
+                    ticket_id=ticket_id, target_file=target_file, likely_file=likely_file, single_problem={},
+                    context_lines=context_lines, function_block=function_block, patch_prompt=request)
+            except Exception as exc:  # no model, no key, a provider error: retrying with the same input will not help
+                errors = [str(exc)]
+                break
+            if self.last_llm_usage is not usage_marker:
+                usage_parts.append(self.last_llm_usage)
+                self.last_llm_usage = usage_marker
+            validation = self.validate_patch(proposal, target_file)
+            if not validation.valid:
+                errors = validation.errors
+                continue
+            broken = self._breakage(target_file, proposal)
+            if broken:
+                errors, flagged = broken, (target_file, proposal, validation)
+                continue
+            return (target_file, proposal, validation), "model", [], []
+
+        name = target_file.name
+        if file_fixes:
+            entry, left_over = self._patch_from_checked_fixes(lines, target_file, file_fixes, report)
+            if entry is not None:
+                return entry, "analysis_fixes_fallback", [f"{name}: model patch not used: {e}" for e in errors], left_over
+            reason = f" (the model also failed: {'; '.join(errors)})" if errors else ""
+            return None, "", [], [{**fix, "problem": f"{fix['problem']}{reason}"} for fix in left_over]
+        if flagged is not None:
+            return flagged, "model", [], []  # the structure warnings on the approval screen say it may not parse
+        return None, "", [f"{name}: model patch failed: {e}" for e in errors], []
+
     def execute(self, state: AgentState) -> Dict[str, Any]:
         timestamp = datetime.datetime.now().strftime("%H:%M:%S")
         state_dict = dict(state or {})
@@ -158,24 +352,22 @@ class CodingAgent:
             report = self._get_report(state_dict)
             ticket_id = self._extract_ticket_id(state_dict)
             repo_root = self._normalize_repo_root(state_dict)
-            likely_files = self._extract_likely_files(state_dict)
-            single_problem = self._extract_single_problem(state_dict)
 
             if report.get("code_change_required") is not True:
                 needs_change = report.get("needs_code_change")
                 if needs_change is not True:
                     raise ValueError("code_analysis_report.code_change_required must be true.")
 
-            first_candidate = likely_files[0]
-            if not isinstance(first_candidate.get("file"), str) or not first_candidate["file"].strip():
-                raise ValueError("The first likely_files item requires a non-empty file value.")
-            if not isinstance(first_candidate.get("line_range"), str) or not first_candidate["line_range"].strip():
-                raise ValueError("The first likely_files item requires a line_range value.")
+            locations = self._locations(report)
+            if not locations:
+                raise ValueError("code_analysis_report names no file and line range to fix.")
 
             checked_fixes = [f for f in (report.get("fixes") or [])
                              if isinstance(f, dict) and f.get("file") and f.get("old_code")]
             remaining_fixes: List[Dict[str, Any]] = []
             entries: List[Tuple[Path, PatchProposal, Any]] = []
+            sources: List[str] = []
+            model_errors: List[str] = []
 
             def fail(errors: List[str]) -> Dict[str, Any]:
                 return {
@@ -187,94 +379,67 @@ class CodingAgent:
                     "current_step": "code_development",
                     "completed_steps": [],
                     "step_outputs": {"code_development": None},
-                    "pending_approval": "code_development",
-                    "approval_next": "code_review",
+                    # Nothing to approve: the graph ends the run on a missing patch (see workflow). The state
+                    # keeps the last non-None value, so "" is what clears the finished approval.
+                    "pending_approval": "",
+                    "approval_next": "",
                     "llm_usage": self.last_llm_usage,
                     "error": "; ".join(errors),
                 }
 
-            if checked_fixes:
-                # Code Analysis already located and checked the edits: one patch per edit, no model call.
-                patch_source = "analysis_fixes"
-                # Usage is known, and it is zero: not "unavailable", and not left over from an earlier run.
-                self.last_llm_usage = normalize_llm_usage(
-                    {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0,
-                     "usage_available": True, "source": "provider"},
-                    provider=(os.getenv("API_PROVIDER") or os.getenv("LLM_PROVIDER") or "unknown"),
-                    model=os.getenv("LLM_MODEL", ""))
-                for fix in checked_fixes:
-                    try:
-                        fix_file = self.load_file(repo_root, {"file": fix["file"]})
-                        fix_proposal = self.patch_from_fix(self.load_file_lines(fix_file), fix, report)
-                        fix_validation = self.validate_patch(fix_proposal, fix_file)
-                        if not fix_validation.valid:
-                            raise ValueError("; ".join(fix_validation.errors))
-                    except Exception as exc:  # listed for the reviewer, never silently dropped
-                        remaining_fixes.append({**fix, "problem": f"{fix['file']}: {exc}"})
-                        continue
-                    entries.append((fix_file, fix_proposal, fix_validation))
-                if not entries:
-                    return fail([f["problem"] for f in remaining_fixes])
-            else:
-                patch_source = "model"
-                snippet = single_problem.get("snippet")
-                fix_suggestion = single_problem.get("code_fix_suggestion")
-                if not isinstance(snippet, str) or not snippet.strip():
-                    raise ValueError("code_analysis_report.single_problem_file.snippet is required.")
-                if not isinstance(fix_suggestion, str) or not fix_suggestion.strip():
-                    raise ValueError("code_analysis_report.single_problem_file.code_fix_suggestion is required.")
-
-                target_file = self.load_file(repo_root, first_candidate)
-                target_lines = self.load_file_lines(target_file)
-                parsed_range = self.parse_line_range(first_candidate["line_range"])
-                context_lines = self.extract_context(target_lines, parsed_range[0], parsed_range[1], CONTEXT_BUFFER)
-                function_block = self.expand_to_function(target_lines, parsed_range[0], parsed_range[1])
-                patch_prompt = self.build_patch_prompt(
-                    ticket_id=ticket_id,
-                    file_path=str(target_file),
-                    analysis_report=report,
-                    likely_file=first_candidate,
-                    snippet=snippet,
-                    code_fix_suggestion=fix_suggestion,
-                    context_lines=context_lines,
-                    function_block=function_block,
-                )
-
-                patch_proposal = self.generate_patch(
-                    ticket_id=ticket_id,
-                    target_file=target_file,
-                    likely_file=first_candidate,
-                    single_problem=single_problem,
-                    context_lines=context_lines,
-                    function_block=function_block,
-                    patch_prompt=patch_prompt,
-                )
-
-                validation = self.validate_patch(patch_proposal, target_file)
-                if not validation.valid:
-                    return fail(validation.errors)
-                entries.append((target_file, patch_proposal, validation))
-
+            # The model writes the fix. Code analysis located the problem and recommended a fix; the
+            # recommendation is a hint, and its checked edits are only the fallback if the model fails.
+            usage_marker = self._zero_usage()
+            self.last_llm_usage = usage_marker
+            usage_parts: List[Dict[str, Any]] = []
+            by_file: Dict[str, List[Dict[str, Any]]] = {}
+            for location in locations:
+                by_file.setdefault(location["file"], []).append(location)
+            for file_name, file_locations in by_file.items():
+                file_fixes = [f for f in checked_fixes if str(f["file"]).strip() == file_name]
+                try:
+                    target_file = self.load_file(repo_root, {"file": file_name})
+                except Exception as exc:  # listed for the reviewer, never silently dropped
+                    remaining_fixes += [{**fix, "problem": f"{file_name}: {exc}"} for fix in file_fixes] \
+                        or [{"file": file_name, "problem": f"{file_name}: {exc}"}]
+                    continue
+                entry, source, problems, left_over = self._patch_file(
+                    ticket_id, report, repo_root, target_file, file_locations, file_fixes, usage_parts, usage_marker)
+                remaining_fixes += left_over
+                if entry is None:
+                    remaining_fixes += [{"file": file_name, "problem": problem} for problem in problems]
+                    continue
+                if source == "analysis_fixes_fallback":
+                    model_errors += problems
+                entries.append(entry)
+                sources.append(source)
+            self.last_llm_usage = self._sum_usage(usage_parts)
+            if not entries:
+                return fail([str(f.get("problem")) for f in remaining_fixes])
+            patch_source = sources[0] if len(set(sources)) == 1 else "mixed"
             target_file, patch_proposal, validation = entries[0]
             patched_files: List[Dict[str, str]] = []
             patches: List[Dict[str, Any]] = []
             warnings: List[str] = []
-            for entry_file, entry_proposal, _ in entries:
-                # Function/End Function counting only means something in VBScript files.
-                is_vbscript = entry_file.suffix.lower() in VBSCRIPT_SUFFIXES
-                checked = (self.validate_vbscript_structure_text(self.apply_changes_for_preview(entry_file, entry_proposal))
-                           if is_vbscript else {"warnings": []})
+            for entry_index, (entry_file, entry_proposal, _) in enumerate(entries):
+                # Each language is checked the way it is written: block keywords, brackets, or a real parser.
+                checked = self.validate_structure(
+                    entry_file,
+                    self._read_text_with_encoding(entry_file)[0],
+                    self.apply_changes_for_preview(entry_file, entry_proposal),
+                )
                 warnings += [f"{entry_file.name}: {w}" if len(entries) > 1 else w for w in checked["warnings"]]
                 patched_files.append({"file_path": str(entry_file),
                                       "diff": self.generate_diff(entry_file, entry_proposal)})
-                patches.append({"file_path": str(entry_file), "patch": entry_proposal.model_dump()})
+                patches.append({"file_path": str(entry_file), "patch": entry_proposal.model_dump(),
+                                "source": sources[entry_index]})
             structural_validation = {"warnings": warnings}
             diff_text = "\n".join(item["diff"] for item in patched_files)
             approval_payload = self.request_approval(patch_proposal, diff_text, structural_validation)
             code_patch = {
                 "ticket_id": ticket_id,
                 "patched_files": patched_files,
-                "summary": patch_proposal.summary,
+                "summary": "; ".join(dict.fromkeys(p.summary for _, p, _ in entries if p.summary)) or patch_proposal.summary,
                 "risk": patch_proposal.risk,
                 "status": "WAITING_APPROVAL",
                 "patch": patch_proposal.model_dump(),  # the first patch, for older readers
@@ -283,7 +448,10 @@ class CodingAgent:
                 "validation": {
                     "match_count": validation.match_count,
                     "structural_warnings": warnings,
+                    # "model", "analysis_fixes_fallback" (the model failed, the checked fix from code
+                    # analysis was used instead) or "mixed" when files differ.
                     "source": patch_source,
+                    "model_errors": model_errors,
                 },
                 # Checked edits that could not be turned into a valid patch, with the reason.
                 "remaining_fixes": remaining_fixes,
@@ -316,8 +484,8 @@ class CodingAgent:
                 "current_step": "code_development",
                 "completed_steps": [],
                 "step_outputs": {"code_development": None},
-                "pending_approval": "code_development",
-                "approval_next": "code_review",
+                "pending_approval": "",
+                "approval_next": "",
                 "error": error_message,
             }
 
@@ -388,9 +556,72 @@ class CodingAgent:
         end_idx = min(len(lines), end_line + buffer)
         return lines[start_idx:end_idx]
 
-    def expand_to_function(self, lines: List[str], start_line: int, end_line: int) -> List[str]:
+    def language_of(self, path: Any) -> Any:
+        """The code analysis language spec for a file, chosen by its extension."""
+        return detect_language(Path(str(path)).suffix)
+
+    def _enclosing_block(self, lines: List[str], start_line: int, end_line: int, language: Any) -> Optional[List[str]]:
+        """The function/class that contains the range, for Python (indentation) and brace languages."""
+        first, last = start_line - 1, min(end_line, len(lines)) - 1
+        if first < 0 or first >= len(lines):
+            return None
+
+        if language.parser == "python":
+            for idx in range(first, -1, -1):
+                if PY_BLOCK_START.match(lines[idx]):
+                    indent = len(lines[idx]) - len(lines[idx].lstrip())
+                    end = idx
+                    for j in range(idx + 1, len(lines)):
+                        if lines[j].strip() and len(lines[j]) - len(lines[j].lstrip()) <= indent:
+                            break
+                        if lines[j].strip():
+                            end = j  # trailing blank lines are not part of the block
+                    if end >= last:
+                        return lines[idx:end + 1]
+            return None
+
+        if language.parser in BRACE_PARSERS:
+            for idx in range(first, max(-1, first - 2 * CONTEXT_BUFFER), -1):
+                if not BRACE_BLOCK_START.match(lines[idx]):
+                    continue
+                depth, opened = 0, False
+                for j in range(idx, len(lines)):
+                    depth += lines[j].count("{") - lines[j].count("}")
+                    opened = opened or "{" in lines[j]
+                    if opened and depth <= 0:
+                        if j >= last:
+                            return lines[idx:j + 1]
+                        break  # this block ends before the range does: look for an outer one
+            return None
+        return None
+
+    def function_ranges(self, repo_root: str, path: Path) -> List[Tuple[int, int]]:
+        """(first line, last line) of every function in a file, from the code analysis indexer.
+
+        It is the indexer code analysis itself uses, so the boundaries agree with what it reported.
+        """
+        try:
+            indexer = RepositoryIndexer(repo_root)
+            resolved = Path(path).resolve()
+            indexer._process(resolved)
+            rel = resolved.relative_to(indexer.repo_root).as_posix()
+            return [(int(f["start_line"]), int(f["end_line"])) for f in indexer.function_index.values() if f["file"] == rel]
+        except Exception:  # noqa: BLE001 - the heuristics below are the fallback
+            return []
+
+    def expand_to_function(self, lines: List[str], start_line: int, end_line: int, language: Any = None,
+                           ranges: Optional[List[Tuple[int, int]]] = None) -> List[str]:
         start_idx = max(0, start_line - 1 - CONTEXT_BUFFER)
         end_idx = min(len(lines), end_line + CONTEXT_BUFFER)
+
+        containing = [(a, b) for a, b in (ranges or []) if a <= start_line and b >= end_line and b - a < 2000]
+        if containing:
+            a, b = min(containing, key=lambda r: r[1] - r[0])  # the innermost function
+            return lines[a - 1:b]
+
+        if language is not None and language.parser not in VB_PARSERS:
+            # Other languages: find the enclosing block, else fall back to the plain window.
+            return self._enclosing_block(lines, start_line, end_line, language) or lines[start_idx:end_idx]
 
         block_start = None
         block_end = None
@@ -413,26 +644,62 @@ class CodingAgent:
         return lines[start_idx:end_idx]
 
     def patch_from_fix(self, lines: List[str], fix: Dict[str, Any], report: Dict[str, Any]) -> PatchProposal:
-        """One replace change from a checked fix, widened with neighbouring lines until it is unique in the file."""
-        start, end = int(fix["start_line"]), int(fix["end_line"])
-        new_lines = str(fix.get("new_code") or "").splitlines()
-        expected = [line.rstrip() for line in str(fix.get("old_code") or "").splitlines()]
-        if [line.rstrip() for line in lines[start - 1:end]] != expected:
-            raise ValueError(f"The file no longer matches what code analysis saw at {fix.get('file')}:{start}-{end}.")
+        """One replace change from a checked fix (see patch_from_fixes)."""
+        return self.patch_from_fixes(lines, [fix], report)
+
+    def patch_from_fixes(self, lines: List[str], fixes: List[Dict[str, Any]], report: Dict[str, Any]) -> PatchProposal:
+        """One patch for a file from its checked fixes, with one replace change per fix.
+
+        Each change is widened with neighbouring lines until it is unique in the file. Changes
+        whose widened regions touch or overlap are merged into one, so the changes never overlap.
+        """
+        edits: List[Tuple[int, int, List[str], Dict[str, Any]]] = []
+        for fix in sorted(fixes, key=lambda f: int(f["start_line"])):
+            start, end = int(fix["start_line"]), int(fix["end_line"])
+            expected = [line.rstrip() for line in str(fix.get("old_code") or "").splitlines()]
+            if [line.rstrip() for line in lines[start - 1:end]] != expected:
+                raise ValueError(f"The file no longer matches what code analysis saw at {fix.get('file')}:{start}-{end}.")
+            if edits and start <= edits[-1][1]:
+                raise ValueError(f"The fixes at {fix.get('file')}:{edits[-1][0]}-{edits[-1][1]} and {start}-{end} overlap.")
+            edits.append((start, end, str(fix.get("new_code") or "").splitlines(), fix))
+
         whole = "\n".join(lines)
-        for pad in range(0, 6):
-            first, last = max(0, start - 1 - pad), min(len(lines), end + pad)
-            old = "\n".join(lines[first:last])
-            if old.strip() and whole.count(old) == 1:
+        regions: List[List[Any]] = []  # [first index, last index (exclusive), edits inside]
+        for start, end, new_lines, fix in edits:
+            for pad in range(0, 6):
+                first, last = max(0, start - 1 - pad), min(len(lines), end + pad)
+                old = "\n".join(lines[first:last])
                 new = "\n".join(lines[first:start - 1] + new_lines + lines[end:last])
-                root_cause = report.get("root_cause")
-                reason = (root_cause.get("reason") if isinstance(root_cause, dict) else "") or ""
-                return PatchProposal(
-                    summary=str(fix.get("why") or reason or "Apply the checked fix from code analysis."),
-                    risk=f"Checked against the file: old_code matched once, syntax {fix.get('syntax', 'not checked')}.",
-                    changes=[PatchChange(operation="replace", old_code=old, new_code=new)],
-                )
-        raise ValueError(f"The fix at {fix.get('file')}:{start}-{end} cannot be made into a unique patch.")
+                if old.strip() and new.strip() and whole.count(old) == 1:
+                    break
+            else:
+                raise ValueError(f"The fix at {fix.get('file')}:{start}-{end} cannot be made into a unique patch.")
+            if regions and first <= regions[-1][1]:
+                regions[-1][1] = max(regions[-1][1], last)
+                regions[-1][2].append((start, end, new_lines))
+            else:
+                regions.append([first, last, [(start, end, new_lines)]])
+
+        changes: List[PatchChange] = []
+        for first, last, inside in regions:
+            rebuilt, cursor = [], first
+            for start, end, new_lines in inside:
+                rebuilt += lines[cursor:start - 1] + new_lines
+                cursor = end
+            rebuilt += lines[cursor:last]
+            # A region that contains a unique piece is itself unique.
+            changes.append(PatchChange(operation="replace", old_code="\n".join(lines[first:last]),
+                                       new_code="\n".join(rebuilt)))
+
+        root_cause = report.get("root_cause")
+        reason = (root_cause.get("reason") if isinstance(root_cause, dict) else "") or ""
+        whys = list(dict.fromkeys(str(f.get("why")).strip() for _, _, _, f in edits if f.get("why")))
+        syntaxes = {str(f.get("syntax", "not checked")) for _, _, _, f in edits}
+        return PatchProposal(
+            summary="; ".join(whys) or reason or "Apply the checked fix from code analysis.",
+            risk=f"Checked against the file: old_code matched once per change, syntax {', '.join(sorted(syntaxes))}.",
+            changes=changes,
+        )
 
     def build_patch_prompt(
         self,
@@ -445,8 +712,13 @@ class CodingAgent:
         context_lines: List[str],
         function_block: List[str],
     ) -> str:
+        language = self.language_of(file_path)
+        description = {
+            "classic-asp": "a legacy Classic ASP (VBScript) file",
+            "vbscript": "a legacy VBScript file",
+        }.get(language.name, f"a {language.name} source file" if language.name != "unknown" else "a source file")
         return (
-            "You are editing a legacy Classic ASP VBScript file.\n"
+            f"You are editing {description}.\n"
             "Generate the smallest safe replacement patch. Do not rewrite the full file.\n"
             f"Ticket ID: {ticket_id}\n"
             f"Target File: {file_path}\n"
@@ -464,13 +736,22 @@ class CodingAgent:
             f"Relevant pages: {json.dumps(analysis_report.get('relevant_pages'), ensure_ascii=False)}\n"
             f"Screen context: {json.dumps(analysis_report.get('screen_context'), ensure_ascii=False)}\n"
             f"Decision: {json.dumps(analysis_report.get('decision'), ensure_ascii=False)}\n"
-            f"Code fix suggestion: {code_fix_suggestion}\n"
-            f"Required original snippet: {snippet}\n"
+            + (
+                "Recommended fix from code analysis. It is a recommendation, not the answer: check it against the "
+                "code, and write the correct fix yourself. It may be incomplete or wrong.\n"
+                f"{code_fix_suggestion}\n"
+                if str(code_fix_suggestion or "").strip() else
+                "Code analysis located the problem but recommended no fix: work the fix out from the problem "
+                "and the code.\n"
+            ) +
+            f"Place(s) to fix, as located by code analysis:\n{snippet}\n"
             "Current Code Context:\n" + "\n".join(context_lines) + "\n"
             "Nearest Function/Sub Block:\n" + "\n".join(function_block) + "\n"
             "Required output: exactly one JSON object matching PatchProposal with summary, risk, and changes[].\n"
-            "The changes array must contain exactly one replace change.\n"
-            "Each change must use operation=replace and contain exact source text in old_code.\n"
+            "The changes array contains one replace change per separate edit: usually one, more only when "
+            "the fix needs edits in different places of this file. Changes must not overlap.\n"
+            "Each change must use operation=replace and contain exact source text in old_code, "
+            "which must occur exactly once in the file.\n"
             "Preserve the original indentation and newline style; do not reformat surrounding code.\n"
             "If old_code is indented, new_code must use the same indentation level and structure.\n"
         )
@@ -632,11 +913,14 @@ class CodingAgent:
             return PatchValidationResult(valid=False, errors=["Patch proposal is missing."])
         if not patch.changes:
             return PatchValidationResult(valid=False, errors=["Patch proposal contains no changes."])
-        if len(patch.changes) != 1:
-            return PatchValidationResult(valid=False, errors=["Patch proposal must contain exactly one replace change."])
+        if len(patch.changes) > MAX_CHANGES_PER_FILE:
+            return PatchValidationResult(
+                valid=False, errors=[f"Patch proposal has {len(patch.changes)} changes; at most {MAX_CHANGES_PER_FILE} per file."])
 
         file_text, _ = self._read_text_with_encoding(file_path)
-        normalized_file_text = self._normalize_newlines(file_text)
+        # The changes are applied one after another, so each is checked against the text the
+        # earlier ones leave behind. That is also exactly what the preview and the apply do.
+        current_text = self._normalize_newlines(file_text)
         total_matches = 0
 
         for index, change in enumerate(patch.changes, start=1):
@@ -652,48 +936,47 @@ class CodingAgent:
                 errors.append(f"Change {index} is a no-op.")
 
             normalized_old_code = self._normalize_newlines(change.old_code)
-            exact_match_count = normalized_file_text.count(normalized_old_code)
-
-            if exact_match_count == 1:
+            if current_text.count(normalized_old_code) == 1:
                 match_count = 1
             else:
-                _, _, flexible_match_count = self._find_flexible_match(normalized_file_text, normalized_old_code)
-                match_count = flexible_match_count
+                _, _, match_count = self._find_flexible_match(current_text, normalized_old_code)
 
             total_matches += match_count
             if match_count == 0:
-                errors.append(f"Change {index} old_code was not found in the target file: {change.old_code[:80]}")
+                where = "the target file" if index == 1 else "the target file after the earlier changes"
+                errors.append(f"Change {index} old_code was not found in {where}: {change.old_code[:80]}")
             elif match_count != 1:
                 errors.append(f"Change {index} old_code is ambiguous: found {match_count} matches.")
+            else:
+                current_text = self._replace_once(current_text, normalized_old_code,
+                                                  self._normalize_newlines(change.new_code))
 
         if errors:
             return PatchValidationResult(valid=False, errors=errors, match_count=total_matches)
         return PatchValidationResult(valid=True, errors=[], match_count=total_matches)
 
+    def _replace_once(self, text: str, old_code: str, new_code: str) -> str:
+        """Replace the one place old_code occurs, exactly or ignoring whitespace differences."""
+        if text.count(old_code) == 1:
+            return text.replace(old_code, new_code, 1)
+        start, end, match_count = self._find_flexible_match(text, old_code)
+        if match_count != 1:
+            raise ValueError("Patch old_code is missing or ambiguous after flexible matching.")
+        replacement = self._align_replacement_indentation(text[start:end], new_code)
+        return text[:start] + replacement + text[end:]
+
+    def _apply_changes(self, normalized_text: str, patch: PatchProposal) -> str:
+        """Every change of a patch, in order, each against the text the earlier ones leave."""
+        updated = normalized_text
+        for change in patch.changes:
+            updated = self._replace_once(updated, self._normalize_newlines(change.old_code),
+                                         self._normalize_newlines(change.new_code))
+        return updated
+
     def apply_changes_for_preview(self, file_path: Path, patch: PatchProposal) -> str:
         file_text, _ = self._read_text_with_encoding(file_path)
-        normalized_file_text = self._normalize_newlines(file_text)
-        updated_text = normalized_file_text
-        newline = self._get_newline_style(file_text)
-
-        for change in patch.changes:
-            old_code = self._normalize_newlines(change.old_code)
-            new_code = self._normalize_newlines(change.new_code)
-
-            exact_match_count = updated_text.count(old_code)
-            if exact_match_count == 1:
-                updated_text = updated_text.replace(old_code, new_code, 1)
-                continue
-
-            start, end, flexible_match_count = self._find_flexible_match(updated_text, old_code)
-            if flexible_match_count != 1:
-                raise ValueError("Patch old_code is missing or ambiguous after flexible matching.")
-
-            original_block = updated_text[start:end]
-            indented_new_code = self._align_replacement_indentation(original_block, new_code)
-            updated_text = updated_text[:start] + indented_new_code + updated_text[end:]
-
-        return self._restore_newlines(updated_text, newline)
+        updated = self._apply_changes(self._normalize_newlines(file_text), patch)
+        return self._restore_newlines(updated, self._get_newline_style(file_text))
 
     def generate_diff(self, file_path: Path, patch: PatchProposal) -> str:
         original_text, _ = self._read_text_with_encoding(file_path)
@@ -705,7 +988,6 @@ class CodingAgent:
             updated_lines,
             fromfile=str(file_path),
             tofile=str(file_path),
-            lineterm="",
         ))
 
     def request_approval(
@@ -776,27 +1058,10 @@ class CodingAgent:
         )
         original_text, encoding = self._read_text_with_encoding(file_path)
         newline = self._get_newline_style(original_text)
-        normalized_original = self._normalize_newlines(original_text)
-        updated_text = normalized_original
 
         try:
-            for change in patch.changes:
-                old_code = self._normalize_newlines(change.old_code)
-                new_code = self._normalize_newlines(change.new_code)
-
-                if updated_text.count(old_code) == 1:
-                    updated_text = updated_text.replace(old_code, new_code, 1)
-                    continue
-
-                start, end, flexible_match_count = self._find_flexible_match(updated_text, old_code)
-                if flexible_match_count != 1:
-                    raise ValueError("Patch old_code is missing or ambiguous after flexible matching.")
-
-                original_block = updated_text[start:end]
-                indented_new_code = self._align_replacement_indentation(original_block, new_code)
-                updated_text = updated_text[:start] + indented_new_code + updated_text[end:]
-
-            updated_text = self._restore_newlines(updated_text, newline)
+            updated_text = self._restore_newlines(
+                self._apply_changes(self._normalize_newlines(original_text), patch), newline)
             temporary_path = file_path.with_name(f".{file_path.name}.tmp")
             with temporary_path.open("w", encoding=encoding, newline="") as output:
                 output.write(updated_text)
@@ -873,6 +1138,20 @@ class CodingAgent:
             if checks[left] != checks[right]:
                 warnings.append(f"Structural mismatch detected: {left} count ({checks[left]}) != {right} count ({checks[right]}).")
         return {"counts": checks, "warnings": warnings}
+
+    def validate_structure(self, file_path: Path, original_text: str, patched_text: str) -> Dict[str, Any]:
+        """Warnings about what a patch broke, judged the way the file's language is written.
+
+        Every check compares the patched file with the original, so something that was already
+        odd in the file (a bracket inside a string, say) is not blamed on the patch.
+        """
+        language = self.language_of(file_path)
+
+        if language.parser in VB_PARSERS or file_path.suffix.lower() in VBSCRIPT_SUFFIXES:
+            return self.validate_vbscript_structure_text(patched_text)
+
+        # Brackets, JSX/HTML tags, SQL blocks and a real parser where one is installed (code_checks).
+        return {"warnings": structure_warnings(file_path, language.parser, original_text, patched_text)}
 
     def validate_vbscript_structure(self, file_path: Path) -> Dict[str, Any]:
         text, _ = self._read_text_with_encoding(file_path)

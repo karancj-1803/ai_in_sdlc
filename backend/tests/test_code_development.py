@@ -56,7 +56,7 @@ class CodeDevelopmentTests(unittest.TestCase):
             self.assertFalse(result.valid)
             self.assertTrue(any("ambiguous" in error for error in result.errors))
 
-    def test_validation_rejects_multiple_changes(self):
+    def test_validation_accepts_several_changes_in_one_file(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             target = Path(temp_dir) / "legacy.asp"
             target.write_text("Dim first\nDim second\n", encoding="utf-8")
@@ -69,8 +69,201 @@ class CodeDevelopmentTests(unittest.TestCase):
                 ],
             )
             result = self.agent.validate_patch(patch, target)
+            self.assertTrue(result.valid, result.errors)
+            self.assertEqual(result.match_count, 2)
+            self.assertEqual(self.agent.apply_changes_for_preview(target, patch).replace("\r\n", "\n"),
+                             "Dim changed_first\nDim changed_second\n")
+
+    def test_validation_checks_each_change_against_the_text_the_earlier_ones_leave(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "a.js"
+            target.write_text("a = 1\nb = 2\n", encoding="utf-8")
+            # the first change makes `b = 2` appear twice, so the second is now ambiguous
+            patch = PatchProposal(summary="s", risk="r", changes=[
+                PatchChange(operation="replace", old_code="a = 1", new_code="b = 2"),
+                PatchChange(operation="replace", old_code="b = 2", new_code="b = 3"),
+            ])
+            result = self.agent.validate_patch(patch, target)
             self.assertFalse(result.valid)
-            self.assertIn("exactly one", result.errors[0])
+            self.assertIn("ambiguous", result.errors[0])
+
+    def test_validation_rejects_too_many_changes(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "a.js"
+            target.write_text("x\n", encoding="utf-8")
+            changes = [PatchChange(operation="replace", old_code="x", new_code="y")] * 13
+            result = self.agent.validate_patch(PatchProposal(summary="s", risk="r", changes=changes), target)
+            self.assertFalse(result.valid)
+            self.assertIn("at most", result.errors[0])
+
+    def test_fixes_in_one_file_become_one_patch_with_one_change_each(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            body = "".join(f"line {n}\n" for n in range(1, 41))
+            (repo / "big.js").write_text(body, encoding="utf-8")
+            fixes = [
+                {"file": "big.js", "start_line": 3, "end_line": 3, "old_code": "line 3", "new_code": "LINE 3", "why": "one", "syntax": "ok"},
+                {"file": "big.js", "start_line": 30, "end_line": 30, "old_code": "line 30", "new_code": "LINE 30", "why": "two", "syntax": "ok"},
+            ]
+            with patch.dict("os.environ", {"BASE_ROOT_DIRECTORY": str(repo)}, clear=True):
+                out = self.agent.execute(self._analysis_state(repo, fixes))
+            cp = out["code_patch"]
+            self.assertEqual(len(cp["patches"]), 1)
+            self.assertEqual(len(cp["patches"][0]["patch"]["changes"]), 2)
+            self.assertEqual(len(cp["patched_files"]), 1)
+            self.assertEqual(cp["remaining_fixes"], [])
+            self.assertIn("one; two", cp["summary"])
+
+    def test_fixes_close_together_are_merged_into_one_change(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            (repo / "near.js").write_text("".join(f"line {n}\n" for n in range(1, 21)), encoding="utf-8")
+            fixes = [
+                {"file": "near.js", "start_line": 9, "end_line": 9, "old_code": "line 9", "new_code": "A", "why": "x", "syntax": "ok"},
+                {"file": "near.js", "start_line": 10, "end_line": 10, "old_code": "line 10", "new_code": "B", "why": "y", "syntax": "ok"},
+            ]
+            with patch.dict("os.environ", {"BASE_ROOT_DIRECTORY": str(repo)}, clear=True):
+                out = self.agent.execute(self._analysis_state(repo, fixes))
+            changes = out["code_patch"]["patches"][0]["patch"]["changes"]
+            self.assertEqual(len(changes), 1)
+            self.assertIn("A\nB", changes[0]["new_code"])
+
+    def test_one_bad_fix_does_not_sink_the_others_in_the_same_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            (repo / "f.js").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+            fixes = [
+                {"file": "f.js", "start_line": 1, "end_line": 1, "old_code": "a = 1", "new_code": "a = 9", "why": "ok", "syntax": "ok"},
+                {"file": "f.js", "start_line": 2, "end_line": 2, "old_code": "b = 99", "new_code": "b = 9", "why": "stale", "syntax": "ok"},
+            ]
+            with patch.dict("os.environ", {"BASE_ROOT_DIRECTORY": str(repo)}, clear=True):
+                out = self.agent.execute(self._analysis_state(repo, fixes))
+            cp = out["code_patch"]
+            self.assertEqual(len(cp["patches"][0]["patch"]["changes"]), 1)
+            self.assertEqual(len(cp["remaining_fixes"]), 1)
+
+    def test_diff_headers_are_on_their_own_lines(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "a.js"
+            target.write_text("a = 1\nb = 2\n", encoding="utf-8")
+            patch = PatchProposal(summary="s", risk="r", changes=[
+                PatchChange(operation="replace", old_code="b = 2", new_code="b = 3")])
+            lines = self.agent.generate_diff(target, patch).splitlines()
+            self.assertTrue(lines[0].startswith("--- "))
+            self.assertTrue(lines[1].startswith("+++ "))
+            self.assertTrue(lines[2].startswith("@@"))
+
+    def test_function_ranges_come_from_the_code_analysis_indexer(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            source = "import os\n\ndef a():\n    return 1\n\ndef b():\n    x = 2\n    return x\n"
+            (repo / "m.py").write_text(source, encoding="utf-8")
+            ranges = self.agent.function_ranges(str(repo), repo / "m.py")
+            self.assertEqual(sorted(ranges), [(3, 4), (6, 8)])
+            block = self.agent.expand_to_function(source.splitlines(), 7, 7, ranges=ranges)
+            self.assertEqual(block[0], "def b():")
+
+    def test_jsx_tag_and_syntax_problems_are_flagged(self):
+        agent = self.agent
+        old = "export default function A() {\n  return (\n    <div>\n      <p>Don't stop</p>\n    </div>\n  )\n}\n"
+        self.assertEqual(agent.validate_structure(Path("A.jsx"), old, old.replace("Don't stop", "Go on"))["warnings"], [])
+        dropped = agent.validate_structure(Path("A.jsx"), old, old.replace("    </div>\n", ""))["warnings"]
+        self.assertTrue(any("<div>" in w for w in dropped))
+        selfclosed = old.replace("<p>Don't stop</p>", "<input value={a > b} />")
+        self.assertEqual(agent.validate_structure(Path("A.jsx"), old, selfclosed)["warnings"], [])
+
+    def test_strings_comments_and_regexes_do_not_confuse_the_bracket_check(self):
+        agent = self.agent
+        old = "const a = '(';\n// }\nconst r = /[(]/;\nconst t = `${f({x: 1})}`;\n"
+        new = old.replace("const a = '(';", "const a = ')))';")
+        self.assertEqual(agent.validate_structure(Path("a.js"), old, new)["warnings"], [])
+        broken = old + "if (a) {\n"
+        self.assertTrue(agent.validate_structure(Path("a.js"), old, broken)["warnings"])
+
+    def test_typescript_html_sql_and_xml_checks(self):
+        agent = self.agent
+        ts = "const x: number = 1;\n"
+        self.assertEqual(agent.validate_structure(Path("a.ts"), ts, ts.replace("1", "2"))["warnings"], [])
+        self.assertTrue(agent.validate_structure(Path("a.ts"), ts, "const x: number = ;\n")["warnings"])
+        html = "<div><p>hi</p></div>\n"
+        self.assertTrue(agent.validate_structure(Path("a.html"), html, "<div><p>hi</div>\n")["warnings"])
+        sql = "BEGIN\n  IF a THEN\n    b;\n  END IF;\nEND;\n"
+        self.assertTrue(agent.validate_structure(Path("a.sql"), sql, sql.replace("  END IF;\n", ""))["warnings"])
+        xml = "<a><b/></a>\n"
+        self.assertTrue(agent.validate_structure(Path("a.xml"), xml, "<a><b></a>\n")["warnings"])
+
+    def _need_oxc(self):
+        from app.agents import code_checks
+        if not (code_checks.TOOLS_DIR / "node_modules" / "rolldown").is_dir():
+            self.skipTest("backend/tools is not installed (run npm install there)")
+
+    def test_jsx_is_parsed_for_real_when_the_tools_package_is_installed(self):
+        self._need_oxc()
+        old = "export default function A() {\n  return <div><p>hi</p></div>\n}\n"
+        # brackets and tags stay balanced, so only a parser can see this is broken
+        new = old.replace("return <div>", "return = <div>")
+        warnings = self.agent.validate_structure(Path("A.jsx"), old, new)["warnings"]
+        self.assertTrue(any("no longer parses" in w for w in warnings), warnings)
+        self.assertEqual(self.agent.validate_structure(Path("A.jsx"), old, old.replace("hi", "bye"))["warnings"], [])
+
+    def test_tsx_generics_enums_and_jsx_in_js_files_parse(self):
+        self._need_oxc()
+        from app.agents.code_checks import syntax_status
+        self.assertEqual(syntax_status(Path("a.tsx"), "const a = <T,>(x: T) => <div>{x}</div>\nenum E { A }\n"), "ok")
+        self.assertEqual(syntax_status(Path("a.js"), "import x from 'y'\nexport const z = <b/>\n"), "ok")
+        self.assertNotIn(syntax_status(Path("a.ts"), "const x: number = ;"), ("ok", "not checked"))
+
+    def test_css_scss_and_less_are_parsed_for_real(self):
+        self._need_oxc()
+        agent = self.agent
+        css = ".a { color: red; }\n.b > .c { margin: 0 }\n"
+        self.assertEqual(agent.validate_structure(Path("s.css"), css, css.replace("red", "blue"))["warnings"], [])
+        dropped = agent.validate_structure(Path("s.css"), css, css.replace("margin: 0 }", "margin: 0"))["warnings"]
+        self.assertTrue(any("no longer parses" in w for w in dropped), dropped)
+        self.assertTrue(any("Bracket balance" in w for w in dropped), dropped)
+        scss = "$c: red;\n// note\n.a { .b { color: $c; } }\n"
+        self.assertEqual(agent.validate_structure(Path("s.scss"), scss, scss.replace("red", "blue"))["warnings"], [])
+        self.assertTrue(agent.validate_structure(Path("s.scss"), scss, scss.rstrip()[:-1])["warnings"])
+        less = "@c: red;\n.a { .m(); color: @c }\n"
+        self.assertEqual(agent.validate_structure(Path("s.less"), less, less.replace("red", "blue"))["warnings"], [])
+
+    def test_plain_sql_is_parsed_in_any_common_dialect(self):
+        try:
+            import sqlglot  # noqa: F401
+        except ImportError:
+            self.skipTest("sqlglot is not installed")
+        agent = self.agent
+        sql = "SELECT a, b FROM t WHERE x = 1;\nUPDATE t SET a = 1 WHERE id = 2;\n"
+        self.assertEqual(agent.validate_structure(Path("q.sql"), sql, sql.replace("x = 1", "x = 2"))["warnings"], [])
+        broken = agent.validate_structure(Path("q.sql"), sql, sql.replace("WHERE x = 1", "WHERE x = AND"))["warnings"]
+        self.assertTrue(any("no longer parses" in w for w in broken), broken)
+        paren = agent.validate_structure(Path("q.sql"), sql, sql.replace("WHERE x = 1", "WHERE (x = 1"))["warnings"]
+        self.assertTrue(paren)
+        tsql = "SELECT TOP 5 * FROM t;\n"  # T-SQL only: still fine, because one dialect reads it
+        self.assertEqual(agent.validate_structure(Path("q.sql"), tsql, tsql.replace("5", "9"))["warnings"], [])
+        # a file no dialect can read to begin with is not judged
+        odd = "THIS IS (NOT SQL\n"
+        self.assertEqual(agent.validate_structure(Path("q.sql"), odd, odd + "x\n")["warnings"].count("no longer parses"), 0)
+
+    def test_sql_without_sqlglot_and_plsql_files_are_not_judged(self):
+        from app.agents import code_checks
+        with patch.dict("sys.modules", {"sqlglot": None}):
+            self.assertEqual(code_checks.syntax_status(Path("q.sql"), "SELECT ("), "not checked")
+        self.assertEqual(code_checks.syntax_status(Path("p.pkb"), "CREATE PACKAGE BODY p AS BEGIN NULL; END;"), "not checked")
+
+    def test_without_the_tools_package_jsx_and_css_are_not_judged_and_nothing_crashes(self):
+        from app.agents import code_checks
+        with patch.object(code_checks, "TOOLS_DIR", Path("does-not-exist")):
+            for name in ("a.jsx", "a.tsx", "a.css", "a.scss", "a.less"):
+                self.assertEqual(code_checks.syntax_status(Path(name), "<div>"), "not checked", name)
+
+    def test_java_syntax_error_is_flagged_but_missing_symbols_are_not(self):
+        import shutil
+        if not shutil.which("javac"):
+            self.skipTest("javac is not installed")
+        ok = "public class A {\n  int f() { return g(); }\n}\n"          # g() is unknown: not a syntax error
+        self.assertEqual(self.agent.validate_structure(Path("A.java"), ok, ok.replace("g()", "h()"))["warnings"], [])
+        self.assertTrue(self.agent.validate_structure(Path("A.java"), ok, ok.replace("f()", "f("))["warnings"])
 
     def test_apply_patch_creates_timestamped_backup_and_updates_file(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -121,7 +314,7 @@ class CodeDevelopmentTests(unittest.TestCase):
             "root_cause": {"reason": "total is wrong"},
             "fixes": fixes}}
 
-    def test_checked_fixes_become_the_patch_without_a_model(self):
+    def test_checked_fixes_are_the_fallback_when_no_model_is_available(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             repo = Path(temp_dir)
             (repo / "calc.js").write_text("a = 1\ntotal = 1\nb = 1\ntotal = 1\n", encoding="utf-8")
@@ -142,7 +335,7 @@ class CodeDevelopmentTests(unittest.TestCase):
             # the same text occurs twice, so context was added to make the match unique
             self.assertEqual((repo / "calc.js").read_text(encoding="utf-8").count(change["old_code"]), 1)
             self.assertIn("+total = 2", patched["patched_files"][0]["diff"])
-            self.assertEqual(patched["validation"]["source"], "analysis_fixes")
+            self.assertEqual(patched["validation"]["source"], "analysis_fixes_fallback")  # no model was configured
             # the edit in the other file is a second patch of the same proposal, nothing is dropped
             self.assertEqual([Path(p["file_path"]).name for p in patched["patches"]], ["calc.js", "other.js"])
             self.assertEqual([Path(p["file_path"]).name for p in patched["patched_files"]], ["calc.js", "other.js"])
@@ -184,6 +377,54 @@ class CodeDevelopmentTests(unittest.TestCase):
                     self.assertEqual(warnings, [])        # "function" in JavaScript is not a VBScript Function
                 else:
                     self.assertTrue(warnings)             # a real unbalanced VBScript Function is still caught
+
+    def test_prompt_names_the_language_of_the_file(self):
+        def prompt(name):
+            return self.agent.build_patch_prompt("T-1", name, {}, {}, "s", "f", [], [])
+        self.assertIn("Classic ASP", prompt("a/page.asp"))
+        self.assertIn("javascript source file", prompt("src/App.jsx"))
+        self.assertIn("csharp source file", prompt("Orders.cs"))
+        self.assertNotIn("VBScript", prompt("Orders.cs"))
+        self.assertIn("a source file", prompt("notes.xyz"))
+
+    def test_expand_to_function_finds_the_enclosing_block_in_other_languages(self):
+        js = ["const x = 1;", "function total(a) {", "  if (a) {", "    return 1;", "  }", "  return 2;", "}", "after();"]
+        out = self.agent.expand_to_function(js, 4, 4, language=self.agent.language_of("a.js"))
+        self.assertEqual(out, js[1:7])
+        py = ["import os", "", "def total(a):", "    if a:", "        return 1", "    return 2", "", "x = 1"]
+        out = self.agent.expand_to_function(py, 5, 5, language=self.agent.language_of("a.py"))
+        self.assertEqual(out[0], "def total(a):")
+        self.assertEqual(out[-1], "    return 2")
+        java = ["class A {", "  public int total(int a) {", "    return a;", "  }", "}"]
+        out = self.agent.expand_to_function(java, 3, 3, language=self.agent.language_of("A.java"))
+        self.assertEqual(out, java[1:4])
+
+    def test_expand_to_function_falls_back_to_a_window_without_a_block(self):
+        lines = ["a", "b", "c"]
+        out = self.agent.expand_to_function(lines, 2, 2, language=self.agent.language_of("x.css"))
+        self.assertEqual(out, lines)
+
+    def test_structure_check_flags_a_patch_that_breaks_brackets_or_syntax(self):
+        agent = self.agent
+        js_old = "function a() {\n  return f(1);\n}\n"
+        self.assertEqual(agent.validate_structure(Path("a.js"), js_old, js_old.replace("f(1)", "f(2)"))["warnings"], [])
+        broken = agent.validate_structure(Path("a.js"), js_old, js_old.replace("f(1);", "f(1;"))["warnings"]
+        self.assertTrue(any("Bracket balance" in w for w in broken))
+        py_old = "def a():\n    return 1\n"
+        py_bad = agent.validate_structure(Path("a.py"), py_old, "def a(:\n    return 1\n")["warnings"]
+        self.assertTrue(any("no longer parses" in w for w in py_bad))
+        # an existing oddity is not blamed on the patch
+        self.assertEqual(agent.validate_structure(Path("a.py"), "x = (\n", "x = (\n")["warnings"], [])
+
+    def test_a_patch_that_breaks_another_language_is_warned_about_end_to_end(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            (repo / "calc.py").write_text("def a():\n    return 1\n", encoding="utf-8")
+            fixes = [{"file": "calc.py", "start_line": 2, "end_line": 2, "old_code": "    return 1",
+                      "new_code": "    return (1", "why": "w", "syntax": "not checked", "warnings": []}]
+            with patch.dict("os.environ", {"BASE_ROOT_DIRECTORY": str(repo)}, clear=True):
+                out = self.agent.execute(self._analysis_state(repo, fixes))
+            self.assertTrue(out["code_patch"]["validation"]["structural_warnings"])
 
     def test_a_fix_that_cannot_be_patched_is_listed_not_dropped(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -311,6 +552,162 @@ class CodeDevelopmentTests(unittest.TestCase):
             self.assertIn('\r\n', updated)
             self.assertIn('\r\n\t\tIf Value Then\r\n', updated)
             self.assertIn('\r\n\t\t\tResponse.Write "new"\r\n', updated)
+
+
+class ModelWritesTheFixTests(unittest.TestCase):
+    """Code analysis locates the problem and recommends a fix; Code Development writes the fix."""
+
+    def setUp(self):
+        self.agent = CodingAgent()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name)
+        (self.repo / "calc.js").write_text("a = 1\ntotal = 1\nb = 1\n", encoding="utf-8")
+        self.prompts = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _fix(self, new_code="total = 2"):
+        return {"file": "calc.js", "start_line": 2, "end_line": 2, "old_code": "total = 1",
+                "new_code": new_code, "why": "wrong total", "syntax": "ok", "warnings": []}
+
+    def _state(self, fixes=None, with_range=True):
+        report = {"ticket_id": "T-1", "repo_root": str(self.repo), "code_change_required": True,
+                  "recommended_fix_strategy": "Fix the total", "root_cause": {"reason": "total is wrong"}}
+        if with_range:
+            report["single_problem_file"] = {"file": "calc.js", "line_range": "2-2", "snippet": "total = 1",
+                                             "code_fix_suggestion": "make total 2"}
+            report["likely_files"] = [{"file": "calc.js", "line_range": "2-2"}]
+        if fixes is not None:
+            report["fixes"] = fixes
+        return {"code_analysis_report": report}
+
+    def _model(self, *proposals, usage=None):
+        """A stand-in model: records each request and answers with the proposals in turn."""
+        answers = list(proposals)
+
+        def generate(**kwargs):
+            self.prompts.append(kwargs["patch_prompt"])
+            if usage:
+                self.agent.last_llm_usage = dict(usage)
+            answer = answers.pop(0) if len(answers) > 1 else answers[0]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return patch.object(self.agent, "generate_patch", side_effect=generate)
+
+    @staticmethod
+    def _proposal(old="total = 1", new="total = 3"):
+        return PatchProposal(summary="the model's fix", risk="low",
+                             changes=[PatchChange(operation="replace", old_code=old, new_code=new)])
+
+    def test_the_model_writes_the_patch_and_the_recommended_fix_is_only_a_hint(self):
+        with self._model(self._proposal(new="total = 3")), patch.dict("os.environ", {}, clear=True):
+            out = self.agent.execute(self._state(fixes=[self._fix("total = 2")]))
+        self.assertIsNone(out["error"], out["error"])
+        patched = out["code_patch"]
+        self.assertEqual(patched["validation"]["source"], "model")
+        self.assertIn("+total = 3", patched["patched_files"][0]["diff"])      # the model's answer, not analysis's "total = 2"
+        self.assertNotIn("+total = 2", patched["patched_files"][0]["diff"])
+        prompt = self.prompts[0]
+        self.assertIn("recommendation, not the answer", prompt)
+        self.assertIn("total = 2", prompt)                                    # the recommendation is shown to the model
+        self.assertIn("Fix the total", prompt)
+
+    def test_no_fixes_at_all_still_gets_a_patch_from_the_located_problem(self):
+        with self._model(self._proposal()), patch.dict("os.environ", {}, clear=True):
+            out = self.agent.execute(self._state(fixes=[]))
+        self.assertIsNone(out["error"], out["error"])
+        self.assertEqual(out["code_patch"]["validation"]["source"], "model")
+        self.assertIn("lines 2-2", self.prompts[0])
+        self.assertIn("make total 2", self.prompts[0])   # the report's free-text suggestion still reaches the model
+
+    def test_a_report_without_fixes_or_a_range_is_an_error(self):
+        with patch.dict("os.environ", {}, clear=True):
+            out = self.agent.execute(self._state(fixes=[], with_range=False))
+        self.assertIsNone(out["code_patch"])
+        self.assertIn("names no file and line range", out["error"])
+        # A failure leaves nothing to approve: the workflow ends the run rather than waiting on it.
+        self.assertFalse(out["pending_approval"])
+        self.assertFalse(out["approval_next"])
+
+    def test_a_rejected_patch_is_sent_back_once_with_the_reasons(self):
+        bad = self._proposal(old="total = 99")   # not in the file
+        with self._model(bad, self._proposal()), patch.dict("os.environ", {}, clear=True):
+            out = self.agent.execute(self._state(fixes=[self._fix()]))
+        self.assertEqual(len(self.prompts), 2)
+        self.assertIn("previous patch was rejected", self.prompts[1])
+        self.assertIn("not found", self.prompts[1])
+        self.assertEqual(out["code_patch"]["validation"]["source"], "model")
+
+    def test_a_patch_that_breaks_syntax_is_sent_back(self):
+        (self.repo / "calc.py").write_text("def a():\n    return 1\n", encoding="utf-8")
+        state = self._state(fixes=[], with_range=False)
+        state["code_analysis_report"]["single_problem_file"] = {"file": "calc.py", "line_range": "2-2"}
+        broken = self._proposal(old="    return 1", new="    return (1")
+        fixed = self._proposal(old="    return 1", new="    return 2")
+        with self._model(broken, fixed), patch.dict("os.environ", {}, clear=True):
+            out = self.agent.execute(state)
+        self.assertIn("no longer parses", self.prompts[1])
+        self.assertIn("+    return 2", out["code_patch"]["patched_files"][0]["diff"])
+
+    def test_the_checked_fix_is_the_fallback_when_the_model_fails(self):
+        with self._model(ValueError("provider down")), patch.dict("os.environ", {}, clear=True):
+            out = self.agent.execute(self._state(fixes=[self._fix("total = 2")]))
+        patched = out["code_patch"]
+        self.assertEqual(patched["validation"]["source"], "analysis_fixes_fallback")
+        self.assertIn("+total = 2", patched["patched_files"][0]["diff"])
+        self.assertTrue(any("provider down" in e for e in patched["validation"]["model_errors"]))
+        self.assertEqual(len(self.prompts), 1)   # a provider failure is not retried with the same input
+
+    def test_the_checked_fix_is_the_fallback_when_the_retry_fails_too(self):
+        bad = self._proposal(old="total = 99")
+        with self._model(bad, bad), patch.dict("os.environ", {}, clear=True):
+            out = self.agent.execute(self._state(fixes=[self._fix("total = 2")]))
+        self.assertEqual(len(self.prompts), 2)
+        self.assertEqual(out["code_patch"]["validation"]["source"], "analysis_fixes_fallback")
+
+    def test_model_failure_without_a_fix_is_reported_not_hidden(self):
+        with self._model(ValueError("no key")), patch.dict("os.environ", {}, clear=True):
+            out = self.agent.execute(self._state(fixes=[]))
+        self.assertIsNone(out["code_patch"])
+        self.assertIn("no key", out["error"])
+
+    def test_each_file_gets_its_own_model_call_and_usage_is_summed(self):
+        (self.repo / "other.js").write_text("z = 1\n", encoding="utf-8")
+        fixes = [self._fix(), {"file": "other.js", "start_line": 1, "end_line": 1, "old_code": "z = 1",
+                               "new_code": "z = 2", "why": "w", "syntax": "ok", "warnings": []}]
+        usage = {"input_tokens": 100, "output_tokens": 10, "total_tokens": 110, "call_count": 1,
+                 "usage_available": True, "source": "provider", "provider": "google", "model": "m"}
+        with self._model(self._proposal(), self._proposal(old="z = 1", new="z = 9"), usage=usage), \
+                patch.dict("os.environ", {}, clear=True):
+            out = self.agent.execute(self._state(fixes=fixes))
+        self.assertEqual(len(self.prompts), 2)
+        self.assertEqual(len(out["code_patch"]["patches"]), 2)
+        total = out["code_patch"]["llm_usage"]
+        self.assertEqual((total["total_tokens"], total["call_count"]), (220, 2))
+
+    def test_one_file_can_fall_back_while_another_keeps_the_model_patch(self):
+        (self.repo / "other.js").write_text("z = 1\n", encoding="utf-8")
+        fixes = [self._fix("total = 2"), {"file": "other.js", "start_line": 1, "end_line": 1, "old_code": "z = 1",
+                                          "new_code": "z = 2", "why": "w", "syntax": "ok", "warnings": []}]
+        with self._model(self._proposal(), ValueError("boom")), patch.dict("os.environ", {}, clear=True):
+            out = self.agent.execute(self._state(fixes=fixes))
+        sources = {Path(p["file_path"]).name: p["source"] for p in out["code_patch"]["patches"]}
+        self.assertEqual(sources, {"calc.js": "model", "other.js": "analysis_fixes_fallback"})
+        self.assertEqual(out["code_patch"]["validation"]["source"], "mixed")
+
+    def test_the_prompt_shows_a_window_not_the_whole_file_twice(self):
+        body = "".join(f"line {n}\n" for n in range(1, 400))
+        (self.repo / "big.js").write_text(body, encoding="utf-8")
+        state = self._state(fixes=[], with_range=False)
+        state["code_analysis_report"]["single_problem_file"] = {"file": "big.js", "line_range": "200-200"}
+        with self._model(self._proposal(old="line 200", new="LINE 200")), patch.dict("os.environ", {}, clear=True):
+            self.agent.execute(state)
+        prompt = self.prompts[0]
+        self.assertIn("line 200", prompt)
+        self.assertNotIn("line 50\n", prompt)    # far outside the window
+        self.assertEqual(prompt.count("line 199\n"), 1)  # shown once, not once as context and again as a block
 
 
 if __name__ == "__main__":

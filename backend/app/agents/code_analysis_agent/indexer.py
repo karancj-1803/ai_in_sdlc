@@ -33,6 +33,7 @@ from dotenv import load_dotenv
 
 from .analysis_model import extract_analysis_symbols
 from .language_registry import SKIP_DIRS, TEXT_EXTENSIONS, detect_language
+from .treesitter_functions import find_functions
 
 load_dotenv()
 
@@ -353,6 +354,14 @@ class RepositoryIndexer:
         if spec.parser == "vbnet":
             self._vb_functions(file, content, fd)
             return
+        parsed = find_functions(ext, content)  # exact boundaries from tree-sitter, when it is installed
+        if parsed is not None:
+            kind = f"{spec.name.upper().replace('-', '_')}_FUNCTION"
+            for name, start_line, end_line, body in parsed:
+                self._register(file, name, kind, spec.name, start_line, end_line, body.strip(), fd)
+            return
+        # tree-sitter (or its grammar) is missing, or the extension is markup that holds code
+        # (.jsp, .aspx, .cshtml): fall back to the regular expressions.
         pattern = {
             "java": JAVA_CSHARP_STYLE_FUNC_RE,
             "csharp": JAVA_CSHARP_STYLE_FUNC_RE,
