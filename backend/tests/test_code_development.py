@@ -152,6 +152,39 @@ class CodeDevelopmentTests(unittest.TestCase):
             self.assertEqual((repo / "calc.js").read_text(encoding="utf-8").count("total = 2"), 0)
             self.assertEqual((repo / "other.js").read_text(encoding="utf-8"), "z = 1\n")
 
+    def test_patch_from_checked_fixes_reports_zero_usage_not_unavailable(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            (repo / "calc.js").write_text("a = 1\ntotal = 1\n", encoding="utf-8")
+            fixes = [{"file": "calc.js", "start_line": 2, "end_line": 2, "old_code": "total = 1",
+                      "new_code": "total = 2", "why": "w", "syntax": "ok", "warnings": []}]
+            env = {"BASE_ROOT_DIRECTORY": str(repo), "LLM_PROVIDER": "google"}
+            agent = CodingAgent()
+            agent.last_llm_usage = {"total_tokens": 999, "call_count": 5}  # left over from an earlier run
+            with patch.dict("os.environ", env, clear=True):
+                out = agent.execute(self._analysis_state(repo, fixes))
+            usage = out["code_patch"]["llm_usage"]
+            self.assertEqual((usage["total_tokens"], usage["call_count"]), (0, 0))
+            self.assertTrue(usage["usage_available"])  # known to be zero: no model was called
+            self.assertEqual(usage["provider"], "google")
+
+    def test_vbscript_structure_check_is_not_run_on_other_languages(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            (repo / "app.js").write_text("function a() {\n  return 1\n}\ntotal = 1\n", encoding="utf-8")
+            (repo / "page.asp").write_text("Function A()\n  A = 1\nEnd Function\ntotal = 1\n", encoding="utf-8")
+            for name, old_code, new_code in (("app.js", "total = 1", "total = 2"),
+                                             ("page.asp", "End Function", "'")):
+                fixes = [{"file": name, "start_line": 4 if name == "app.js" else 3, "end_line": 4 if name == "app.js" else 3,
+                          "old_code": old_code, "new_code": new_code, "why": "w", "syntax": "not checked", "warnings": []}]
+                with patch.dict("os.environ", {"BASE_ROOT_DIRECTORY": str(repo)}, clear=True):
+                    out = self.agent.execute(self._analysis_state(repo, fixes))
+                warnings = out["code_patch"]["validation"]["structural_warnings"]
+                if name == "app.js":
+                    self.assertEqual(warnings, [])        # "function" in JavaScript is not a VBScript Function
+                else:
+                    self.assertTrue(warnings)             # a real unbalanced VBScript Function is still caught
+
     def test_a_fix_that_cannot_be_patched_is_listed_not_dropped(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             repo = Path(temp_dir)

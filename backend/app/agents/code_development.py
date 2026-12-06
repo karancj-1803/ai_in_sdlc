@@ -15,6 +15,7 @@ from app.utils import normalize_llm_usage
 
 load_dotenv()
 CONTEXT_BUFFER = 200
+VBSCRIPT_SUFFIXES = {".asp", ".inc", ".asa", ".vbs", ".bas", ".cls", ".vb"}
 
 
 class PatchChange(BaseModel):
@@ -195,6 +196,12 @@ class CodingAgent:
             if checked_fixes:
                 # Code Analysis already located and checked the edits: one patch per edit, no model call.
                 patch_source = "analysis_fixes"
+                # Usage is known, and it is zero: not "unavailable", and not left over from an earlier run.
+                self.last_llm_usage = normalize_llm_usage(
+                    {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0,
+                     "usage_available": True, "source": "provider"},
+                    provider=(os.getenv("API_PROVIDER") or os.getenv("LLM_PROVIDER") or "unknown"),
+                    model=os.getenv("LLM_MODEL", ""))
                 for fix in checked_fixes:
                     try:
                         fix_file = self.load_file(repo_root, {"file": fix["file"]})
@@ -253,7 +260,10 @@ class CodingAgent:
             patches: List[Dict[str, Any]] = []
             warnings: List[str] = []
             for entry_file, entry_proposal, _ in entries:
-                checked = self.validate_vbscript_structure_text(self.apply_changes_for_preview(entry_file, entry_proposal))
+                # Function/End Function counting only means something in VBScript files.
+                is_vbscript = entry_file.suffix.lower() in VBSCRIPT_SUFFIXES
+                checked = (self.validate_vbscript_structure_text(self.apply_changes_for_preview(entry_file, entry_proposal))
+                           if is_vbscript else {"warnings": []})
                 warnings += [f"{entry_file.name}: {w}" if len(entries) > 1 else w for w in checked["warnings"]]
                 patched_files.append({"file_path": str(entry_file),
                                       "diff": self.generate_diff(entry_file, entry_proposal)})
