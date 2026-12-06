@@ -63,7 +63,13 @@ export default function CodeAnalysisMetadata({ data }) {
           <Detail label="Status" value={payload.investigation_status} />
           <Detail label="Confidence" value={confidence} />
           <Detail label="Code Change" value={needsChange === true ? 'Required' : needsChange === false ? 'Not Required' : 'Unknown'} />
+          <Detail label="Independent Review" value={String(payload.review?.verdict || 'not_reviewed').replace('_', ' ')} />
         </div>
+        {normalizeList(payload.review?.reasons).length > 0 && (
+          <div className="mt-2">
+            <Detail label="Reviewer Notes" value={normalizeList(payload.review.reasons)} />
+          </div>
+        )}
         {payload.problem_summary && (
           <div className="mt-2">
             <Detail label="Problem Summary" value={payload.problem_summary} />

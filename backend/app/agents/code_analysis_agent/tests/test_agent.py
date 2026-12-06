@@ -156,8 +156,9 @@ def test_mixed_case_file_path_evidence_is_kept(index):
               "fixes": [{"file": "orders/Calc.asp", "start_line": 11, "end_line": 14,
                          "old_code": "  CalcTotal = CInt(GetPrice(id) * GetQty(id))",
                          "new_code": "  CalcTotal = CLng(GetPrice(id) * GetQty(id))"}]}
-    out = finalize(answer, index, tools, propose_fix=True)
-    assert out["status"] == "confirmed" and out["confidence"] == 90
+    out = finalize(answer, index, tools, propose_fix=True, review={"verdict": "supported", "reasons": []})
+    # computed from the checks, not the model's 90: evidence, location, chain, fix, reviewer
+    assert out["status"] == "confirmed" and out["confidence"] >= 85 and out["confidence"] != 90
     assert out["evidence"][0]["function"] == "orders/Calc.asp::CalcTotal"   # real enclosing function
     assert "CInt" in out["evidence"][0]["snippet"]
     assert out["code_change_required"] is True
@@ -200,7 +201,8 @@ OPEN_IT = read("orders/Calc.asp", 11, 14)
 def test_full_loop_end_to_end(repo, index):
     llm = Scripted(OPEN_IT, FINAL)
     out = investigate({"summary": "List value overflows for large numbers", "description": "wrong total"},
-                      index, llm, max_turns=5)
+                      index, llm, max_turns=5,
+                      reviewer=Scripted(call("submit_review", verdict="supported", reasons=["CInt overflows"])))
     assert out["errors"] == [] and out["steps_used"] == 1
     assert out["status"] == "confirmed" and out["evidence"] and out["call_chain"] == [
         "orders/Calc.asp::ProcessOrder", "orders/Calc.asp::CalcTotal"]
@@ -222,7 +224,8 @@ def test_state_node_contract(repo, monkeypatch):
     out = run_code_analysis(state, Scripted(OPEN_IT, FINAL))
     report = out["code_analysis_report"]
     assert out["route"] == "code_development" and out["needs_code_change"] is True
-    assert report["investigation_status"] == "confirmed" and 0 <= report["confidence"] <= 1
+    # no reviewer was injected, so nothing independent has checked it: never "confirmed"
+    assert report["investigation_status"] == "probable" and 0 <= report["confidence"] <= 1
     assert report["evidence"][0]["line_range"] == "11-14"
     assert out["error"] is None
 

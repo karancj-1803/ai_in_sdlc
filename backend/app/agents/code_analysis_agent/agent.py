@@ -21,6 +21,7 @@ from .prompts import (NO_FIX_RULE, SYSTEM_PROMPT, TOOLS, Findings,
                       repository_map, ticket_message)
 from .repo_index import STOP, RepoIndex
 from .repo_tools import RepoTools
+from .reviewer import review_findings
 from .verify import check_fixes
 
 log = logging.getLogger("code_analysis_agent")
@@ -81,7 +82,26 @@ def _names_location(location: Any) -> bool:
     return isinstance(location, dict) and bool(location.get("file"))
 
 
-def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose_fix: bool) -> Dict[str, Any]:
+NOT_REVIEWED = {"verdict": "not_reviewed", "reasons": []}
+
+
+def _score(*, evidence: bool, primary: bool, fixes: list, propose_fix: bool, chain: bool,
+           verdict: str, read_anything: bool, no_defect: bool) -> int:
+    """Confidence from what the program checked. The model's own number is not an input."""
+    if no_defect:
+        points = (30 if evidence else 0) + (20 if read_anything else 0) + (10 if chain else 0)
+        return points + {"supported": 20, "unsure": 10}.get(verdict, 0)
+    points = (30 if evidence else 0) + (15 if primary else 0) + (10 if chain else 0)
+    if not propose_fix:
+        points += 25
+    elif fixes:
+        points += 20 + (10 if all(f.get("syntax") == "ok" for f in fixes) else 5)
+    return points + {"supported": 15, "unsure": 5}.get(verdict, 0)
+
+
+def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose_fix: bool,
+             review: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    review = review or NOT_REVIEWED
     evidence: List[Dict[str, Any]] = []
     dropped = 0
     for item in answer.get("evidence") or []:
@@ -131,12 +151,19 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
             files.append(f)
 
     claimed = answer.get("status") if answer.get("status") in STATUSES else "inconclusive"
-    conf = max(0, min(100, _int(answer.get("confidence"))))
     fixes, fix_problems = check_fixes(tools, answer.get("fixes") or []) if propose_fix else ([], [])
+    no_defect = claimed in ("no_code_change", "external_issue")
+    conf = _score(evidence=bool(evidence), primary=bool(primary), fixes=fixes, propose_fix=propose_fix,
+                  chain=bool(chain), verdict=review["verdict"], read_anything=bool(tools.read_ranges),
+                  no_defect=no_defect)
     unpatchable = propose_fix and claimed in ("confirmed", "probable") and not fixes
+    refuted = review["verdict"] == "refuted" and claimed in ("confirmed", "probable")
     if unpatchable:
         # A defect nobody can patch is not a finding the next agent can act on.
         claimed, conf = "inconclusive", min(conf, 40)
+    if refuted:
+        # The reviewer found a concrete reason it is wrong and the investigator did not answer it.
+        claimed, conf = "inconclusive", min(conf, 39)
     if claimed in ("no_code_change", "external_issue"):
         status, conf = claimed, min(conf, 70 if evidence else 50)
     elif not evidence:
@@ -190,7 +217,7 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
     }
     if status == "confirmed" and evidence_strength < 85:
         status = "probable" if conf >= 40 else "inconclusive"
-    if unpatchable and status in ("confirmed", "probable"):
+    if (unpatchable or refuted) and status in ("confirmed", "probable"):
         status = "inconclusive"
 
     if not evidence:
@@ -236,6 +263,7 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
         "validation_steps": validation_steps,
         "fixes": fixes if status in ("confirmed", "probable") else [],
         "fix_problems": fix_problems,
+        "review": {"verdict": review["verdict"], "reasons": list(review["reasons"])},
         "code_change_required": bool(propose_fix and primary and status in ("confirmed", "probable") and fixes),
         "investigation_checklist": investigation_checklist,
         "evidence_strength": evidence_strength,
@@ -321,8 +349,13 @@ def _add_usage(usage: dict, response: Any, messages: list) -> None:
 
 def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, max_turns: int = 30,
                 max_tokens_total: int = 300_000, propose_fix: bool = True,
-                seed_keywords: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Run the loop. ticket = {"summary": ..., "description": ..., "extra": ...}."""
+                seed_keywords: Optional[List[str]] = None, reviewer: Any = None) -> Dict[str, Any]:
+    """Run the loop. ticket = {"summary": ..., "description": ..., "extra": ...}.
+
+    Defect findings get an independent review by `reviewer` (a chat model). With no
+    `reviewer` the investigating model reviews its own findings in a fresh
+    conversation, but only when no model was injected; an injected `llm` alone is not reviewed.
+    """
     text = "\n".join(str(ticket.get(k) or "") for k in ("summary", "description", "extra")).strip()
     tools = RepoTools(index.repo_root)
     errors: List[str] = []
@@ -334,11 +367,17 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
     answer: Optional[Dict[str, Any]] = None
     failure = ""
     model_calls = tool_calls = silent = rejected = 0
-    primary_asked = told_budget = fix_asked = False
+    primary_asked = told_budget = fix_asked = reopened = False
+    review_calls = 0
+    review: Dict[str, Any] = NOT_REVIEWED
+    reviewer_llm = reviewer
 
     model = None
     try:
-        model = (llm if llm is not None else build_llm()).bind_tools(TOOLS)
+        base = llm if llm is not None else build_llm()
+        if reviewer_llm is None and llm is None:
+            reviewer_llm = base
+        model = base.bind_tools(TOOLS)
     except LLMConfigError as exc:
         failure = str(exc)
     except Exception as exc:  # noqa: BLE001 - reported, never silent
@@ -406,7 +445,24 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
                         fix_asked = fix_asked or kind == "fix"
                         rejected += kind == "evidence"
                         if not kind:
-                            answer, result = findings, "Findings received."
+                            verdict = NOT_REVIEWED
+                            if reviewer_llm is not None:
+                                draft = finalize(findings, index, tools, propose_fix)
+                                if draft["status"] in ("confirmed", "probable"):
+                                    verdict, reply = review_findings(reviewer_llm, text, draft, tools)
+                                    review_calls += 1
+                                    if reply is not None:
+                                        _add_usage(usage, reply, [])
+                            can_reopen = not reopened and not force and model_calls < max_turns - 1
+                            if verdict["verdict"] == "refuted" and can_reopen:
+                                reopened = True
+                                result = ("NOT ACCEPTED: an independent reviewer, who saw only the ticket, "
+                                          "the cited code and your edits, refuted these findings:\n- "
+                                          + "\n- ".join(verdict["reasons"] or ["no reason given"])
+                                          + "\nRe-open the investigation: read what you need, then submit again. "
+                                            "Change your conclusion if the reviewer is right.")
+                            else:
+                                answer, result, review = findings, "Findings received.", verdict
             elif force:
                 result = BUDGET_NOTE
             else:
@@ -425,13 +481,14 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
     if answer is None and not errors:
         errors.append(f"No findings were submitted within the budget ({model_calls} model calls).")
 
-    result = finalize(answer or {}, index, tools, propose_fix)
+    result = finalize(answer or {}, index, tools, propose_fix, review)
     if failure:  # the investigation did not finish, so it names no place and no fix
         result.update({"status": "analysis_failed", "root_cause": failure})
     result.update({
         "keywords": keywords,
         "steps_used": tool_calls,
         "model_calls": model_calls,
+        "review_calls": review_calls,
         "tool_log": tools.log,
         "errors": errors,
         "candidates": {

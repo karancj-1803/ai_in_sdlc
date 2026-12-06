@@ -137,6 +137,7 @@ class CodeAnalysisOutput(BaseModel):
     potential_risks: List[str] = Field(default_factory=list)
     single_problem_file: SingleProblemFile = Field(default_factory=SingleProblemFile)
     fixes: List[FixItem] = Field(default_factory=list)
+    review: Dict[str, Any] = Field(default_factory=lambda: {"verdict": "not_reviewed", "reasons": []})
     confidence: float = 0.0
     decision_reason: str = ""
     recommended_route: str = "stp_preparation"
@@ -496,6 +497,7 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
         alternative_fix_strategies=[],
         potential_risks=fix["risks"] + [w for f in result["fixes"] for w in f.get("warnings", [])],
         fixes=[FixItem(**f) for f in result["fixes"]],
+        review=result["review"],
         single_problem_file=SingleProblemFile(
             file=primary.get("file", ""),
             line_range=(
@@ -522,7 +524,7 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
             "total_tokens": int(result["token_usage"]["total"]),
             "usage_available": not bool(result["token_usage"]["estimated"]),
             "source": "estimated" if result["token_usage"]["estimated"] else "provider",
-            "call_count": result["model_calls"],
+            "call_count": result["model_calls"] + result.get("review_calls", 0),
         },
         target_files=list(dict.fromkeys(e["file"] for e in ev)),
         impact_assessment=result["impact"]["notes"] or reason,
@@ -543,6 +545,7 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
             ),
         ]
         + [f"Fix rejected: {p}" for p in result["fix_problems"]]
+        + [f"Reviewer {result['review']['verdict']}: {r}" for r in result["review"]["reasons"]]
         + [f"ERROR: {e}" for e in result["errors"]],
     )
     return report.model_dump()

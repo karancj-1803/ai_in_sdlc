@@ -172,6 +172,8 @@ Done 2026-12-06, uncommitted. All items built; the full suite passes except 4 un
 - [ ] Derive `confidence` from checks (citations valid, fix applies, syntax passes, reviewer verdict), not from the model's number.
 - [ ] `test_refuted_finding_is_not_confirmed`, `test_confidence_ignores_model_claim`.
 
+Done 2026-12-06, uncommitted. `reviewer.py` makes one tool-less call with the ticket, cited code (with context) and edits. Confidence is the sum of checks: evidence 30, location 15, call chain 10, fix 25-30, reviewer 5-15. The model's number is ignored, and a finding no reviewer has checked reaches at most 75-85. A refutation reopens once. A refutation that still stands gives `inconclusive`. Only defect findings are reviewed. The reviewer runs by default in production and, in tests, only when `reviewer=` is passed. Not yet tried with a real model, and the reviewer uses the same model as the investigator (a different one would be a stronger check).
+
 ## Phase 4: Optional, after targets are met
 
 - Run the target project's tests against the patched copy, in a sandbox, with a per-project command. This executes repository code, so it needs your approval first.
