@@ -109,3 +109,5 @@ __pycache__/
 reports/*.json
 
 reports/application-audit/evidence
+
+.playwright-mcp
