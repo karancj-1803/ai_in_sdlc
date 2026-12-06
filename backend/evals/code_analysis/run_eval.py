@@ -189,10 +189,14 @@ class RecordingLLM:
     def __init__(self, inner):
         self.inner, self.prompts, self.failures = inner, [], []
 
-    def invoke(self, prompt):
-        self.prompts.append(prompt)
+    def bind_tools(self, tools, **kwargs):
+        self.inner = self.inner.bind_tools(tools, **kwargs)
+        return self
+
+    def invoke(self, messages):
+        self.prompts.append("\n".join(str(m.content) for m in messages))
         try:
-            return self.inner.invoke(prompt)
+            return self.inner.invoke(messages)
         except Exception as exc:
             self.failures.append(f"{type(exc).__name__}: {exc}"[:300])
             raise
@@ -211,7 +215,7 @@ def run_one(ticket_id: str, repo: Path, ticket: dict, analysis: dict) -> dict:
             {"ticket_id": ticket_id, "jira_raw_data": ticket, "analysis_report": analysis}, llm)
     report = out.get("code_analysis_report") or {}
     expected = CASES[ticket_id]
-    seed_search = llm.prompts[0].split("INVESTIGATION SO FAR")[-1] if llm.prompts else ""
+    seed_search = llm.prompts[0].split("SEARCH HINTS")[-1].split("<ticket>")[0] if llm.prompts else ""
     problem = report.get("single_problem_file") or {}
     return {
         "seconds": round(time.time() - started, 1),

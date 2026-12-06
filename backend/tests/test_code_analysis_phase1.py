@@ -1,6 +1,4 @@
 """Phase 1 correctness rules for the Code Analysis agent. No real model is called."""
-import json
-
 import pytest
 from langgraph.graph import END
 
@@ -8,41 +6,9 @@ from app.agents.code_analysis_agent import code_analysis as ca
 from app.agents.code_analysis_agent.agent import investigate
 from app.agents.code_analysis_agent.artifact_manager import ensure_artifacts
 from app.agents.code_analysis_agent.repo_index import RepoIndex
-from app.agents.code_analysis_agent.tools import CodeTools
+from app.agents.code_analysis_agent.repo_tools import RepoTools
 from app.graph.workflow import route_after_code_analysis
-
-
-class Reply:
-    def __init__(self, content):
-        self.content, self.usage_metadata = content, {}
-
-
-class Scripted:
-    def __init__(self, *actions):
-        self.actions, self.prompts = list(actions), []
-
-    def invoke(self, prompt):
-        self.prompts.append(prompt)
-        action = self.actions.pop(0)
-        if isinstance(action, Exception):
-            raise action
-        return Reply(json.dumps(action))
-
-
-def read(file, start=1, end=40):
-    return {"action": "read_lines", "args": {"file": file, "start": start, "end": end}}
-
-
-def location(file, start, end):
-    return {"file": file, "start_line": start, "end_line": end}
-
-
-def final(primary, *evidence):
-    return {"action": "final", "answer": {
-        "status": "probable", "confidence": 80, "root_cause": "cause",
-        "primary_location": primary,
-        "evidence": [{**item, "explanation": "why"} for item in evidence],
-        "proposed_fix": {"strategy": "s", "minimum_safe_change": "m", "code_change": "c"}}}
+from fake_llm import Scripted, location, read, submit as final
 
 
 @pytest.fixture
@@ -66,16 +32,16 @@ def index(repo, tmp_path):
 
 # D1
 def test_citation_must_be_inside_a_read_range(index):
-    tools = CodeTools(index)
-    tools.run("read_lines", {"file": "first.js", "start": 1, "end": 1})
+    tools = RepoTools(index.repo_root)
+    tools.read_file("first.js", 1, 1)
     assert tools.covers_direct_read("first.js", 1, 1)
     assert not tools.covers_direct_read("first.js", 1, 50)
 
 
 def test_adjacent_reads_are_merged(index):
-    tools = CodeTools(index)
-    tools.run("read_lines", {"file": "first.js", "start": 11, "end": 20})
-    tools.run("read_lines", {"file": "first.js", "start": 1, "end": 10})
+    tools = RepoTools(index.repo_root)
+    tools.read_file("first.js", 11, 20)
+    tools.read_file("first.js", 1, 10)
     assert tools.covers_direct_read("first.js", 5, 15)
 
 
@@ -86,8 +52,8 @@ def test_rejected_primary_is_not_replaced(index):
     result = investigate({"summary": "line"}, index, llm)
     assert result["primary_location"] == {}
     assert result["code_change_required"] is False
-    assert len(llm.prompts) == 3  # asked once to read and resubmit
-    assert "primary_location" in llm.prompts[2].split("INVESTIGATION SO FAR")[1]
+    assert len(llm.seen) == 3  # asked once to read and resubmit
+    assert "primary_location covers lines" in llm.text(2)
 
 
 def test_primary_is_accepted_after_reading_it(index):
@@ -123,7 +89,7 @@ def test_comments_and_attachments_reach_prompt(repo, tmp_path, monkeypatch):
             {"filename": "trace.log", "download_url": "/attachments/T/trace.log"},
             {"filename": "x.txt", "download_url": "/attachments/../secret.txt"},
         ]}}, llm)
-    prompt = llm.prompts[0]
+    prompt = llm.text(0)
     assert "COMMENT_MARKER" in prompt and "trace.log" in prompt and "LOG_MARKER" in prompt
     assert "OUTSIDE_MARKER" not in prompt and "AUTHOR_MARKER" not in prompt
 
@@ -158,7 +124,7 @@ def test_default_artifact_folder(repo, monkeypatch, value):
 # failure routing
 @pytest.mark.parametrize("llm", [
     Scripted(RuntimeError("429 rate limit")),
-    Scripted("not json", "not json", "not json"),
+    Scripted("no tool call"),
 ])
 def test_failure_does_not_route_onward(repo, llm):
     # a searchable function, so the no-model fallback has something to point at

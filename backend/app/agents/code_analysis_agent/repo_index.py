@@ -12,7 +12,6 @@ import os
 import math
 import posixpath
 from collections import Counter, defaultdict
-from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
@@ -123,33 +122,7 @@ class RepoIndex:
             results.append({"kind": "file", "id": self._files[idx], "file": self._files[idx],
                             "score": round(score, 2)})
 
-        # Symbol and chunk matches provide exact-symbol and semantic-style fallback
-        # coverage without indexing unsupported repository languages.
-        query_lower = str(query).lower()
-        for sid, meta in self.analysis_symbols.items():
-            text = f"{meta.get('name', '')} {meta.get('kind', '')}".lower()
-            if any(term in text for term in q):
-                results.append({"kind": "symbol", "id": sid, "file": meta["file"],
-                                "start_line": meta["start_line"], "end_line": meta["end_line"],
-                                "score": round(sum(1 for term in q if term in text) * 1.5, 2)})
-        chunk_hits: List[Dict[str, Any]] = []
-        for chunk in (self.semantic_chunks or []):
-            text = str(chunk.get("text", ""))[:4000].lower()
-            lexical = sum(1 for term in q if term in text)
-            similarity = SequenceMatcher(None, query_lower[:500], text[:500]).ratio()
-            score = lexical * 1.2 + similarity * 4.0
-            if score > 1.0:
-                chunk_hits.append({"kind": "chunk", "id": chunk["id"], "file": chunk["file"],
-                                   "start_line": chunk["start_line"], "end_line": chunk["end_line"],
-                                   "score": round(score, 2)})
-        results.extend(sorted(chunk_hits, key=lambda h: -h["score"] )[:6])
-
-        unique: Dict[tuple, Dict[str, Any]] = {}
-        for hit in results:
-            key = (hit["kind"], hit["id"])
-            if key not in unique or hit["score"] > unique[key]["score"]:
-                unique[key] = hit
-        results = sorted(unique.values(), key=lambda h: -h["score"] )[:30]
+        results.sort(key=lambda h: -h["score"])
 
         query_terms = set(str(query).lower().replace("_", " ").split())
         framework = getattr(self, "framework_index", {})

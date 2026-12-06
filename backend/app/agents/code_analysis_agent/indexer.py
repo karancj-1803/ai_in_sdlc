@@ -16,6 +16,7 @@ Build artifacts:  python -m code_analysis_agent.indexer <repo_root> <out_folder>
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -61,8 +62,15 @@ _JS_STRING_RE = re.compile(r"\"(?:[^\"\\\r\n]|\\.)*\"|'(?:[^'\\\r\n]|\\.)*'")
 _JS_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
 _JS_LINE_COMMENT_RE = re.compile(r"//[^\r\n]*")
 
-GENERIC_FUNCTION_PATTERNS = ()
-PYTHON_FUNC_RE = None
+SQL_OBJECT_RE = re.compile(
+    r"(?im)^[ \t]*(?:CREATE(?:[ \t]+OR[ \t]+(?:REPLACE|ALTER))?|ALTER)[ \t]+"
+    r"(?:PROC(?:EDURE)?|FUNCTION|TRIGGER|VIEW|PACKAGE(?:[ \t]+BODY)?)[ \t]+"
+    r"(?:[\[\]\"`\w$]+\.)*[\[\"`]?([A-Za-z_][\w$]*)"
+)
+SQL_ANY_CREATE_RE = re.compile(r"(?im)^[ \t]*(?:CREATE|ALTER|DROP)\b")
+_PY_NOISE_RE = re.compile(r"\"(?:[^\"\\\r\n]|\\.)*\"|'(?:[^'\\\r\n]|\\.)*'|#[^\r\n]*")
+# `if (x) {` looks like a method to the pattern below
+JS_KEYWORDS = {"if", "for", "while", "switch", "catch", "with", "function", "return", "else", "do"}
 JAVA_CSHARP_STYLE_FUNC_RE = re.compile(
     r"(?m)^\s*(?:(?:public|private|protected|internal|static|final|abstract|async|synchronized|native|open|override|virtual|sealed|partial)\s+)*"
     r"(?:(?:[\w<>?,.\[\]]+)\s+)?([A-Za-z_]\w*)\s*\([^;]*\)\s*(?:throws\s+[\w,. ]+)?\s*(?:\{|$)"
@@ -82,6 +90,8 @@ PHP_FUNC_RE = re.compile(r"(?i)(?m)^\s*(?:<\?php\s*)?(?:final\s+|abstract\s+|pub
 def read_text_file(path: Path) -> str:
     """Decode bytes strictly (utf-8-sig, cp1252) before falling back to latin-1."""
     raw = Path(path).read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):  # e.g. SQL Server scripts
+        return raw.decode("utf-16", errors="replace")
     for encoding in ("utf-8-sig", "cp1252"):
         try:
             return raw.decode(encoding)
@@ -112,6 +122,8 @@ def tokenize(text: str) -> List[str]:
 
 def strip_code(text: str, lang: str) -> str:
     """Blank out strings and comments so identifiers inside them are ignored."""
+    if lang == "py":
+        return _PY_NOISE_RE.sub(" ", text)
     if lang == "js":
         text = _JS_STRING_RE.sub('""', text)
         text = _JS_BLOCK_COMMENT_RE.sub(" ", text)
@@ -300,7 +312,7 @@ class RepositoryIndexer:
             else:
                 end_pos = len(view)
             name = match.group(1)
-            if name not in {self.function_index[f]["name"] for f in fd["functions"]}:
+            if name not in JS_KEYWORDS and name not in {self.function_index[f]["name"] for f in fd["functions"]}:
                 self._register(file, name, "TS_METHOD", "typescript",
                                _line_of(view, match.start()),
                                _line_of(view, max(match.start(), end_pos - 1)),
@@ -327,6 +339,12 @@ class RepositoryIndexer:
 
     def _generic_functions(self, file: str, content: str, ext: str, fd: Dict[str, Any]) -> None:
         spec = detect_language(ext)
+        if spec.parser == "python":
+            self._python_functions(file, content, fd)
+            return
+        if spec.parser == "sql":
+            self._sql_objects(file, content, fd)
+            return
         pattern = {
             "java": JAVA_CSHARP_STYLE_FUNC_RE,
             "csharp": JAVA_CSHARP_STYLE_FUNC_RE,
@@ -355,6 +373,27 @@ class RepositoryIndexer:
             lang = spec.name
             kind = f"{spec.name.upper().replace('-', '_')}_FUNCTION"
             self._register(file, match.group(1), kind, lang, start_line, end_line, body, fd)
+
+    def _python_functions(self, file: str, content: str, fd: Dict[str, Any]) -> None:
+        try:
+            tree = ast.parse(content)
+        except (SyntaxError, ValueError):  # e.g. Python 2: still listed and searchable
+            self.diagnostics.append({"type": "UNPARSABLE_PYTHON", "file": file})
+            return
+        lines = content.splitlines()
+        nodes = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        for node in sorted(nodes, key=lambda n: n.lineno):
+            start = min([node.lineno] + [d.lineno for d in node.decorator_list])
+            self._register(file, node.name, "PYTHON_FUNCTION", "python", start, node.end_lineno,
+                           "\n".join(lines[start - 1:node.end_lineno]), fd)
+
+    def _sql_objects(self, file: str, content: str, fd: Dict[str, Any]) -> None:
+        for match in SQL_OBJECT_RE.finditer(content):
+            following = SQL_ANY_CREATE_RE.search(content, match.end())
+            body = content[match.start():following.start() if following else len(content)].rstrip()
+            start = _line_of(content, match.start())
+            self._register(file, match.group(1), "SQL_OBJECT", "sql", start,
+                           start + body.count("\n"), body, fd)
 
     # ---- per-file processing -------------------------------------------
     def _index(self, path: Path) -> None:
@@ -699,386 +738,6 @@ class RepositoryIndexer:
 
         self.semantic_chunks = [{"file": f, "functions": fd["functions"]} for f, fd in self.file_index.items()]
 
-    def get_function_references(self, function_id: str) -> List[Dict[str, Any]]:
-        """Get all references to a function."""
-        return self.reference_index.get(function_id, [])
-
-    def get_function_calls(self, function_id: str) -> List[str]:
-        """Get all functions called by a given function."""
-        return self.function_call_graph.get(function_id, [])
-
-    def get_function_callers(self, function_id: str) -> List[str]:
-        """Get all functions that call a given function."""
-        return self.function_callers.get(function_id, [])
-
-    def get_file_functions(self, file_path: str) -> List[str]:
-        """Get all functions defined in a file."""
-        return self.file_index.get(file_path, {}).get("functions", [])
-
-    def get_file_includes(self, file_path: str) -> List[str]:
-        """Get all includes in a file."""
-        return self.file_index.get(file_path, {}).get("includes", [])
-
-    def get_all_functions(self) -> List[Dict[str, Any]]:
-        """Get all functions in the repository."""
-        return list(self.function_index.values())
-
-    def get_all_files(self) -> List[Dict[str, Any]]:
-        """Get all files in the repository."""
-        return list(self.file_index.values())
-
-    def get_diagnostics(self) -> List[Dict[str, Any]]:
-        """Get all diagnostics."""
-        return self.diagnostics
-
-    def get_entry_points(self) -> List[Dict[str, Any]]:
-        """Get all entry points."""
-        return list(self.entry_point_index.values())
-
-    def get_database_index(self) -> List[Dict[str, Any]]:
-        """Get the database index."""
-        return list(self.database_index.values())
-
-    def get_api_index(self) -> List[Dict[str, Any]]:
-        """Get the API index."""
-        return list(self.api_index.values())
-
-    def get_control_flow_index(self) -> Dict[str, Any]:
-        """Get the control flow index."""
-        return self.control_flow_index
-
-    def get_data_flow_index(self) -> Dict[str, Any]:
-        """Get the data flow index."""
-        return self.data_flow_index
-
-    def get_semantic_chunks(self) -> List[Dict[str, Any]]:
-        """Get the semantic chunks."""
-        return self.semantic_chunks
-
-    def get_function_by_id(self, function_id: str) -> Optional[Dict[str, Any]]:
-        """Get a function by its ID."""
-        return self.function_index.get(function_id)
-
-    def get_file_by_path(self, file_path: str) -> Optional[Dict[str, Any]]:
-        """Get a file by its path."""
-        return self.file_index.get(file_path)
-
-    def get_symbol_index(self) -> Dict[str, List[str]]:
-        """Get the symbol index."""
-        return self.symbol_index
-
-    def get_dependency_index(self) -> Dict[str, set]:
-        """Get the dependency index."""
-        return self.dependency_index
-
-    def get_reverse_dependency_index(self) -> Dict[str, set]:
-        """Get the reverse dependency index."""
-        return self.reverse_dependency_index
-
-    def get_function_references_count(self, function_id: str) -> int:
-        """Get the count of references to a function."""
-        return len(self.reference_index.get(function_id, []))
-
-    def get_function_calls_count(self, function_id: str) -> int:
-        """Get the count of functions called by a given function."""
-        return len(self.function_call_graph.get(function_id, []))
-
-    def get_function_callers_count(self, function_id: str) -> int:
-        """Get the count of functions that call a given function."""
-        return len(self.function_callers.get(function_id, []))
-
-    def get_file_functions_count(self, file_path: str) -> int:
-        """Get the count of functions defined in a file."""
-        return len(self.file_index.get(file_path, {}).get("functions", []))
-
-    def get_file_includes_count(self, file_path: str) -> int:
-        """Get the count of includes in a file."""
-        return len(self.file_index.get(file_path, {}).get("includes", []))
-
-    def get_all_functions_count(self) -> int:
-        """Get the count of all functions in the repository."""
-        return len(self.function_index)
-
-    def get_all_files_count(self) -> int:
-        """Get the count of all files in the repository."""
-        return len(self.file_index)
-
-    def get_diagnostics_count(self) -> int:
-        """Get the count of diagnostics."""
-        return len(self.diagnostics)
-
-    def get_entry_points_count(self) -> int:
-        """Get the count of entry points."""
-        return len(self.entry_point_index)
-
-    def get_database_index_count(self) -> int:
-        """Get the count of entries in the database index."""
-        return len(self.database_index)
-
-    def get_api_index_count(self) -> int:
-        """Get the count of entries in the API index."""
-        return len(self.api_index)
-
-    def get_control_flow_index_count(self) -> int:
-        """Get the count of entries in the control flow index."""
-        return len(self.control_flow_index)
-
-    def get_data_flow_index_count(self) -> int:
-        """Get the count of entries in the data flow index."""
-        return len(self.data_flow_index)
-
-    def get_semantic_chunks_count(self) -> int:
-        """Get the count of semantic chunks."""
-        return len(self.semantic_chunks)
-
-    def get_function_by_id_count(self, function_id: str) -> int:
-        """Get the count of a function by its ID."""
-        return 1 if function_id in self.function_index else 0
-
-    def get_file_by_path_count(self, file_path: str) -> int:
-        """Get the count of a file by its path."""
-        return 1 if file_path in self.file_index else 0
-
-    def get_symbol_index_count(self) -> int:
-        """Get the count of entries in the symbol index."""
-        return len(self.symbol_index)
-
-    def get_dependency_index_count(self) -> int:
-        """Get the count of entries in the dependency index."""
-        return len(self.dependency_index)
-
-    def get_reverse_dependency_index_count(self) -> int:
-        """Get the count of entries in the reverse dependency index."""
-        return len(self.reverse_dependency_index)
-
-    def get_function_references_count_by_file(self, function_id: str, file_path: str) -> int:
-        """Get the count of references to a function in a specific file."""
-        return sum(1 for ref in self.reference_index.get(function_id, []) if ref["file"] == file_path)
-
-    def get_function_calls_count_by_file(self, function_id: str, file_path: str) -> int:
-        """Get the count of functions called by a given function in a specific file."""
-        return sum(1 for callee in self.function_call_graph.get(function_id, []) if callee in self.file_index and self.file_index[callee]["path"] == file_path)
-
-    def get_function_callers_count_by_file(self, function_id: str, file_path: str) -> int:
-        """Get the count of functions that call a given function in a specific file."""
-        return sum(1 for caller, callees in self.function_callers.items() if function_id in callees and self.file_index[caller]["path"] == file_path)
-
-    def get_file_functions_count_by_file(self, file_path: str) -> int:
-        """Get the count of functions defined in a file."""
-        return len(self.file_index.get(file_path, {}).get("functions", []))
-
-    def get_file_includes_count_by_file(self, file_path: str) -> int:
-        """Get the count of includes in a file."""
-        return len(self.file_index.get(file_path, {}).get("includes", []))
-
-    def get_all_functions_count_by_file(self) -> int:
-        """Get the count of all functions in the repository, grouped by file."""
-        return sum(len(fd["functions"]) for fd in self.file_index.values())
-
-    def get_all_files_count_by_file(self) -> int:
-        """Get the count of all files in the repository, grouped by file."""
-        return len(self.file_index)
-
-    def get_diagnostics_count_by_file(self) -> int:
-        """Get the count of diagnostics, grouped by file."""
-        return len(self.diagnostics)
-
-    def get_entry_points_count_by_file(self) -> int:
-        """Get the count of entry points, grouped by file."""
-        return len(self.entry_point_index)
-
-    def get_database_index_count_by_file(self) -> int:
-        """Get the count of entries in the database index, grouped by file."""
-        return len(self.database_index)
-
-    def get_api_index_count_by_file(self) -> int:
-        """Get the count of entries in the API index, grouped by file."""
-        return len(self.api_index)
-
-    def get_control_flow_index_count_by_file(self) -> int:
-        """Get the count of entries in the control flow index, grouped by file."""
-        return len(self.control_flow_index)
-
-    def get_data_flow_index_count_by_file(self) -> int:
-        """Get the count of entries in the data flow index, grouped by file."""
-        return len(self.data_flow_index)
-
-    def get_semantic_chunks_count_by_file(self) -> int:
-        """Get the count of semantic chunks, grouped by file."""
-        return len(self.semantic_chunks)
-
-    def get_function_by_id_count_by_file(self, function_id: str, file_path: str) -> int:
-        """Get the count of a function by its ID, grouped by file."""
-        return 1 if function_id in self.function_index and file_path in self.file_index and self.function_index[function_id]["file"] == file_path else 0
-
-    def get_file_by_path_count_by_file(self, file_path: str) -> int:
-        """Get the count of a file by its path, grouped by file."""
-        return 1 if file_path in self.file_index else 0
-
-    def get_symbol_index_count_by_file(self) -> int:
-        """Get the count of entries in the symbol index, grouped by file."""
-        return len(self.symbol_index)
-
-    def get_dependency_index_count_by_file(self) -> int:
-        """Get the count of entries in the dependency index, grouped by file."""
-        return len(self.dependency_index)
-
-    def get_reverse_dependency_index_count_by_file(self) -> int:
-        """Get the count of entries in the reverse dependency index, grouped by file."""
-        return len(self.reverse_dependency_index)
-
-    def get_function_references_count_by_pattern(self, function_id: str, pattern: str) -> int:
-        """Get the count of references to a function matching a pattern."""
-        return sum(1 for ref in self.reference_index.get(function_id, []) if re.search(pattern, ref["file"]))
-
-    def get_function_calls_count_by_pattern(self, function_id: str, pattern: str) -> int:
-        """Get the count of functions called by a given function matching a pattern."""
-        return sum(1 for callee in self.function_call_graph.get(function_id, []) if callee in self.file_index and re.search(pattern, self.file_index[callee]["path"]))
-
-    def get_function_callers_count_by_pattern(self, function_id: str, pattern: str) -> int:
-        """Get the count of functions that call a given function matching a pattern."""
-        return sum(1 for caller, callees in self.function_callers.items() if function_id in callees and re.search(pattern, self.file_index[caller]["path"]))
-
-    def get_file_functions_count_by_pattern(self, file_path: str, pattern: str) -> int:
-        """Get the count of functions defined in a file matching a pattern."""
-        return len([f for f in self.file_index.get(file_path, {}).get("functions", []) if re.search(pattern, f)])
-
-    def get_file_includes_count_by_pattern(self, file_path: str, pattern: str) -> int:
-        """Get the count of includes in a file matching a pattern."""
-        return len([i for i in self.file_index.get(file_path, {}).get("includes", []) if re.search(pattern, i)])
-
-    def get_all_functions_count_by_pattern(self, pattern: str) -> int:
-        """Get the count of all functions in the repository matching a pattern."""
-        return sum(len([f for f in fd["functions"] if re.search(pattern, f)]) for fd in self.file_index.values())
-
-    def get_all_files_count_by_pattern(self, pattern: str) -> int:
-        """Get the count of all files in the repository matching a pattern."""
-        return len([f for f in self.file_index.values() if re.search(pattern, f["path"])])
-
-    def get_diagnostics_count_by_pattern(self, pattern: str) -> int:
-        """Get the count of diagnostics matching a pattern."""
-        return len([d for d in self.diagnostics if re.search(pattern, d.get("file", ""))])
-
-    def get_entry_points_count_by_pattern(self, pattern: str) -> int:
-        """Get the count of entry points matching a pattern."""
-        return len([ep for ep in self.entry_point_index.values() if re.search(pattern, ep.get("file", ""))])
-
-    def get_database_index_count_by_pattern(self, pattern: str) -> int:
-        """Get the count of entries in the database index matching a pattern."""
-        return len([d for d in self.database_index.values() if re.search(pattern, d.get("path", ""))])
-
-    def get_api_index_count_by_pattern(self, pattern: str) -> int:
-        """Get the count of entries in the API index matching a pattern."""
-        return len([a for a in self.api_index.values() if re.search(pattern, a.get("file", ""))])
-
-    def get_control_flow_index_count_by_pattern(self, pattern: str) -> int:
-        """Get the count of entries in the control flow index matching a pattern."""
-        return len([c for c in self.control_flow_index if re.search(pattern, c)])
-
-    def get_data_flow_index_count_by_pattern(self, pattern: str) -> int:
-        """Get the count of entries in the data flow index matching a pattern."""
-        return len([d for d in self.data_flow_index if re.search(pattern, d)])
-
-    def get_semantic_chunks_count_by_pattern(self, pattern: str) -> int:
-        """Get the count of semantic chunks matching a pattern."""
-        return len([s for s in self.semantic_chunks if re.search(pattern, s.get("file", ""))])
-
-    def get_function_by_id_count_by_pattern(self, function_id: str, pattern: str) -> int:
-        """Get the count of a function by its ID matching a pattern."""
-        return 1 if function_id in self.function_index and re.search(pattern, self.function_index[function_id]["file"]) else 0
-
-    def get_file_by_path_count_by_pattern(self, file_path: str, pattern: str) -> int:
-        """Get the count of a file by its path matching a pattern."""
-        return 1 if re.search(pattern, file_path) else 0
-
-    def get_symbol_index_count_by_pattern(self, pattern: str) -> int:
-        """Get the count of entries in the symbol index matching a pattern."""
-        return len([s for s in self.symbol_index if re.search(pattern, s)])
-
-    def get_dependency_index_count_by_pattern(self, pattern: str) -> int:
-        """Get the count of entries in the dependency index matching a pattern."""
-        return len([d for d in self.dependency_index if re.search(pattern, d)])
-
-    def get_reverse_dependency_index_count_by_pattern(self, pattern: str) -> int:
-        """Get the count of entries in the reverse dependency index matching a pattern."""
-        return len([r for r in self.reverse_dependency_index if re.search(pattern, r)])
-
-    def get_function_references_count_by_file_pattern(self, function_id: str, file_path: str, pattern: str) -> int:
-        """Get the count of references to a function in a specific file matching a pattern."""
-        return sum(1 for ref in self.reference_index.get(function_id, []) if ref["file"] == file_path and re.search(pattern, ref["file"]))
-
-    def get_function_calls_count_by_file_pattern(self, function_id: str, file_path: str, pattern: str) -> int:
-        """Get the count of functions called by a given function in a specific file matching a pattern."""
-        return sum(1 for callee in self.function_call_graph.get(function_id, []) if callee in self.file_index and self.file_index[callee]["path"] == file_path and re.search(pattern, self.file_index[callee]["path"]))
-
-    def get_function_callers_count_by_file_pattern(self, function_id: str, file_path: str, pattern: str) -> int:
-        """Get the count of functions that call a given function in a specific file matching a pattern."""
-        return sum(1 for caller, callees in self.function_callers.items() if function_id in callees and re.search(pattern, self.file_index[caller]["path"]) and self.file_index[caller]["path"] == file_path)
-
-    def get_file_functions_count_by_file_pattern(self, file_path: str, pattern: str) -> int:
-        """Get the count of functions defined in a specific file matching a pattern."""
-        return len([f for f in self.file_index.get(file_path, {}).get("functions", []) if re.search(pattern, f) and re.search(pattern, file_path)])
-
-    def get_file_includes_count_by_file_pattern(self, file_path: str, pattern: str) -> int:
-        """Get the count of includes in a specific file matching a pattern."""
-        return len([i for i in self.file_index.get(file_path, {}).get("includes", []) if re.search(pattern, i) and re.search(pattern, file_path)])
-
-    def get_all_functions_count_by_file_pattern(self, pattern: str) -> int:
-        """Get the count of all functions in the repository, grouped by file, matching a pattern."""
-        return sum(len([f for f in fd["functions"] if re.search(pattern, f) and re.search(pattern, fd["path"])]) for fd in self.file_index.values())
-
-    def get_all_files_count_by_file_pattern(self, pattern: str) -> int:
-        """Get the count of all files in the repository, grouped by file, matching a pattern."""
-        return len([f for f in self.file_index.values() if re.search(pattern, f["path"]) and re.search(pattern, f["path"])])
-
-    def get_diagnostics_count_by_file_pattern(self, pattern: str) -> int:
-        """Get the count of diagnostics, grouped by file, matching a pattern."""
-        return len([d for d in self.diagnostics if re.search(pattern, d.get("file", "")) and re.search(pattern, d.get("file", ""))])
-
-    def get_entry_points_count_by_file_pattern(self, pattern: str) -> int:
-        """Get the count of entry points, grouped by file, matching a pattern."""
-        return len([ep for ep in self.entry_point_index.values() if re.search(pattern, ep.get("file", "")) and re.search(pattern, ep.get("file", ""))])
-
-    def get_database_index_count_by_file_pattern(self, pattern: str) -> int:
-        """Get the count of entries in the database index, grouped by file, matching a pattern."""
-        return len([d for d in self.database_index.values() if re.search(pattern, d.get("path", "")) and re.search(pattern, d.get("path", ""))])
-
-    def get_api_index_count_by_file_pattern(self, pattern: str) -> int:
-        """Get the count of entries in the API index, grouped by file, matching a pattern."""
-        return len([a for a in self.api_index.values() if re.search(pattern, a.get("file", "")) and re.search(pattern, a.get("file", ""))])
-
-    def get_control_flow_index_count_by_file_pattern(self, pattern: str) -> int:
-        """Get the count of entries in the control flow index, grouped by file, matching a pattern."""
-        return len([c for c in self.control_flow_index if re.search(pattern, c) and re.search(pattern, c)])
-
-    def get_data_flow_index_count_by_file_pattern(self, pattern: str) -> int:
-        """Get the count of entries in the data flow index, grouped by file, matching a pattern."""
-        return len([d for d in self.data_flow_index if re.search(pattern, d) and re.search(pattern, d)])
-
-    def get_semantic_chunks_count_by_file_pattern(self, pattern: str) -> int:
-        """Get the count of semantic chunks, grouped by file, matching a pattern."""
-        return len([s for s in self.semantic_chunks if re.search(pattern, s.get("file", "")) and re.search(pattern, s.get("file", ""))])
-
-    def get_function_by_id_count_by_file_pattern(self, function_id: str, pattern: str) -> int:
-        """Get the count of a function by its ID, grouped by file, matching a pattern."""
-        return 1 if function_id in self.function_index and re.search(pattern, self.function_index[function_id]["file"]) and re.search(pattern, self.function_index[function_id]["file"]) else 0
-
-    def get_file_by_path_count_by_file_pattern(self, file_path: str, pattern: str) -> int:
-        """Get the count of a file by its path, grouped by file, matching a pattern."""
-        return 1 if re.search(pattern, file_path) and re.search(pattern, file_path) else 0
-
-    def get_symbol_index_count_by_file_pattern(self, pattern: str) -> int:
-        """Get the count of entries in the symbol index, grouped by file, matching a pattern."""
-        return len([s for s in self.symbol_index if re.search(pattern, s) and re.search(pattern, s)])
-
-    def get_dependency_index_count_by_file_pattern(self, pattern: str) -> int:
-        """Get the count of entries in the dependency index, grouped by file, matching a pattern."""
-        return len([d for d in self.dependency_index if re.search(pattern, d) and re.search(pattern, d)])
-
-    def get_reverse_dependency_index_count_by_file_pattern(self, pattern: str) -> int:
-        """Get the count of entries in the reverse dependency index, grouped by file, matching a pattern."""
-        return len([r for r in self.reverse_dependency_index if re.search(pattern, r) and re.search(pattern, r)])
-
     def _build_call_graph(self) -> None:
         by_name: Dict[str, List[str]] = defaultdict(list)
         for fid, meta in self.function_index.items():
@@ -1088,7 +747,8 @@ class RepositoryIndexer:
         callers: Dict[str, set] = defaultdict(set)
         unresolved: Dict[str, List[Dict[str, Any]]] = {}
         for fid, meta in self.function_index.items():
-            code = strip_code(meta["body"], "js" if meta["lang"] in {"javascript", "typescript", "js", "tsx"} else "vb")
+            code = strip_code(meta["body"], "py" if meta["lang"] == "python" else
+                              "js" if meta["lang"] in {"javascript", "typescript", "js", "tsx"} else "vb")
             for match in IDENT_RE.finditer(code):
                 name = match.group(0)
                 key = name.lower()

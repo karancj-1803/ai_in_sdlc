@@ -19,6 +19,8 @@ LANGUAGE_SPECS = (
     LanguageSpec("java", (".java",), "java"),
     LanguageSpec("csharp", (".cs", ".cshtml"), "csharp"),
     LanguageSpec("php", (".php", ".phtml"), "php"),
+    LanguageSpec("python", (".py", ".pyw"), "python"),
+    LanguageSpec("sql", (".sql",), "sql"),
     LanguageSpec("html", (".html", ".htm"), "html"),
     LanguageSpec("css", (".css", ".scss", ".sass", ".less"), "css"),
     LanguageSpec("xml", (".xml", ".xsd", ".xsl", ".xslt", ".config"), "xml"),

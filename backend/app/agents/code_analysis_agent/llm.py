@@ -49,10 +49,12 @@ def _model(provider: str) -> str:
 def build_llm(temperature: float = 0.1) -> Any:
     provider = get_provider()
     key = _key(provider)
+    # Bounded waiting and retries: a stuck or rate-limited call must end the run.
+    limits = {"timeout": 120, "max_retries": 3}
     try:
         if provider == "openai":
             from langchain_openai import ChatOpenAI
-            return ChatOpenAI(model=_model(provider), temperature=temperature, api_key=key)
+            return ChatOpenAI(model=_model(provider), temperature=temperature, api_key=key, **limits)
         if provider == "azure":
             from langchain_openai import AzureChatOpenAI
             endpoint, deployment = os.getenv("AZURE_OPENAI_ENDPOINT"), os.getenv("AZURE_OPENAI_DEPLOYMENT")
@@ -60,14 +62,14 @@ def build_llm(temperature: float = 0.1) -> Any:
                 raise LLMConfigError("Azure needs AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_DEPLOYMENT.")
             return AzureChatOpenAI(azure_deployment=deployment, azure_endpoint=endpoint, api_key=key,
                                    api_version=os.getenv("AZURE_OPENAI_API_VERSION", "2024-02-01"),
-                                   temperature=temperature)
+                                   temperature=temperature, **limits)
         if provider == "google":
             from langchain_google_genai import ChatGoogleGenerativeAI
-            print("llm found")
-            return ChatGoogleGenerativeAI(model=_model(provider), temperature=temperature, google_api_key=key)
+            return ChatGoogleGenerativeAI(model=_model(provider), temperature=temperature,
+                                          google_api_key=key, **limits)
         if provider == "anthropic":
             from langchain_anthropic import ChatAnthropic
-            return ChatAnthropic(model=_model(provider), temperature=temperature, api_key=key)
+            return ChatAnthropic(model=_model(provider), temperature=temperature, api_key=key, **limits)
     except ImportError as exc:
         raise LLMConfigError(f"Missing package for provider '{provider}': {exc}") from exc
     raise LLMConfigError(f"Unsupported provider '{provider}'.")

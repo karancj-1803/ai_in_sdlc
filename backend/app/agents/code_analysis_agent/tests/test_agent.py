@@ -1,19 +1,23 @@
 """Run:  python -m pytest -q   (from the folder that contains code_analysis_agent/)"""
 import json
 import os
+import sys
 import textwrap
 from pathlib import Path
 
 import pytest
 
-from app.agents.code_analysis_agent.agent import finalize, investigate, parse_json_object
+sys.path.append(str(Path(__file__).resolve().parents[4] / "tests"))
+from fake_llm import Scripted, call, read  # noqa: E402
+
+from app.agents.code_analysis_agent.agent import finalize, investigate
 from app.agents.code_analysis_agent.code_analysis import (
     _format_jira_analysis_context,
     run_code_analysis,
 )
 from app.agents.code_analysis_agent.indexer import RepositoryIndexer
 from app.agents.code_analysis_agent.repo_index import RepoIndex
-from app.agents.code_analysis_agent.tools import CodeTools
+from app.agents.code_analysis_agent.repo_tools import RepoTools
 from app.agents.code_analysis_agent.artifact_manager import ensure_artifacts, migrate_flat_artifacts, validate_artifacts
 
 FILES = {
@@ -140,8 +144,8 @@ def test_live_refresh_adds_and_updates_supported_source(repo):
 
 # ---- verification (bug 3 and 4) ------------------------------------------------
 def test_mixed_case_file_path_evidence_is_kept(index):
-    tools = CodeTools(index)
-    tools.run("read_function", {"function": "CalcTotal"})
+    tools = RepoTools(index.repo_root)
+    tools.read_file("orders/Calc.asp", 11, 14)
     answer = {"status": "confirmed", "confidence": 90, "root_cause": "CInt overflows",
               "primary_location": {"file": "orders/calc.asp", "start_line": 11, "end_line": 14},
               "evidence": [{"file": "Orders/Calc.asp", "start_line": 11, "end_line": 14, "explanation": "CInt"}],
@@ -157,7 +161,7 @@ def test_mixed_case_file_path_evidence_is_kept(index):
 
 
 def test_evidence_not_read_is_dropped_and_status_is_consistent(index):
-    tools = CodeTools(index)  # reads nothing
+    tools = RepoTools(index.repo_root)  # reads nothing
     answer = {"status": "confirmed", "confidence": 95, "root_cause": "guess",
               "evidence": [{"file": "orders/Calc.asp", "start_line": 11, "end_line": 14, "explanation": "x"}]}
     out = finalize(answer, index, tools, propose_fix=True)
@@ -169,16 +173,7 @@ def test_evidence_not_read_is_dropped_and_status_is_consistent(index):
 
 
 # ---- full loop with a scripted model ---------------------------------------------
-class ScriptedLLM:
-    def __init__(self, replies):
-        self.replies, self.prompts = list(replies), []
-
-    def invoke(self, prompt):
-        self.prompts.append(prompt)
-        return self.replies.pop(0)
-
-
-FINAL = {"action": "final", "answer": {
+FINAL = call("submit_findings", **{
     "status": "confirmed", "confidence": 90,
     "root_cause": "CalcTotal narrows the product with CInt, which overflows above 32767.",
     "primary_location": {"file": "orders/Calc.asp", "start_line": 11, "end_line": 14},
@@ -189,28 +184,24 @@ FINAL = {"action": "final", "answer": {
                      "code_change": "CalcTotal = CLng(GetPrice(id) * GetQty(id))", "risks": ["CLng also has a limit"]},
     "alternatives": [{"cause": "GetPrice returns bad data", "why_rejected": "returns constant 40000"}],
     "impact": {"level": "medium", "affected_screens": ["Order summary"], "notes": ""},
-    "validation_steps": ["Order with price 40000 x qty 2"]}}
+    "validation_steps": ["Order with price 40000 x qty 2"]})
+
+OPEN_IT = read("orders/Calc.asp", 11, 14)
 
 
 def test_full_loop_end_to_end(repo, index):
-    llm = ScriptedLLM([
-        json.dumps({"thought": "open it", "action": "read_function", "args": {"function": "CalcTotal"}}),
-        "Sure! ```json\n" + json.dumps(FINAL) + "\n```",       # fenced reply must still parse
-    ])
+    llm = Scripted(OPEN_IT, FINAL)
     out = investigate({"summary": "List value overflows for large numbers", "description": "wrong total"},
-                      index, llm, max_steps=5)
+                      index, llm, max_turns=5)
     assert out["errors"] == [] and out["steps_used"] == 1
     assert out["status"] == "confirmed" and out["evidence"] and out["call_chain"] == [
         "orders/Calc.asp::ProcessOrder", "orders/Calc.asp::CalcTotal"]
     assert "CLng" in out["proposed_fix"]["code_change"]
-    assert "STEP 1" in llm.prompts[1] and "CalcTotal" in llm.prompts[1]   # observations fed back
+    assert "CalcTotal" in llm.text(1)   # observations fed back
 
 
 def test_llm_failure_is_reported_not_silent(index):
-    class Boom:
-        def invoke(self, prompt):
-            raise RuntimeError("model not found")
-    out = investigate({"summary": "list value overflow"}, index, Boom())
+    out = investigate({"summary": "list value overflow"}, index, Scripted(RuntimeError("model not found")))
     assert any("model not found" in e for e in out["errors"])
     assert out["status"] == "analysis_failed"
 
@@ -218,23 +209,14 @@ def test_llm_failure_is_reported_not_silent(index):
 def test_state_node_contract(repo, monkeypatch):
     monkeypatch.setenv("BASE_ROOT_DIRECTORY", str(repo[0]))
     monkeypatch.setenv("CODE_ANALYSIS_ARTIFACTS_FOLDER", str(repo[1]))
-    llm = ScriptedLLM([
-        json.dumps({"action": "read_function", "args": {"function": "CalcTotal"}}),
-        json.dumps(FINAL),
-    ])
     state = {"ticket_id": "LIST-4317", "jira_raw_data": {"Summary": "List value overflows",
              "Description": "large computed value is converted incorrectly"}}
-    out = run_code_analysis(state, llm)
+    out = run_code_analysis(state, Scripted(OPEN_IT, FINAL))
     report = out["code_analysis_report"]
     assert out["route"] == "code_development" and out["needs_code_change"] is True
     assert report["investigation_status"] == "confirmed" and 0 <= report["confidence"] <= 1
     assert report["evidence"][0]["line_range"] == "11-14"
     assert out["error"] is None
-
-
-def test_parse_json_object_variants():
-    assert parse_json_object('text {"a": {"b": "}"}} trailing') == {"a": {"b": "}"}}
-    assert parse_json_object("no json here") is None
 
 
 def test_mixed_language_repository_is_indexed(tmp_path):
@@ -424,18 +406,15 @@ def test_format_jira_analysis_context_includes_investigation_findings():
 
 
 def test_full_loop_receives_rich_jira_context_in_prompt(repo, index):
-    llm = ScriptedLLM([
-        json.dumps({"thought": "open it", "action": "read_function", "args": {"function": "CalcTotal"}}),
-        json.dumps(FINAL),
-    ])
+    llm = Scripted(OPEN_IT, FINAL)
     jira_context = _format_jira_analysis_context({
         "issue_summary": {"reported_problem": "CInt overflow", "affected_area": "orders/Calc.asp"},
         "evidence_analysis": {"symptoms": ["negative total"], "missing_information": ["production range"]},
     })
 
     investigate({"summary": "List value overflow", "description": "wrong total", "extra": jira_context},
-               index, llm, max_steps=5)
+               index, llm, max_turns=5)
 
-    assert "JIRA ANALYSIS CONTEXT" in llm.prompts[0]
-    assert "negative total" in llm.prompts[0]
-    assert "production range" in llm.prompts[0]
+    assert "JIRA ANALYSIS CONTEXT" in llm.text(0)
+    assert "negative total" in llm.text(0)
+    assert "production range" in llm.text(0)

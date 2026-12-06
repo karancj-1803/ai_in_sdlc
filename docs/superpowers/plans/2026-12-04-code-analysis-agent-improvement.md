@@ -128,9 +128,9 @@ Done 2026-12-04, uncommitted. Changed from the text above: an explicit artifact 
 
 **Interfaces:** Produces `RepoTools(root)` with `list_dir(path)`, `glob(pattern)`, `grep(pattern, glob="", context=2)`, `read_file(path, start=1, end=200)` and `read_ranges: dict[str, list[tuple[int, int]]]`.
 
-- [ ] Any text file; honour `.gitignore`; skip binaries, minified files and secret patterns (`.env*`, `*.pem`, `*.key`, `*secret*`).
-- [ ] `test_path_outside_root_is_refused`, `test_env_file_is_refused`, `test_grep_caps_output_and_says_so`, `test_minified_file_is_skipped`.
-- [ ] Index tools stay only as optional hints (`find_callers`, `list_includes`, ranked search). Remove symbol and chunk hits from search (D9), fix the `if` method regex (D7), delete the unused methods. D6 is solved by the live tools.
+- [x] Any text file; honour `.gitignore`; skip binaries, minified files and secret patterns (`.env*`, `*.pem`, `*.key`, `*secret*`).
+- [x] `test_path_outside_root_is_refused`, `test_env_file_is_refused`, `test_grep_caps_output_and_says_so`, `test_minified_file_is_skipped`.
+- [x] Index tools stay only as optional hints (`find_callers`, `list_includes`, ranked search). Remove symbol and chunk hits from search (D9), fix the `if` method regex (D7), delete the unused methods. D6 is solved by the live tools.
 
 ### Task 4: Native tool-calling loop
 
@@ -138,12 +138,14 @@ Done 2026-12-04, uncommitted. Changed from the text above: an explicit artifact 
 
 **Interfaces:** Consumes `RepoTools`. Produces `investigate(ticket, index, llm, *, max_turns=30, max_tokens_total=300_000, propose_fix=True) -> dict`. The final answer is a `submit_findings` tool with a Pydantic schema.
 
-- [ ] `bind_tools`, with `SystemMessage` for rules and `HumanMessage` for delimited, untrusted ticket data.
-- [ ] Full message history; when over budget, drop the oldest tool results whole and tell the model to re-read.
-- [ ] Set `max_retries` and `timeout` on every provider.
-- [ ] Prompt: generic, with detected languages, frameworks, database and a repository map. A missing feature means `no_code_change`. Present Jira Analysis findings as a hypothesis to test.
-- [ ] Tests with a scripted model: `test_multiple_tool_calls_in_one_turn`, `test_first_read_still_present_at_turn_10`, `test_budget_forces_submit`, `test_call_count_equals_model_calls`, `test_rate_limit_gives_analysis_failed`.
+- [x] `bind_tools`, with `SystemMessage` for rules and `HumanMessage` for delimited, untrusted ticket data.
+- [x] Full message history; when over budget, drop the oldest tool results whole and tell the model to re-read.
+- [x] Set `max_retries` and `timeout` on every provider.
+- [x] Prompt: generic, with detected languages, frameworks, database and a repository map. A missing feature means `no_code_change`. Present Jira Analysis findings as a hypothesis to test.
+- [x] Tests with a scripted model: `test_multiple_tool_calls_in_one_turn`, `test_first_read_still_present_at_turn_10`, `test_budget_forces_submit`, `test_call_count_equals_model_calls`, `test_rate_limit_gives_analysis_failed`.
 - [ ] Choose the model by running Task 1 on at least two candidates. A small model caps quality whatever the loop does.
+
+Done 2026-12-04: both tasks except the model comparison. Added Python and SQL to the index. `tools.py` is removed; the index is now only hints (`search_index`, `find_callers`; `list_includes` was not kept, grep covers it). `CODE_ANALYSIS_MAX_STEPS` is replaced by `CODE_ANALYSIS_MAX_TURNS`. Entry-point tracing is asked for in the prompt, not enforced.
 
 ## Phase 3: Trustworthy findings and fixes
 

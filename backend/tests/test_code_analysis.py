@@ -8,16 +8,12 @@ from app.agents.code_analysis_agent.code_analysis import (
     _artifact_folder,
     run_code_analysis,
 )
+from fake_llm import Scripted, call
 
 
-class NoEvidenceLLM:
+def NoEvidenceLLM():
     """Answers at once without citing any code, so no real model is called."""
-
-    def invoke(self, prompt):
-        class Reply:
-            content = '{"action": "final", "answer": {"status": "inconclusive", "evidence": []}}'
-            usage_metadata = {}
-        return Reply()
+    return Scripted(call("submit_findings", status="inconclusive", root_cause="", confidence=0))
 
 
 class CodeAnalysisContractTests(unittest.TestCase):

@@ -3,7 +3,8 @@
 Same output contract as the original (CodeAnalysisOutput and the returned state
 keys), but the report now comes from the verified investigation loop.
 Env: BASE_ROOT_DIRECTORY, CODE_ANALYSIS_ARTIFACTS_FOLDER,
-     CODE_ANALYSIS_MAX_STEPS (default 8), CODE_ANALYSIS_PROPOSE_FIX (default true)
+     CODE_ANALYSIS_MAX_TURNS (default 30), CODE_ANALYSIS_MAX_TOKENS (default 300000),
+     CODE_ANALYSIS_PROPOSE_FIX (default true)
 """
 
 from __future__ import annotations
@@ -374,7 +375,8 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
             {"summary": summary, "description": description, "extra": extra},
             index,
             llm,
-            max_steps=int(os.getenv("CODE_ANALYSIS_MAX_STEPS", "8")),
+            max_turns=int(os.getenv("CODE_ANALYSIS_MAX_TURNS") or 30),
+            max_tokens_total=int(os.getenv("CODE_ANALYSIS_MAX_TOKENS") or 300_000),
             propose_fix=os.getenv("CODE_ANALYSIS_PROPOSE_FIX", "true").lower()
             != "false",
             seed_keywords=_seed_keywords(summary, description, analysis),
@@ -504,7 +506,7 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
             "total_tokens": int(result["token_usage"]["total"]),
             "usage_available": not bool(result["token_usage"]["estimated"]),
             "source": "estimated" if result["token_usage"]["estimated"] else "provider",
-            "call_count": int(result.get("steps_used") or 1),
+            "call_count": result["model_calls"],
         },
         target_files=list(dict.fromkeys(e["file"] for e in ev)),
         impact_assessment=result["impact"]["notes"] or reason,
@@ -513,7 +515,8 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
         ],
         validation_steps=result["validation_steps"],
         notes=[
-            f"Tool calls used: {result['steps_used']}",
+            f"Model calls: {result['model_calls']}; tool calls: {result['steps_used']}",
+            "Entry path: " + (" -> ".join(result["entry_path"]) or "not stated"),
             f"Evidence verified: {len(ev)}; discarded (not read by the agent): {result['dropped_evidence']}",
             f"Tokens: in={result['token_usage']['input']} out={result['token_usage']['output']} total={result['token_usage']['total']}" + (" (estimated)" if result['token_usage']['estimated'] else ''),
             f"Evidence strength: {result.get('evidence_strength', 0)}/100",
@@ -566,7 +569,7 @@ def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # 
             "route": route,
             "decision_reason": report["decision_reason"],
             "logs": [
-                f"[{stamp}] [Code Analysis Agent] Investigated '{ticket_id}' with a verified search/read loop.",
+                f"[{stamp}] [Code Analysis Agent] Investigated '{ticket_id}' with a verified tool-calling loop.",
                 f"[{stamp}] [Code Analysis Agent] status={report['investigation_status']} confidence={report['confidence']}",
                 f"[{stamp}] [Code Analysis Agent] code_change_required={code_change} evidence_items={len(report['evidence'])}"
                 + (f" errors={len(errors)}" if errors else ""),
