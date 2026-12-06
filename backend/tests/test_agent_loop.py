@@ -7,7 +7,7 @@ from app.agents.code_analysis_agent import code_analysis as ca
 from app.agents.code_analysis_agent.agent import investigate
 from app.agents.code_analysis_agent.artifact_manager import ensure_artifacts
 from app.agents.code_analysis_agent.repo_index import RepoIndex
-from fake_llm import Scripted, call, location, read, submit
+from fake_llm import Scripted, call, fix, location, read, submit
 
 DONE = submit(location("first.js", 1, 5), location("first.js", 1, 5))
 TICKET = {"summary": "total is wrong"}
@@ -109,8 +109,55 @@ def test_findings_sent_with_unseen_reads_are_not_accepted(index):
     assert len(llm.seen) == 2
 
 
+def test_fix_that_does_not_match_goes_back_once(index):
+    bad = submit(location("first.js", 1, 5), location("first.js", 1, 5),
+                 fixes=[fix("first.js", 1, old="// not in the file")])
+    llm = Scripted(read("first.js"), bad, DONE)
+    result = investigate(TICKET, index, llm)
+    assert "old_code not found" in tool_results(llm.seen[2])[-1].content
+    assert len(llm.seen) == 3 and result["code_change_required"] is True
+    assert result["fixes"][0]["file"] == "first.js"
+
+
+def test_no_valid_fix_means_no_change_required(index):
+    bad = submit(location("first.js", 1, 5), location("first.js", 1, 5),
+                 fixes=[fix("first.js", 1, old="// not in the file")])
+    result = investigate(TICKET, index, Scripted(read("first.js"), bad))
+    assert result["fixes"] == [] and result["fix_problems"]
+    assert result["code_change_required"] is False
+    assert result["status"] == "inconclusive" and result["confidence"] <= 40
+
+
+def test_findings_without_fixes_are_sent_back(index):
+    bare = submit(location("first.js", 1, 5), location("first.js", 1, 5), fixes=[])
+    llm = Scripted(read("first.js"), bare, DONE)
+    investigate(TICKET, index, llm)
+    assert "fixes" in tool_results(llm.seen[2])[-1].content and len(llm.seen) == 3
+
+
+def test_fix_changing_nothing_is_not_accepted(index):
+    same = submit(location("first.js", 1, 5), location("first.js", 1, 5),
+                  fixes=[fix("first.js", 1, new="// first.js line 1")])
+    result = investigate(TICKET, index, Scripted(read("first.js"), same))
+    assert result["code_change_required"] is False
+
+
+def test_two_file_fix_is_reported_with_both_files(index):
+    both = submit(location("first.js", 1, 5), location("first.js", 1, 5),
+                  fixes=[fix("first.js", 1), fix("second.js", 3)])
+    result = investigate(TICKET, index, Scripted([read("first.js"), read("second.js")], both))
+    assert [f["file"] for f in result["fixes"]] == ["first.js", "second.js"]
+
+
+def test_no_defect_answers_need_no_fix(index):
+    none = submit(None, status="no_code_change", fixes=[])
+    result = investigate(TICKET, index, Scripted(read("first.js"), none))
+    assert result["status"] == "no_code_change" and result["code_change_required"] is False
+
+
 def test_unindexed_language_can_be_read_and_cited(index):
-    done = submit(location("tool.go", 2, 2), location("tool.go", 2, 2))
+    done = submit(location("tool.go", 2, 2), location("tool.go", 2, 2),
+                  fixes=[fix("tool.go", 2, old="func total() {}", new="func total() int { return 0 }")])
     result = investigate(TICKET, index, Scripted(read("tool.go"), done))
     assert result["primary_location"]["file"] == "tool.go"
     assert "func total" in result["evidence"][0]["snippet"]

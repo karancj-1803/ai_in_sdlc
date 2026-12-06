@@ -43,6 +43,7 @@ export default function CodeAnalysisMetadata({ data }) {
   const candidateFunctions = normalizeList(payload.candidate_functions);
   const risks = normalizeList(payload.potential_risks);
   const alternativeFixes = normalizeList(payload.alternative_fix_strategies);
+  const fixes = Array.isArray(payload.fixes) ? payload.fixes.filter((f) => f && typeof f === 'object') : [];
   const confidence = typeof payload.confidence === 'number' ? `${Math.round(payload.confidence * 100)}%` : '—';
   const needsChange = payload.code_change_required ?? payload.needs_code_change;
 

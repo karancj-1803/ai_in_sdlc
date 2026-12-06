@@ -113,6 +113,41 @@ class CodeDevelopmentTests(unittest.TestCase):
             self.assertIn("backup", backup_file.parts)
             self.assertIn("DUM-3", backup_file.parts)
 
+    def _analysis_state(self, repo, fixes):
+        return {"code_analysis_report": {
+            "ticket_id": "T-1", "code_change_required": True,
+            "likely_files": [{"file": fixes[0]["file"], "line_range": "2"}],
+            "single_problem_file": {"file": fixes[0]["file"], "line_range": "2", "snippet": "x", "code_fix_suggestion": "y"},
+            "root_cause": {"reason": "total is wrong"},
+            "fixes": fixes}}
+
+    def test_checked_fixes_become_the_patch_without_a_model(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            (repo / "calc.js").write_text("a = 1\ntotal = 1\nb = 1\ntotal = 1\n", encoding="utf-8")
+            (repo / "other.js").write_text("z = 1\n", encoding="utf-8")
+            fixes = [
+                {"file": "calc.js", "start_line": 2, "end_line": 2, "old_code": "total = 1",
+                 "new_code": "total = 2", "why": "wrong total", "syntax": "ok", "warnings": []},
+                {"file": "other.js", "start_line": 1, "end_line": 1, "old_code": "z = 1",
+                 "new_code": "z = 2", "why": "also wrong", "syntax": "ok", "warnings": []},
+            ]
+            env = {"BASE_ROOT_DIRECTORY": str(repo)}  # no model configured at all
+            with patch.dict("os.environ", env, clear=True):
+                out = self.agent.execute(self._analysis_state(repo, fixes))
+            self.assertIsNone(out["error"], out["error"])
+            patched = out["code_patch"]
+            change = patched["patch"]["changes"][0]
+            self.assertEqual(len(patched["patch"]["changes"]), 1)
+            # the same text occurs twice, so context was added to make the match unique
+            self.assertEqual((repo / "calc.js").read_text(encoding="utf-8").count(change["old_code"]), 1)
+            self.assertIn("+total = 2", patched["patched_files"][0]["diff"])
+            self.assertEqual(patched["validation"]["source"], "analysis_fixes")
+            # the edit in the other file is listed, not silently dropped
+            self.assertEqual([f["file"] for f in patched["remaining_fixes"]], ["other.js"])
+            self.assertFalse(patched["patch_applied"])
+            self.assertEqual((repo / "calc.js").read_text(encoding="utf-8").count("total = 2"), 0)
+
     def test_parse_line_range_has_no_default_fallback(self):
         with self.assertRaisesRegex(ValueError, "Invalid line_range format"):
             self.agent.parse_line_range("unknown")

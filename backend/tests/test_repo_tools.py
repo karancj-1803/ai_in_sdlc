@@ -65,6 +65,68 @@ def test_utf16_sql_script_is_readable(tmp_path):
     assert "FROM orders" in RepoTools(tmp_path).read_file("a.sql")
 
 
+# ---- JSP, .NET, PL/SQL ------------------------------------------------------
+def test_jsp_methods_are_indexed_and_scriptlets_are_not(tmp_path):
+    index = build(tmp_path, {"web/orders.jsp": (
+        "<%@ page language=\"java\" %>\n"
+        "<%!\n"
+        "  private int total(int a, int b) {\n"
+        "    return a + b;\n"
+        "  }\n"
+        "%>\n"
+        "<% if (x > 1) { %>\n"
+        "  hi\n"
+        "<% } %>\n")})
+    assert index.file_index["web/orders.jsp"]["language"] == "jsp"
+    assert list(index.function_index) == ["web/orders.jsp::total"]
+
+
+def test_aspnet_page_and_vbnet_code_are_indexed(tmp_path):
+    index = build(tmp_path, {
+        "Orders.aspx": ("<%@ Page Language=\"C#\" %>\n<script runat=\"server\">\n"
+                        "  protected void Save_Click(object s, EventArgs e) {\n    Total();\n  }\n"
+                        "</script>\n"),
+        "Orders.vb": ("Public Class Orders\n"
+                      "  Protected Shared Async Function Total(id As Integer) As Integer\n"
+                      "    Return id\n"
+                      "  End Function\n"
+                      "  Private Sub Save()\n"
+                      "  End Sub\n"
+                      "End Class\n"),
+        "Site.master": "<%@ Master %>\n<html></html>\n",
+    })
+    assert index.file_index["Orders.aspx"]["language"] == "aspnet"
+    assert "Orders.aspx::Save_Click" in index.function_index
+    total = index.function_index["Orders.vb::Total"]
+    assert (total["start_line"], total["end_line"]) == (2, 4)
+    assert "Orders.vb::Save" in index.function_index
+    assert "Site.master" in index.file_index
+
+
+def test_plsql_package_procedures_are_indexed(tmp_path):
+    index = build(tmp_path, {
+        "pkg/orders.pkb": (
+            "CREATE OR REPLACE PACKAGE BODY orders_pkg AS\n"
+            "  PROCEDURE add_order(p_id NUMBER) IS\n"
+            "  BEGIN\n    NULL;\n  END add_order;\n"
+            "  FUNCTION total(p_id NUMBER) RETURN NUMBER IS\n"
+            "  BEGIN\n    RETURN 1;\n  END total;\n"
+            "END orders_pkg;\n"),
+        "trg/audit.trg": "CREATE OR REPLACE TRIGGER audit_trg\nBEFORE INSERT ON t\nBEGIN\n  NULL;\nEND;\n",
+    })
+    assert index.file_index["pkg/orders.pkb"]["language"] == "plsql"
+    assert index.function_index["pkg/orders.pkb::add_order"]["start_line"] == 2
+    assert "pkg/orders.pkb::total" in index.function_index
+    assert "trg/audit.trg::audit_trg" in index.function_index
+
+
+def test_control_keywords_are_not_java_methods(tmp_path):
+    index = build(tmp_path, {"A.java": (
+        "class A {\n  void run(int x) {\n    if (x > 1) {\n      x++;\n    }\n"
+        "    for (int i = 0; i < 2; i++) {\n    }\n    synchronized (this) {\n    }\n  }\n}\n")})
+    assert list(index.function_index) == ["A.java::run"]
+
+
 # ---- D7, D9 -----------------------------------------------------------------
 def test_control_keywords_are_not_functions(tmp_path):
     index = build(tmp_path, {"a.js": (

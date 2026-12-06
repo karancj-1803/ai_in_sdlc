@@ -40,7 +40,9 @@ SUPPORTED_PATTERNS = ("*.asp", "*.inc", "*.js", "*.xml")
 MAX_BODY_CHARS = 40000
 
 INCLUDE_RE = re.compile(r'<!--\s*#include\s+(file|virtual)\s*=\s*(["\'])([^"\']+)\2', re.I)
-VB_DEF_RE = re.compile(r"^[ \t]*(?:(?:Public|Private)[ \t]+)?(Function|Sub)[ \t]+(\w+)", re.I | re.M)
+VB_DEF_RE = re.compile(
+    r"^[ \t]*(?:(?:Public|Private|Protected|Friend|Shared|Static|Async|Overrides|Overridable|Overloads"
+    r"|MustOverride|NotOverridable|Default)[ \t]+)*(Function|Sub)[ \t]+(\w+)", re.I | re.M)
 SCRIPT_BLOCK_RE = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.I | re.S)
 JS_FUNC_RE = re.compile(r"\b(?:(?:export|declare|default)\s+)*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(")
 JS_ARROW_RE = re.compile(
@@ -71,6 +73,9 @@ SQL_ANY_CREATE_RE = re.compile(r"(?im)^[ \t]*(?:CREATE|ALTER|DROP)\b")
 _PY_NOISE_RE = re.compile(r"\"(?:[^\"\\\r\n]|\\.)*\"|'(?:[^'\\\r\n]|\\.)*'|#[^\r\n]*")
 # `if (x) {` looks like a method to the pattern below
 JS_KEYWORDS = {"if", "for", "while", "switch", "catch", "with", "function", "return", "else", "do"}
+# statements that look like `name(...) {` in Java, C# and PHP too
+CODE_KEYWORDS = JS_KEYWORDS | {"foreach", "using", "lock", "synchronized", "try", "finally", "new", "elseif", "unset"}
+PLSQL_SUB_RE = re.compile(r"(?im)^[ \t]*(?:PROCEDURE|FUNCTION)[ \t]+([A-Za-z_][\w$]*)")
 JAVA_CSHARP_STYLE_FUNC_RE = re.compile(
     r"(?m)^\s*(?:(?:public|private|protected|internal|static|final|abstract|async|synchronized|native|open|override|virtual|sealed|partial)\s+)*"
     r"(?:(?:[\w<>?,.\[\]]+)\s+)?([A-Za-z_]\w*)\s*\([^;]*\)\s*(?:throws\s+[\w,. ]+)?\s*(?:\{|$)"
@@ -343,7 +348,10 @@ class RepositoryIndexer:
             self._python_functions(file, content, fd)
             return
         if spec.parser == "sql":
-            self._sql_objects(file, content, fd)
+            self._sql_objects(file, content, fd, nested=spec.name == "plsql")
+            return
+        if spec.parser == "vbnet":
+            self._vb_functions(file, content, fd)
             return
         pattern = {
             "java": JAVA_CSHARP_STYLE_FUNC_RE,
@@ -353,7 +361,7 @@ class RepositoryIndexer:
         if pattern is None:
             return
 
-        matches = list(pattern.finditer(content))
+        matches = [m for m in pattern.finditer(content) if m.group(1).lower() not in CODE_KEYWORDS]
         for index, match in enumerate(matches):
             start_pos = match.start()
             end_pos = matches[index + 1].start() if index + 1 < len(matches) else len(content)
@@ -387,13 +395,19 @@ class RepositoryIndexer:
             self._register(file, node.name, "PYTHON_FUNCTION", "python", start, node.end_lineno,
                            "\n".join(lines[start - 1:node.end_lineno]), fd)
 
-    def _sql_objects(self, file: str, content: str, fd: Dict[str, Any]) -> None:
-        for match in SQL_OBJECT_RE.finditer(content):
-            following = SQL_ANY_CREATE_RE.search(content, match.end())
-            body = content[match.start():following.start() if following else len(content)].rstrip()
-            start = _line_of(content, match.start())
-            self._register(file, match.group(1), "SQL_OBJECT", "sql", start,
-                           start + body.count("\n"), body, fd)
+    def _sql_objects(self, file: str, content: str, fd: Dict[str, Any], nested: bool = False) -> None:
+        """CREATE PROCEDURE/FUNCTION/...; for PL/SQL also the procedures inside a package body."""
+        found = [(m.start(), m.end(), m.group(1)) for m in SQL_OBJECT_RE.finditer(content)]
+        if nested or re.search(r"(?i)package\s+body", content):
+            found += [(m.start(), m.end(), m.group(1)) for m in PLSQL_SUB_RE.finditer(content)]
+        starts = sorted(s for s, _, _ in found)
+        for begin, after, name in sorted(found):
+            following = SQL_ANY_CREATE_RE.search(content, after)
+            stops = [following.start()] if following else []
+            stops += [s for s in starts if s > begin][:1]
+            body = content[begin:min(stops) if stops else len(content)].rstrip()
+            start = _line_of(content, begin)
+            self._register(file, name, "SQL_OBJECT", "sql", start, start + body.count("\n"), body, fd)
 
     # ---- per-file processing -------------------------------------------
     def _index(self, path: Path) -> None:

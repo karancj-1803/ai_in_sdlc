@@ -162,6 +162,8 @@ Done 2026-12-04: both tasks except the model comparison. Added Python and SQL to
 - [ ] Code Development consumes `fixes` instead of rediscovering the location.
 - [ ] Tests: `test_unmatched_old_code_rejected`, `test_syntax_error_rejected`, `test_two_file_fix_reports_both`, `test_no_valid_fix_means_no_change_required`.
 
+Done 2026-12-06, uncommitted. All items built; the full suite passes except 4 unrelated crawler tests. Code Development patches only the first fix (single-file pipeline) and lists the others as `remaining_fixes`. Still open: multi-file apply in `main.py`, `code_review.py` and the Code Development UI; no real-model run yet (quota).
+
 ### Task 6: Reviewer pass and computed confidence
 
 **Files:** Create `code_analysis_agent/reviewer.py`; Modify `agent.py`

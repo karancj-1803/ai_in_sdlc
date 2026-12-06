@@ -22,9 +22,9 @@ RULES
 5. Prefer the simplest mechanism that explains the symptom, and name the alternatives you rejected.
 6. If the ticket describes something the application does not have (a missing feature), answer no_code_change. If the code does not explain the ticket, answer inconclusive. Never guess.
 7. Do not mark confirmed unless the entry-to-defect path is supported by source you read and the material alternatives are excluded.
-8. The proposed change must differ from the current code."""
+8. Give every change as an entry in fixes, one per place to edit (several files are fine). old_code is the exact current text, copied from read_file output without the line numbers; new_code is its replacement and must differ. Each fix is checked against the file on disk and the change is rejected if old_code is not found exactly once inside the lines you cite, or if the file would no longer parse."""
 
-NO_FIX_RULE = "\n9. Do NOT propose code changes; leave proposed_fix empty."
+NO_FIX_RULE = "\n9. Do NOT propose code changes; leave fixes and proposed_fix empty."
 
 
 class _Path(BaseModel):
@@ -72,6 +72,12 @@ class Fix(BaseModel):
     risks: List[str] = Field(default_factory=list)
 
 
+class FixEdit(Location):
+    old_code: str = Field(description="exact current text of the lines to replace")
+    new_code: str = Field(description="replacement text")
+    why: str = ""
+
+
 class Alternative(BaseModel):
     cause: str
     why_rejected: str = ""
@@ -94,6 +100,7 @@ class Findings(BaseModel):
     affected_functions: List[str] = Field(default_factory=list)
     affected_files: List[str] = Field(default_factory=list)
     proposed_fix: Fix = Field(default_factory=Fix)
+    fixes: List[FixEdit] = Field(default_factory=list, description="exact edits, one per place to change")
     alternatives: List[Alternative] = Field(default_factory=list)
     impact: Impact = Field(default_factory=Impact)
     validation_steps: List[str] = Field(default_factory=list)

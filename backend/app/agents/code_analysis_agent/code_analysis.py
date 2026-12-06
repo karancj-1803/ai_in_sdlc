@@ -106,6 +106,18 @@ class SingleProblemFile(BaseModel):
     code_fix_suggestion: str = ""
 
 
+class FixItem(BaseModel):
+    """One checked edit: old_code was found exactly once at these lines in the file on disk."""
+    file: str
+    start_line: int
+    end_line: int
+    old_code: str
+    new_code: str
+    why: str = ""
+    syntax: str = "not checked"
+    warnings: List[str] = Field(default_factory=list)
+
+
 class CodeAnalysisOutput(BaseModel):
     ticket_id: str
     problem_summary: str = ""
@@ -124,6 +136,7 @@ class CodeAnalysisOutput(BaseModel):
     alternative_fix_strategies: List[str] = Field(default_factory=list)
     potential_risks: List[str] = Field(default_factory=list)
     single_problem_file: SingleProblemFile = Field(default_factory=SingleProblemFile)
+    fixes: List[FixItem] = Field(default_factory=list)
     confidence: float = 0.0
     decision_reason: str = ""
     recommended_route: str = "stp_preparation"
@@ -481,7 +494,8 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
         recommended_fix_strategy=fix["strategy"],
         minimum_safe_change=fix["minimum_safe_change"],
         alternative_fix_strategies=[],
-        potential_risks=fix["risks"],
+        potential_risks=fix["risks"] + [w for f in result["fixes"] for w in f.get("warnings", [])],
+        fixes=[FixItem(**f) for f in result["fixes"]],
         single_problem_file=SingleProblemFile(
             file=primary.get("file", ""),
             line_range=(
@@ -489,7 +503,9 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
             ),
             function=primary.get("function", ""),
             snippet=ev[0]["snippet"] if primary else "",
-            code_fix_suggestion=fix["code_change"],
+            # the checked edits win over the model's free text
+            code_fix_suggestion="\n\n".join(f"{f['file']}:{f['start_line']}-{f['end_line']}\n{f['new_code']}"
+                                            for f in result["fixes"]) or fix["code_change"],
         ),
         confidence=conf,
         decision_reason=reason,
@@ -526,6 +542,7 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
                 if key != "evidence_strength"
             ),
         ]
+        + [f"Fix rejected: {p}" for p in result["fix_problems"]]
         + [f"ERROR: {e}" for e in result["errors"]],
     )
     return report.model_dump()

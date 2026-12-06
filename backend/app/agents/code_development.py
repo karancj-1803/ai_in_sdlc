@@ -170,38 +170,50 @@ class CodingAgent:
             if not isinstance(first_candidate.get("line_range"), str) or not first_candidate["line_range"].strip():
                 raise ValueError("The first likely_files item requires a line_range value.")
 
-            snippet = single_problem.get("snippet")
-            fix_suggestion = single_problem.get("code_fix_suggestion")
-            if not isinstance(snippet, str) or not snippet.strip():
-                raise ValueError("code_analysis_report.single_problem_file.snippet is required.")
-            if not isinstance(fix_suggestion, str) or not fix_suggestion.strip():
-                raise ValueError("code_analysis_report.single_problem_file.code_fix_suggestion is required.")
+            checked_fixes = [f for f in (report.get("fixes") or [])
+                             if isinstance(f, dict) and f.get("file") and f.get("old_code")]
+            remaining_fixes: List[Dict[str, Any]] = []
+            if checked_fixes:
+                # Code Analysis already located and checked the edits: use them as they are.
+                target_file = self.load_file(repo_root, {"file": checked_fixes[0]["file"]})
+                target_lines = self.load_file_lines(target_file)
+                patch_proposal = self.patch_from_fix(target_lines, checked_fixes[0], report)
+                remaining_fixes = checked_fixes[1:]
+                patch_source = "analysis_fixes"
+            else:
+                patch_source = "model"
+                snippet = single_problem.get("snippet")
+                fix_suggestion = single_problem.get("code_fix_suggestion")
+                if not isinstance(snippet, str) or not snippet.strip():
+                    raise ValueError("code_analysis_report.single_problem_file.snippet is required.")
+                if not isinstance(fix_suggestion, str) or not fix_suggestion.strip():
+                    raise ValueError("code_analysis_report.single_problem_file.code_fix_suggestion is required.")
 
-            target_file = self.load_file(repo_root, first_candidate)
-            target_lines = self.load_file_lines(target_file)
-            parsed_range = self.parse_line_range(first_candidate["line_range"])
-            context_lines = self.extract_context(target_lines, parsed_range[0], parsed_range[1], CONTEXT_BUFFER)
-            function_block = self.expand_to_function(target_lines, parsed_range[0], parsed_range[1])
-            patch_prompt = self.build_patch_prompt(
-                ticket_id=ticket_id,
-                file_path=str(target_file),
-                analysis_report=report,
-                likely_file=first_candidate,
-                snippet=snippet,
-                code_fix_suggestion=fix_suggestion,
-                context_lines=context_lines,
-                function_block=function_block,
-            )
+                target_file = self.load_file(repo_root, first_candidate)
+                target_lines = self.load_file_lines(target_file)
+                parsed_range = self.parse_line_range(first_candidate["line_range"])
+                context_lines = self.extract_context(target_lines, parsed_range[0], parsed_range[1], CONTEXT_BUFFER)
+                function_block = self.expand_to_function(target_lines, parsed_range[0], parsed_range[1])
+                patch_prompt = self.build_patch_prompt(
+                    ticket_id=ticket_id,
+                    file_path=str(target_file),
+                    analysis_report=report,
+                    likely_file=first_candidate,
+                    snippet=snippet,
+                    code_fix_suggestion=fix_suggestion,
+                    context_lines=context_lines,
+                    function_block=function_block,
+                )
 
-            patch_proposal = self.generate_patch(
-                ticket_id=ticket_id,
-                target_file=target_file,
-                likely_file=first_candidate,
-                single_problem=single_problem,
-                context_lines=context_lines,
-                function_block=function_block,
-                patch_prompt=patch_prompt,
-            )
+                patch_proposal = self.generate_patch(
+                    ticket_id=ticket_id,
+                    target_file=target_file,
+                    likely_file=first_candidate,
+                    single_problem=single_problem,
+                    context_lines=context_lines,
+                    function_block=function_block,
+                    patch_prompt=patch_prompt,
+                )
 
             validation = self.validate_patch(patch_proposal, target_file)
             if not validation.valid:
@@ -236,7 +248,10 @@ class CodingAgent:
                 "validation": {
                     "match_count": validation.match_count,
                     "structural_warnings": structural_validation["warnings"],
+                    "source": patch_source,
                 },
+                # Checked edits for other places/files. This patch covers only the first.
+                "remaining_fixes": remaining_fixes,
                 "llm_usage": self.last_llm_usage,
                 "error": None,
             }
@@ -361,6 +376,25 @@ class CodingAgent:
                 return lines[block_start:block_end + 1]
 
         return lines[start_idx:end_idx]
+
+    def patch_from_fix(self, lines: List[str], fix: Dict[str, Any], report: Dict[str, Any]) -> PatchProposal:
+        """One replace change from a checked fix, widened with neighbouring lines until it is unique in the file."""
+        start, end = int(fix["start_line"]), int(fix["end_line"])
+        new_lines = str(fix.get("new_code") or "").splitlines()
+        whole = "\n".join(lines)
+        for pad in range(0, 6):
+            first, last = max(0, start - 1 - pad), min(len(lines), end + pad)
+            old = "\n".join(lines[first:last])
+            if old.strip() and whole.count(old) == 1:
+                new = "\n".join(lines[first:start - 1] + new_lines + lines[end:last])
+                root_cause = report.get("root_cause")
+                reason = (root_cause.get("reason") if isinstance(root_cause, dict) else "") or ""
+                return PatchProposal(
+                    summary=str(fix.get("why") or reason or "Apply the checked fix from code analysis."),
+                    risk=f"Checked against the file: old_code matched once, syntax {fix.get('syntax', 'not checked')}.",
+                    changes=[PatchChange(operation="replace", old_code=old, new_code=new)],
+                )
+        raise ValueError(f"The fix at {fix.get('file')}:{start}-{end} cannot be made into a unique patch.")
 
     def build_patch_prompt(
         self,

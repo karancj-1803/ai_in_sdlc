@@ -14,12 +14,20 @@ def location(file, start, end):
     return {"file": file, "start_line": start, "end_line": end}
 
 
+def fix(file, line, old=None, new=None):
+    """A one-line fix. By default it targets the "// <file> line <n>" lines of the test repositories."""
+    old = old or f"// {file} line {line}"
+    return {"file": file, "start_line": line, "end_line": line, "old_code": old,
+            "new_code": new or old + " fixed", "why": "why"}
+
+
 def submit(primary, *evidence, **fields):
     args = {
         "status": "probable", "confidence": 80, "root_cause": "cause",
         "primary_location": primary,
         "evidence": [{**item, "explanation": "why"} for item in evidence],
         "proposed_fix": {"strategy": "s", "minimum_safe_change": "m", "code_change": "c"},
+        "fixes": [fix(primary["file"], primary["start_line"])] if primary else [],
     }
     return call("submit_findings", **{**args, **fields})
 

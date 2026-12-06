@@ -21,6 +21,7 @@ from .prompts import (NO_FIX_RULE, SYSTEM_PROMPT, TOOLS, Findings,
                       repository_map, ticket_message)
 from .repo_index import STOP, RepoIndex
 from .repo_tools import RepoTools
+from .verify import check_fixes
 
 log = logging.getLogger("code_analysis_agent")
 
@@ -131,6 +132,11 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
 
     claimed = answer.get("status") if answer.get("status") in STATUSES else "inconclusive"
     conf = max(0, min(100, _int(answer.get("confidence"))))
+    fixes, fix_problems = check_fixes(tools, answer.get("fixes") or []) if propose_fix else ([], [])
+    unpatchable = propose_fix and claimed in ("confirmed", "probable") and not fixes
+    if unpatchable:
+        # A defect nobody can patch is not a finding the next agent can act on.
+        claimed, conf = "inconclusive", min(conf, 40)
     if claimed in ("no_code_change", "external_issue"):
         status, conf = claimed, min(conf, 70 if evidence else 50)
     elif not evidence:
@@ -184,6 +190,8 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
     }
     if status == "confirmed" and evidence_strength < 85:
         status = "probable" if conf >= 40 else "inconclusive"
+    if unpatchable and status in ("confirmed", "probable"):
+        status = "inconclusive"
 
     if not evidence:
         root_cause = "inconclusive: no source evidence was verified; the defect cannot be established from the available code reads."
@@ -226,8 +234,9 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
                    "affected_screens": _strs(impact.get("affected_screens")),
                    "notes": str(impact.get("notes") or "").strip()},
         "validation_steps": validation_steps,
-        "code_change_required": bool(propose_fix and primary and status in ("confirmed", "probable")
-                                     and (fix["code_change"] or fix["minimum_safe_change"])),
+        "fixes": fixes if status in ("confirmed", "probable") else [],
+        "fix_problems": fix_problems,
+        "code_change_required": bool(propose_fix and primary and status in ("confirmed", "probable") and fixes),
         "investigation_checklist": investigation_checklist,
         "evidence_strength": evidence_strength,
     }
@@ -257,7 +266,8 @@ def _find_callers(index: RepoIndex, name: str) -> str:
                      for i in ids[:5])
 
 
-def _problem(findings: Dict[str, Any], tools: RepoTools, primary_asked: bool) -> tuple:
+def _problem(findings: Dict[str, Any], tools: RepoTools, primary_asked: bool,
+             want_fix: bool = False) -> tuple:
     """Why submitted findings should be sent back: (kind, message), or ("", "")."""
     claims_no_defect = findings["status"] in ("no_code_change", "external_issue", "inconclusive")
     verified = any(_verify_range(tools, e["file"], e["start_line"], e["end_line"])
@@ -270,6 +280,16 @@ def _problem(findings: Dict[str, Any], tools: RepoTools, primary_asked: bool) ->
             and not _verify_range(tools, location["file"], location["start_line"], location["end_line"])):
         return "primary", ("ERROR: primary_location covers lines you have not read. "
                            "Read that exact range, then submit again.")
+    primary_read = _names_location(location) and _verify_range(
+        tools, location["file"], location["start_line"], location["end_line"])
+    # No point sending fixes back when the primary location will be dropped anyway.
+    if want_fix and primary_read and findings["status"] in ("confirmed", "probable"):
+        valid, problems = check_fixes(tools, findings["fixes"])
+        if not findings["fixes"]:
+            problems = ["no fixes were given: list each edit in fixes (file, start_line, end_line, old_code, new_code)."]
+        if problems:
+            kept = f" ({len(valid)} fix(es) were fine and are kept)" if valid else ""
+            return "fix", "ERROR: fixes rejected" + kept + ":\n- " + "\n- ".join(problems) + "\nCorrect them and submit again."
     return "", ""
 
 
@@ -314,7 +334,7 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
     answer: Optional[Dict[str, Any]] = None
     failure = ""
     model_calls = tool_calls = silent = rejected = 0
-    primary_asked = told_budget = False
+    primary_asked = told_budget = fix_asked = False
 
     model = None
     try:
@@ -380,8 +400,10 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
                     except ValidationError as exc:
                         result = f"ERROR: invalid findings: {exc.errors(include_url=False, include_input=False)}"[:1500]
                     else:
-                        kind, result = _problem(findings, tools, primary_asked or force)
+                        kind, result = _problem(findings, tools, primary_asked or force,
+                                                propose_fix and not fix_asked and not force)
                         primary_asked = primary_asked or kind == "primary"
+                        fix_asked = fix_asked or kind == "fix"
                         rejected += kind == "evidence"
                         if not kind:
                             answer, result = findings, "Findings received."

@@ -152,7 +152,10 @@ def test_mixed_case_file_path_evidence_is_kept(index):
               "call_chain": ["ProcessOrder", "CalcTotal"],
               "alternatives": [{"cause": "bad input", "why_rejected": "input is constant"}],
               "validation_steps": ["run overflow regression test"],
-              "proposed_fix": {"minimum_safe_change": "use CLng", "code_change": "CalcTotal = CLng(...)"}}
+              "proposed_fix": {"minimum_safe_change": "use CLng", "code_change": "CalcTotal = CLng(...)"},
+              "fixes": [{"file": "orders/Calc.asp", "start_line": 11, "end_line": 14,
+                         "old_code": "  CalcTotal = CInt(GetPrice(id) * GetQty(id))",
+                         "new_code": "  CalcTotal = CLng(GetPrice(id) * GetQty(id))"}]}
     out = finalize(answer, index, tools, propose_fix=True)
     assert out["status"] == "confirmed" and out["confidence"] == 90
     assert out["evidence"][0]["function"] == "orders/Calc.asp::CalcTotal"   # real enclosing function
@@ -173,6 +176,10 @@ def test_evidence_not_read_is_dropped_and_status_is_consistent(index):
 
 
 # ---- full loop with a scripted model ---------------------------------------------
+CALC_FIX = {"file": "orders/Calc.asp", "start_line": 11, "end_line": 14,
+            "old_code": "  CalcTotal = CInt(GetPrice(id) * GetQty(id))",
+            "new_code": "  CalcTotal = CLng(GetPrice(id) * GetQty(id))", "why": "CInt overflows"}
+
 FINAL = call("submit_findings", **{
     "status": "confirmed", "confidence": 90,
     "root_cause": "CalcTotal narrows the product with CInt, which overflows above 32767.",
@@ -180,6 +187,7 @@ FINAL = call("submit_findings", **{
     "evidence": [{"file": "orders/Calc.asp", "start_line": 11, "end_line": 14, "explanation": "CInt narrowing"}],
     "call_chain": ["ProcessOrder", "CalcTotal"],
     "affected_functions": ["CalcTotal"], "affected_files": ["orders/Calc.asp"],
+    "fixes": [CALC_FIX],
     "proposed_fix": {"strategy": "Use a wider type", "minimum_safe_change": "Replace CInt with CLng",
                      "code_change": "CalcTotal = CLng(GetPrice(id) * GetQty(id))", "risks": ["CLng also has a limit"]},
     "alternatives": [{"cause": "GetPrice returns bad data", "why_rejected": "returns constant 40000"}],
