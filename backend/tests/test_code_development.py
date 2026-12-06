@@ -143,10 +143,79 @@ class CodeDevelopmentTests(unittest.TestCase):
             self.assertEqual((repo / "calc.js").read_text(encoding="utf-8").count(change["old_code"]), 1)
             self.assertIn("+total = 2", patched["patched_files"][0]["diff"])
             self.assertEqual(patched["validation"]["source"], "analysis_fixes")
-            # the edit in the other file is listed, not silently dropped
-            self.assertEqual([f["file"] for f in patched["remaining_fixes"]], ["other.js"])
+            # the edit in the other file is a second patch of the same proposal, nothing is dropped
+            self.assertEqual([Path(p["file_path"]).name for p in patched["patches"]], ["calc.js", "other.js"])
+            self.assertEqual([Path(p["file_path"]).name for p in patched["patched_files"]], ["calc.js", "other.js"])
+            self.assertIn("+z = 2", patched["patched_files"][1]["diff"])
+            self.assertEqual(patched["remaining_fixes"], [])
             self.assertFalse(patched["patch_applied"])
             self.assertEqual((repo / "calc.js").read_text(encoding="utf-8").count("total = 2"), 0)
+            self.assertEqual((repo / "other.js").read_text(encoding="utf-8"), "z = 1\n")
+
+    def test_a_fix_that_cannot_be_patched_is_listed_not_dropped(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            (repo / "calc.js").write_text("a = 1\ntotal = 1\n", encoding="utf-8")
+            (repo / "other.js").write_text("z = 5\n", encoding="utf-8")  # no longer what the analysis saw
+            fixes = [
+                {"file": "calc.js", "start_line": 2, "end_line": 2, "old_code": "total = 1",
+                 "new_code": "total = 2", "why": "w", "syntax": "ok", "warnings": []},
+                {"file": "other.js", "start_line": 1, "end_line": 1, "old_code": "z = 1",
+                 "new_code": "z = 2", "why": "w", "syntax": "ok", "warnings": []},
+            ]
+            with patch.dict("os.environ", {"BASE_ROOT_DIRECTORY": str(repo)}, clear=True):
+                out = self.agent.execute(self._analysis_state(repo, fixes))
+            patched = out["code_patch"]
+            self.assertEqual(len(patched["patches"]), 1)
+            self.assertEqual([f["file"] for f in patched["remaining_fixes"]], ["other.js"])
+            self.assertIn("other.js", patched["remaining_fixes"][0]["problem"])
+
+    def _two_file_repo(self, repo):
+        (repo / "calc.js").write_text("a = 1\ntotal = 1\n", encoding="utf-8")
+        (repo / "other.js").write_text("z = 1\n", encoding="utf-8")
+        edits = [(repo / "calc.js", "total = 1", "total = 2"), (repo / "other.js", "z = 1", "z = 2")]
+        return [(path, PatchProposal(summary="s", risk="low",
+                                     changes=[PatchChange(operation="replace", old_code=old, new_code=new)]))
+                for path, old, new in edits]
+
+    def test_apply_patch_set_changes_every_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            targets = self._two_file_repo(repo)
+            result = self.agent.apply_patch_set(targets, backup_root=repo / "backup", ticket_id="T-1", repo_root=repo)
+            self.assertTrue(result["patch_applied"])
+            self.assertEqual((repo / "calc.js").read_text(encoding="utf-8"), "a = 1\ntotal = 2\n")
+            self.assertEqual((repo / "other.js").read_text(encoding="utf-8"), "z = 2\n")
+            self.assertEqual(len(result["backup_files"]), 2)
+            self.assertEqual(result["changes_count"], 2)
+
+    def test_apply_patch_set_changes_nothing_when_one_patch_cannot_apply(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            targets = self._two_file_repo(repo)
+            (repo / "other.js").write_text("z = 9\n", encoding="utf-8")  # edited since the patch was made
+            with self.assertRaises(ValueError):
+                self.agent.apply_patch_set(targets, backup_root=repo / "backup", ticket_id="T-1", repo_root=repo)
+            self.assertEqual((repo / "calc.js").read_text(encoding="utf-8"), "a = 1\ntotal = 1\n")
+            self.assertEqual((repo / "other.js").read_text(encoding="utf-8"), "z = 9\n")
+
+    def test_apply_patch_set_rolls_back_files_already_written(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            targets = self._two_file_repo(repo)
+            real = self.agent.apply_patch
+            calls = []
+
+            def flaky(path, proposal, **kwargs):
+                calls.append(path)
+                if len(calls) == 2:
+                    raise OSError("disk full")
+                return real(path, proposal, **kwargs)
+
+            with patch.object(self.agent, "apply_patch", side_effect=flaky):
+                with self.assertRaises(OSError):
+                    self.agent.apply_patch_set(targets, backup_root=repo / "backup", ticket_id="T-1", repo_root=repo)
+            self.assertEqual((repo / "calc.js").read_text(encoding="utf-8"), "a = 1\ntotal = 1\n")
 
     def test_parse_line_range_has_no_default_fallback(self):
         with self.assertRaisesRegex(ValueError, "Invalid line_range format"):

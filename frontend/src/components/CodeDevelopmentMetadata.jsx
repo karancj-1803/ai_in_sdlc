@@ -72,7 +72,14 @@ export default function CodeDevelopmentMetadata({ data }) {
         <div className="grid grid-cols-2 gap-2">
           <Detail label="Match Count" value={validation.match_count ?? '—'} />
           <Detail label="Status" value={payload.status || 'Generated'} />
+          <Detail label="Patch Source" value={validation.source === 'analysis_fixes' ? 'Checked fixes from analysis' : validation.source === 'model' ? 'Model-written patch' : '—'} />
+          <Detail label="Files Changed" value={diffs.length || '—'} />
         </div>
+        {normalizeList(payload.remaining_fixes).length > 0 && (
+          <div className="mt-2">
+            <Detail label="Edits Not Patched" value={normalizeList(payload.remaining_fixes).map((fix) => fix?.problem || fix?.file || String(fix))} />
+          </div>
+        )}
         {structuralWarnings.length > 0 && (
           <div className="mt-2">
             <Detail label="Structural Warnings" value={structuralWarnings} />

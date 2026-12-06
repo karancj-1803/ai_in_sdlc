@@ -3,6 +3,7 @@ import difflib
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -173,13 +174,40 @@ class CodingAgent:
             checked_fixes = [f for f in (report.get("fixes") or [])
                              if isinstance(f, dict) and f.get("file") and f.get("old_code")]
             remaining_fixes: List[Dict[str, Any]] = []
+            entries: List[Tuple[Path, PatchProposal, Any]] = []
+
+            def fail(errors: List[str]) -> Dict[str, Any]:
+                return {
+                    "code_patch": None,
+                    "logs": [
+                        f"[{timestamp}] [Code Development Agent] Patch validation failed for ticket '{ticket_id}'.",
+                        *[f"[{timestamp}] [Code Development Agent] {error}" for error in errors],
+                    ],
+                    "current_step": "code_development",
+                    "completed_steps": [],
+                    "step_outputs": {"code_development": None},
+                    "pending_approval": "code_development",
+                    "approval_next": "code_review",
+                    "llm_usage": self.last_llm_usage,
+                    "error": "; ".join(errors),
+                }
+
             if checked_fixes:
-                # Code Analysis already located and checked the edits: use them as they are.
-                target_file = self.load_file(repo_root, {"file": checked_fixes[0]["file"]})
-                target_lines = self.load_file_lines(target_file)
-                patch_proposal = self.patch_from_fix(target_lines, checked_fixes[0], report)
-                remaining_fixes = checked_fixes[1:]
+                # Code Analysis already located and checked the edits: one patch per edit, no model call.
                 patch_source = "analysis_fixes"
+                for fix in checked_fixes:
+                    try:
+                        fix_file = self.load_file(repo_root, {"file": fix["file"]})
+                        fix_proposal = self.patch_from_fix(self.load_file_lines(fix_file), fix, report)
+                        fix_validation = self.validate_patch(fix_proposal, fix_file)
+                        if not fix_validation.valid:
+                            raise ValueError("; ".join(fix_validation.errors))
+                    except Exception as exc:  # listed for the reviewer, never silently dropped
+                        remaining_fixes.append({**fix, "problem": f"{fix['file']}: {exc}"})
+                        continue
+                    entries.append((fix_file, fix_proposal, fix_validation))
+                if not entries:
+                    return fail([f["problem"] for f in remaining_fixes])
             else:
                 patch_source = "model"
                 snippet = single_problem.get("snippet")
@@ -215,42 +243,39 @@ class CodingAgent:
                     patch_prompt=patch_prompt,
                 )
 
-            validation = self.validate_patch(patch_proposal, target_file)
-            if not validation.valid:
-                return {
-                    "code_patch": None,
-                    "logs": [
-                        f"[{timestamp}] [Code Development Agent] Patch validation failed for ticket '{ticket_id}'.",
-                        *[f"[{timestamp}] [Code Development Agent] {error}" for error in validation.errors],
-                    ],
-                    "current_step": "code_development",
-                    "completed_steps": [],
-                    "step_outputs": {"code_development": None},
-                    "pending_approval": "code_development",
-                    "approval_next": "code_review",
-                    "llm_usage": self.last_llm_usage,
-                    "error": "; ".join(validation.errors),
-                }
+                validation = self.validate_patch(patch_proposal, target_file)
+                if not validation.valid:
+                    return fail(validation.errors)
+                entries.append((target_file, patch_proposal, validation))
 
-            structural_validation = self.validate_vbscript_structure_text(
-                self.apply_changes_for_preview(target_file, patch_proposal)
-            )
-            diff_text = self.generate_diff(target_file, patch_proposal)
+            target_file, patch_proposal, validation = entries[0]
+            patched_files: List[Dict[str, str]] = []
+            patches: List[Dict[str, Any]] = []
+            warnings: List[str] = []
+            for entry_file, entry_proposal, _ in entries:
+                checked = self.validate_vbscript_structure_text(self.apply_changes_for_preview(entry_file, entry_proposal))
+                warnings += [f"{entry_file.name}: {w}" if len(entries) > 1 else w for w in checked["warnings"]]
+                patched_files.append({"file_path": str(entry_file),
+                                      "diff": self.generate_diff(entry_file, entry_proposal)})
+                patches.append({"file_path": str(entry_file), "patch": entry_proposal.model_dump()})
+            structural_validation = {"warnings": warnings}
+            diff_text = "\n".join(item["diff"] for item in patched_files)
             approval_payload = self.request_approval(patch_proposal, diff_text, structural_validation)
             code_patch = {
                 "ticket_id": ticket_id,
-                "patched_files": [{"file_path": str(target_file), "diff": diff_text}],
+                "patched_files": patched_files,
                 "summary": patch_proposal.summary,
                 "risk": patch_proposal.risk,
                 "status": "WAITING_APPROVAL",
-                "patch": patch_proposal.model_dump(),
+                "patch": patch_proposal.model_dump(),  # the first patch, for older readers
+                "patches": patches,                   # every patch, applied together on approval
                 "patch_applied": False,
                 "validation": {
                     "match_count": validation.match_count,
-                    "structural_warnings": structural_validation["warnings"],
+                    "structural_warnings": warnings,
                     "source": patch_source,
                 },
-                # Checked edits for other places/files. This patch covers only the first.
+                # Checked edits that could not be turned into a valid patch, with the reason.
                 "remaining_fixes": remaining_fixes,
                 "llm_usage": self.last_llm_usage,
                 "error": None,
@@ -381,6 +406,9 @@ class CodingAgent:
         """One replace change from a checked fix, widened with neighbouring lines until it is unique in the file."""
         start, end = int(fix["start_line"]), int(fix["end_line"])
         new_lines = str(fix.get("new_code") or "").splitlines()
+        expected = [line.rstrip() for line in str(fix.get("old_code") or "").splitlines()]
+        if [line.rstrip() for line in lines[start - 1:end]] != expected:
+            raise ValueError(f"The file no longer matches what code analysis saw at {fix.get('file')}:{start}-{end}.")
         whole = "\n".join(lines)
         for pad in range(0, 6):
             first, last = max(0, start - 1 - pad), min(len(lines), end + pad)
@@ -772,6 +800,46 @@ class CodingAgent:
             "backup_file": str(backup_path),
             "patch_applied": True,
             "changes_count": len(patch.changes),
+        }
+
+    def apply_patch_set(
+        self,
+        targets: List[Tuple[Path, PatchProposal]],
+        backup_root: Optional[Path] = None,
+        ticket_id: Optional[str] = None,
+        repo_root: Optional[Path] = None,
+    ) -> Dict[str, Any]:
+        """Apply patches to several files as one unit: all of them, or none.
+
+        Every patch is checked against its file first. If a write fails part way, the
+        files already written are put back from their backups.
+        """
+        if not targets:
+            raise ValueError("No patches to apply.")
+        for path, proposal in targets:
+            result = self.validate_patch(proposal, path)
+            if not result.valid:
+                raise ValueError(f"{path.name}: " + "; ".join(result.errors))
+            self.apply_changes_for_preview(path, proposal)
+
+        done: List[Tuple[Path, str]] = []
+        changes = 0
+        try:
+            for path, proposal in targets:
+                applied = self.apply_patch(path, proposal, backup_root=backup_root,
+                                           ticket_id=ticket_id, repo_root=repo_root)
+                done.append((path, applied["backup_file"]))
+                changes += applied["changes_count"]
+        except Exception:
+            for path, backup in reversed(done):
+                shutil.copy2(backup, path)
+            raise
+        return {
+            "backup_file": done[0][1],
+            "backup_files": [backup for _, backup in done],
+            "files_modified": [str(path) for path, _ in done],
+            "patch_applied": True,
+            "changes_count": changes,
         }
 
     def validate_vbscript_structure_text(self, text: str) -> Dict[str, Any]:
