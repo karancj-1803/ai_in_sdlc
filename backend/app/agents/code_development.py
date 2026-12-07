@@ -262,14 +262,15 @@ class CodingAgent:
         return [w for w in warnings if "no longer parses" in w]
 
     def _patch_from_checked_fixes(self, lines: List[str], target_file: Path, file_fixes: List[Dict[str, Any]],
-                                  report: Dict[str, Any]) -> Tuple[Optional[Tuple[Path, PatchProposal, Any]], List[Dict[str, Any]]]:
+                                  report: Dict[str, Any], ticket_id: str) -> Tuple[Optional[Tuple[Path, PatchProposal, Any]], List[Dict[str, Any]]]:
         """The checked fixes of one file as one patch; fixes that cannot be patched are returned with the reason."""
         accepted: List[Dict[str, Any]] = []
         left_over: List[Dict[str, Any]] = []
         entry: Optional[Tuple[Path, PatchProposal, Any]] = None
         for fix in file_fixes:
             try:
-                proposal = self.patch_from_fixes(lines, accepted + [fix], report)
+                proposal = self.patch_from_fixes(lines, accepted + [fix], report,
+                                                 ticket_id=ticket_id, target_file=target_file)
                 validation = self.validate_patch(proposal, target_file)
                 if not validation.valid:
                     raise ValueError("; ".join(validation.errors))
@@ -323,6 +324,7 @@ class CodingAgent:
             if self.last_llm_usage is not usage_marker:
                 usage_parts.append(self.last_llm_usage)
                 self.last_llm_usage = usage_marker
+            proposal = self._annotate_ticket_marker(target_file, proposal, ticket_id)
             validation = self.validate_patch(proposal, target_file)
             if not validation.valid:
                 errors = validation.errors
@@ -335,7 +337,7 @@ class CodingAgent:
 
         name = target_file.name
         if file_fixes:
-            entry, left_over = self._patch_from_checked_fixes(lines, target_file, file_fixes, report)
+            entry, left_over = self._patch_from_checked_fixes(lines, target_file, file_fixes, report, ticket_id)
             if entry is not None:
                 return entry, "analysis_fixes_fallback", [f"{name}: model patch not used: {e}" for e in errors], left_over
             reason = f" (the model also failed: {'; '.join(errors)})" if errors else ""
@@ -643,11 +645,15 @@ class CodingAgent:
 
         return lines[start_idx:end_idx]
 
-    def patch_from_fix(self, lines: List[str], fix: Dict[str, Any], report: Dict[str, Any]) -> PatchProposal:
+    def patch_from_fix(self, lines: List[str], fix: Dict[str, Any], report: Dict[str, Any],
+                       ticket_id: Optional[str] = None,
+                       target_file: Optional[Path] = None) -> PatchProposal:
         """One replace change from a checked fix (see patch_from_fixes)."""
-        return self.patch_from_fixes(lines, [fix], report)
+        return self.patch_from_fixes(lines, [fix], report, ticket_id=ticket_id, target_file=target_file)
 
-    def patch_from_fixes(self, lines: List[str], fixes: List[Dict[str, Any]], report: Dict[str, Any]) -> PatchProposal:
+    def patch_from_fixes(self, lines: List[str], fixes: List[Dict[str, Any]], report: Dict[str, Any],
+                         ticket_id: Optional[str] = None,
+                         target_file: Optional[Path] = None) -> PatchProposal:
         """One patch for a file from its checked fixes, with one replace change per fix.
 
         Each change is widened with neighbouring lines until it is unique in the file. Changes
@@ -695,11 +701,14 @@ class CodingAgent:
         reason = (root_cause.get("reason") if isinstance(root_cause, dict) else "") or ""
         whys = list(dict.fromkeys(str(f.get("why")).strip() for _, _, _, f in edits if f.get("why")))
         syntaxes = {str(f.get("syntax", "not checked")) for _, _, _, f in edits}
-        return PatchProposal(
+        proposal = PatchProposal(
             summary="; ".join(whys) or reason or "Apply the checked fix from code analysis.",
             risk=f"Checked against the file: old_code matched once per change, syntax {', '.join(sorted(syntaxes))}.",
             changes=changes,
         )
+        if ticket_id and target_file is not None:
+            proposal = self._annotate_ticket_marker(target_file, proposal, ticket_id)
+        return proposal
 
     def build_patch_prompt(
         self,
@@ -754,6 +763,11 @@ class CodingAgent:
             "which must occur exactly once in the file.\n"
             "Preserve the original indentation and newline style; do not reformat surrounding code.\n"
             "If old_code is indented, new_code must use the same indentation level and structure.\n"
+            "Mark each fixed replacement using the ticket ID. For a one-line replacement, append an appropriate "
+            f"language comment after the fixed line, for example: `// {ticket_id} fix` for JavaScript. "
+            f"For a replacement spanning multiple lines, add an appropriate language comment line before and "
+            f"after the fixed block, for example: `// {ticket_id} starts` and `// {ticket_id} ends`. "
+            "Use the language's native comment syntax (such as `#`, `'`, `/* */`, or `<!-- -->`).\n"
         )
 
     def _align_replacement_indentation(self, original_block: str, new_code: str) -> str:
@@ -1268,138 +1282,78 @@ class CodingAgent:
             return -1, -1, 0
 
         return compact_positions[compact_start], compact_positions[compact_end] + 1, 1
+
+    def _ticket_markers(self, target_file: Path, ticket_id: str) -> Tuple[str, str, str]:
+        """Return (line prefix, start marker, end marker) for the target language."""
+        if not ticket_id.strip():
+            return "", "", ""
+
+        language = self.language_of(target_file)
+        parser = language.parser
+        suffix = target_file.suffix.lower()
+        ticket = ticket_id.strip()
+
+        if suffix in {".html", ".htm", ".xml", ".xhtml"}:
+            return "html", f"<!-- {ticket} starts -->", f"<!-- {ticket} ends -->"
+        if suffix == ".css":
+            return "block", f"/* {ticket} starts */", f"/* {ticket} ends */"
+        if parser == "python":
+            return "python", f"# {ticket} starts", f"# {ticket} ends"
+        if parser in VB_PARSERS:
+            return "vb", f"' {ticket} starts", f"' {ticket} ends"
+        return "line", f"// {ticket} starts", f"// {ticket} ends"
+
+    def _annotate_ticket_marker(self, target_file: Path, proposal: PatchProposal,
+                                ticket_id: str) -> PatchProposal:
+        """Add the ticket fix marker to each replacement in a proposal."""
+        if not ticket_id.strip():
+            return proposal
+
+        style, start_marker, end_marker = self._ticket_markers(target_file, ticket_id)
+        ticket = ticket_id.strip()
+        annotated: List[PatchChange] = []
+
+        for change in proposal.changes:
+            new_code = self._normalize_newlines(change.new_code)
+            lines = new_code.splitlines()
+
+            # Do not duplicate markers if a patch is generated more than once.
+            if ticket in new_code and (f"{ticket} fixed" in new_code or
+                                       f"{ticket} starts" in new_code or f"{ticket} ends" in new_code):
+                annotated.append(change.model_copy(deep=True))
+                continue
+
+            if len([line for line in lines if line.strip()]) <= 1:
+                if style == "html":
+                    marked = f"{new_code} <!-- {ticket} fix -->"
+                elif style == "block":
+                    marked = f"{new_code} /* {ticket} fix */"
+                elif style == "python":
+                    marked = f"{new_code}  # {ticket} fix"
+                elif style == "vb":
+                    marked = f"{new_code} ' {ticket} fix"
+                else:
+                    marked = f"{new_code} // {ticket} fix"
+            else:
+                if style == "html":
+                    marked = "\n".join([start_marker, *lines, end_marker])
+                elif style == "block":
+                    marked = "\n".join([start_marker, *lines, end_marker])
+                else:
+                    indent = ""
+                    if lines:
+                        first = next((line for line in lines if line.strip()), "")
+                        indent = first[:len(first) - len(first.lstrip())]
+                    marked = "\n".join([indent + start_marker, *lines,
+                                        indent + end_marker])
+
+            annotated.append(PatchChange(
+                operation=change.operation,
+                old_code=change.old_code,
+                new_code=marked,
+            ))
+
+        return PatchProposal(summary=proposal.summary, risk=proposal.risk, changes=annotated)
 def run_code_development(state: AgentState) -> Dict[str, Any]:
     agent = CodingAgent()
     return agent.execute(state)
-
-if __name__ == '__main__':
-
-    repo_root = "C:\\Users\\2000207829\\Downloads\\jira-agent-main\\jira-agent-main\\backend\\app\\test_file\\"
-
-    state = {
-    "code_analysis_report": {
-        "ticket_id": "SLAC-BIG-NUMBER-CONVERSION",
-        "repo_root": r"C:\Users\2000207829\Downloads\jira-agent-main\jira-agent-main\backend\app\test_file",
-        "code_change_required": True,
-
-        "likely_files": [
-            {
-                "file": "list_com.inc",
-                "line_range": "4314-4316",
-                "score": 1.0,
-                "keywords": [
-                    "strTotalSLAC",
-                    "sSlac",
-                    "CInt",
-                    "SLAC",
-                    "conversion"
-                ],
-                "reason": "The SLAC value is converted using CInt, whose range can overflow for large SLAC totals."
-            }
-        ],
-
-        "single_problem_file": {
-            "snippet": "strTotalSLAC = strTotalSLAC + CInt(sSlac)",
-            "code_fix_suggestion": (
-                "Replace the CInt conversion with a suitable larger numeric "
-                "conversion so accumulated SLAC values do not overflow. "
-                "Use CLng when the numeric value is within the VBScript "
-                "Long range. Preserve the existing IF block and only change "
-                "the numeric conversion."
-            ),
-            "route_decision": "code_development"
-        },
-
-        "summary": "Large SLAC values cause a numeric conversion overflow",
-        "description": (
-            "The code converts sSlac to an integer with CInt before "
-            "adding it to strTotalSLAC."
-        ),
-        "affected_area": "list_com.inc",
-        "issue_type": "functional",
-        "expected_behavior": (
-            "SLAC values should be added correctly when they exceed "
-            "the CInt range."
-        ),
-        "actual_behavior": (
-            "CInt raises a conversion or overflow error for large "
-            "numeric string values."
-        ),
-        "symptoms": [
-            "SLAC total conversion fails",
-            "Numeric overflow occurs",
-            "The house total processing stops or returns an error"
-        ],
-        "Observations": [
-            "The defect is in the HAWB SLAC accumulation block.",
-            "CInt is a 16-bit integer conversion in VBScript.",
-            "The accumulated value is stored in strTotalSLAC."
-        ],
-        "root_cause_analysis": {
-            "likely_root_cause": (
-                "CInt is unsuitable for the expected SLAC value range "
-                "and can overflow before the addition is completed."
-            )
-        },
-        "key_findings": [
-            "sSlac is first obtained as a string.",
-            "CInt converts sSlac into a restricted integer type.",
-            "The value is accumulated in strTotalSLAC.",
-            "A larger VBScript numeric conversion is required."
-        ],
-        "recommended_action": {
-            "primary_recommendation": (
-                "Replace CInt(sSlac) with CLng(sSlac) if the value fits "
-                "within the VBScript Long range."
-            )
-        },
-        "screen_context": {
-            "raw_text": "HAWB SLAC totals",
-            "screen_names": ["AWB / House AWB information"],
-            "section_names": ["FIS135", "HAWB SLAC totals"],
-            "tokens": ["HAWB", "SLAC", "sSlac", "strTotalSLAC"]
-        },
-        "decision": {
-            "app_functionality_status": "affected",
-            "expected_behavior_match": False,
-            "decision_reason": (
-                "Large string values are incorrectly processed through "
-                "the CInt numeric conversion."
-            )
-        }
-        
-    }
-}
-    try:
-        with open('app/test_file/test_report.txt', 'w') as f:
-            result = run_code_development(state)
-            print(result)
-            print("Status:", result["status"])
-            print("Error:", result["error"])
-            print("Summary:", result["code_patch"]["summary"])
-            print("Risk:", result["code_patch"]["risk"])
-            print("\nDIFF:\n", result["diff"])
-            print("\nVALIDATION:\n", result["structural_validation"])
-
-            f.write('\n'+"="*50)
-            f.write("\nTest Case Scenarios\n")
-            f.write("="*50+'\n')
-            f.write("State:\n")
-            f.write(json.dumps(state, indent=2, default=str))
-            f.write('\n'+"="*50+'\n')
-            f.write("Result:\n")
-            f.write(json.dumps(result, indent=2, default=str))
-
-            choice = input('Can I apply the patch?[Y/N]' )
-            if choice.upper() == 'Y':
-                agent = CodingAgent()
-                patch = PatchProposal.model_validate(result["patch"])
-                target = Path(result["code_patch"]["patched_files"][0]["file_path"])
-                f.write('\n'+'='*50+'\n')
-                f.write("Patch\n")
-                f.write(json.dumps(patch, indent=2, default=str))
-                print(agent.apply_patch(target, patch))
-            else:
-                print("No working.")
-    except Exception as e:
-        print(e)

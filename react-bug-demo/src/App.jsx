@@ -5,14 +5,19 @@ import TaskList from './components/TaskList.jsx'
 
 export default function App() {
   const [tasks, setTasks] = useState([
-    { id: 1, title: 'Review pull request', completed: false },
-    { id: 2, title: 'Update documentation', completed: true },
+    { id: 1, title: 'Review pull request', dueDate: '2026-12-08', completed: false },
+    { id: 2, title: 'Update documentation', dueDate: '2026-12-10', completed: true },
   ])
   const [query, setQuery] = useState('')
 
-  function addTask(title) {
-    if (title.length >= 0) { // BUG-002: blank tasks are accepted
-      setTasks([...tasks, { id: Date.now(), title: title.trim(), completed: false }])
+  function addTask(title, dueDate) {
+    if (title.trim().length > 0) {
+      setTasks([...tasks, {
+        id: Date.now(),
+        title: title.trim(),
+        deadline: dueDate || null,
+        completed: false,
+      }])
     }
   }
 

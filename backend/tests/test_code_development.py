@@ -553,6 +553,28 @@ class CodeDevelopmentTests(unittest.TestCase):
             self.assertIn('\r\n\t\tIf Value Then\r\n', updated)
             self.assertIn('\r\n\t\t\tResponse.Write "new"\r\n', updated)
 
+    def test_ticket_marker_is_added_after_a_single_line_fix(self):
+        proposal = PatchProposal(summary="s", risk="low", changes=[
+            PatchChange(operation="replace", old_code="onAdd(title, null)", new_code="onAdd(title, dueDate)"),
+        ])
+        marked = self.agent._annotate_ticket_marker(Path("src/components/TaskForm.jsx"), proposal, "DUM-9")
+        self.assertEqual(marked.changes[0].new_code, "onAdd(title, dueDate) // DUM-9 fix")
+
+    def test_ticket_marker_wraps_a_multiple_line_fix(self):
+        proposal = PatchProposal(summary="s", risk="low", changes=[
+            PatchChange(operation="replace", old_code="old", new_code="function f() {\n  return 1\n}"),
+        ])
+        marked = self.agent._annotate_ticket_marker(Path("src/App.js"), proposal, "DUM-9")
+        self.assertTrue(marked.changes[0].new_code.startswith("// DUM-9 starts\n"))
+        self.assertTrue(marked.changes[0].new_code.endswith("// DUM-9 ends"))
+
+    def test_ticket_marker_uses_python_comment_syntax(self):
+        proposal = PatchProposal(summary="s", risk="low", changes=[
+            PatchChange(operation="replace", old_code="return 1", new_code="return 2"),
+        ])
+        marked = self.agent._annotate_ticket_marker(Path("src/app.py"), proposal, "DUM-9")
+        self.assertEqual(marked.changes[0].new_code, "return 2  # DUM-9 fix")
+
 
 class ModelWritesTheFixTests(unittest.TestCase):
     """Code analysis locates the problem and recommends a fix; Code Development writes the fix."""

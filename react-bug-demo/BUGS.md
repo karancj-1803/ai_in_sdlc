@@ -51,3 +51,37 @@
       "snippet": "  function deleteTask(id) {\n    setTasks(tasks.filter(task => task.id === id)) // BUG-004: selected task is retained instead of deleted\n  }",
       "code_fix_suggestion": "function deleteTask(id) {\n    setTasks(tasks.filter(task => task.id !== id))\n  }"
     }
+
+## BUG-005 — Due date not being set correctly across files
+**Description:** The due date for tasks is not being set or updated correctly when tasks are added or modified. This may be due to inconsistent handling of the due date state or props across different components.
+
+**Expected output:** Tasks should have their due date set correctly when created or updated, and this change should be reflected across all components and files.
+
+## BUG-006 — Newly added tasks lose their selected due date
+**Summary:** A task is created without its selected due date when the user submits the task form.
+
+**Description:** As a user, I can enter a task title and select a due date, but after submitting the form, the new task appears without the date I selected. The task list does not show the selected due date, even though the form allowed one to be chosen. The task should retain the selected due date when it is created and display it consistently in the task list.
+
+**fixes:**
+[
+  {
+    "file": "src/components/TaskForm.jsx",
+    "start_line": 6,
+    "end_line": 9,
+    "old_code": "  function submit(event) {\n    event.preventDefault()\n    onAdd(title, null) // BUG-006: selected due date is discarded by the form\n    setTitle('')\n    setDueDate('')\n  }",
+    "new_code": "  function submit(event) {\n    event.preventDefault()\n    onAdd(title, dueDate)\n    setTitle('')\n    setDueDate('')\n  }",
+    "why": "Pass the selected due-date state to App instead of discarding it.",
+    "syntax": "ok",
+    "warnings": []
+  },
+  {
+    "file": "src/App.jsx",
+    "start_line": 13,
+    "end_line": 20,
+    "old_code": "        deadline: dueDate || null, // BUG-006: incorrect property name; TaskList reads dueDate",
+    "new_code": "        dueDate: dueDate || null,",
+    "why": "Store the date under the property name consumed by TaskList.",
+    "syntax": "ok",
+    "warnings": []
+  }
+]

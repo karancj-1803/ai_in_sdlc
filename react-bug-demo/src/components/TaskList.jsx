@@ -8,7 +8,10 @@ export default function TaskList({ tasks, onToggle, onDelete }) {
           <button className="toggle" onClick={() => onToggle(task.id)}>
             {task.completed ? '✓' : '○'}
           </button>
-          <span>{task.title}</span>
+          <span>
+            {task.title}
+            <small className="due-date">Due: {task.dueDate || 'No due date'}</small>
+          </span>
           <button className="delete" onClick={() => onDelete(task.id)}>Delete</button>
         </li>
       ))}
