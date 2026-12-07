@@ -8,9 +8,9 @@ export default function ReviewBooking() {
   const flight = selectedFlight
   const passenger = passengers[0]
   const singleTravelerFare = flight?.price || 4850
+  const travelerCount = Math.max(1, Number(search.passengers) || 1)
 
-  // BUG-FLTR-101: fare calculation currently ignores the number of travelers.
-  const baseFare = singleTravelerFare
+  const baseFare = singleTravelerFare * travelerCount
   const taxes = baseFare * 0.12
   const total = baseFare + taxes
 
