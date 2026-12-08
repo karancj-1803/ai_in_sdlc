@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from app.agents.code_analysis_agent.indexer import RepositoryIndexer
 from app.agents.code_analysis_agent.language_registry import detect_language
 from app.agents.code_checks import structure_warnings
+from app.agents.ticket_markers import ticket_markers
 from app.graph.state import AgentState
 from app.utils import normalize_llm_usage
 
@@ -171,18 +172,23 @@ class CodingAgent:
     # ---- locating the problem and building the model's request -------------------------------
     def _locations(self, report: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Where code analysis says the problem is: file and line range, one entry per place."""
-        found: List[Dict[str, Any]] = []
-        for fix in report.get("fixes") or []:
-            if not isinstance(fix, dict) or not str(fix.get("file") or "").strip():
-                continue
-            try:
-                start, end = int(fix["start_line"]), int(fix["end_line"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if 1 <= start <= end:
-                found.append({"file": str(fix["file"]).strip(), "start": start, "end": end})
-        if found:
-            return found
+        def places(key: str) -> List[Dict[str, Any]]:
+            out: List[Dict[str, Any]] = []
+            for fix in report.get(key) or []:
+                if not isinstance(fix, dict) or not str(fix.get("file") or "").strip():
+                    continue
+                try:
+                    start, end = int(fix["start_line"]), int(fix["end_line"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if 1 <= start <= end:
+                    out.append({"file": str(fix["file"]).strip(), "start": start, "end": end})
+            return out
+
+        # A place whose edit failed code analysis's check still has to change.
+        checked, unchecked = places("fixes"), places("rejected_fixes")
+        if checked:
+            return checked + unchecked
 
         candidates: List[Tuple[str, str]] = []
         problem = report.get("single_problem_file")
@@ -198,15 +204,21 @@ class CodingAgent:
                 start, end = self.parse_line_range(line_range)
             except ValueError:
                 continue
-            return [{"file": file_name, "start": start, "end": end}]
-        return []
+            primary = {"file": file_name, "start": start, "end": end}
+            return [primary] + [place for place in unchecked if place != primary]
+        return unchecked
 
-    def _recommendation(self, report: Dict[str, Any], file_fixes: List[Dict[str, Any]]) -> str:
+    def _recommendation(self, report: Dict[str, Any], file_fixes: List[Dict[str, Any]],
+                        unchecked: List[Dict[str, Any]]) -> str:
         """What code analysis recommends for one file, as text for the model to weigh."""
         parts: List[str] = []
         for fix in sorted(file_fixes, key=lambda f: int(f.get("start_line") or 0)):
             why = f"\nWhy: {fix['why']}" if fix.get("why") else ""
             parts.append(f"Lines {fix.get('start_line')}-{fix.get('end_line')}: replace with\n{fix.get('new_code')}{why}")
+        for place in unchecked:
+            parts.append(f"Lines {place.get('start_line')}-{place.get('end_line')}: also has to change, but the "
+                         f"suggested edit did not match the file.\nWhy: {place.get('why')}\n"
+                         f"Suggested code, check it against the file:\n{place.get('new_code', '')}")
         if not parts:
             problem = report.get("single_problem_file")
             suggestion = problem.get("code_fix_suggestion") if isinstance(problem, dict) else ""
@@ -283,7 +295,8 @@ class CodingAgent:
 
     def _patch_file(self, ticket_id: str, report: Dict[str, Any], repo_root: str, target_file: Path,
                     locations: List[Dict[str, Any]], file_fixes: List[Dict[str, Any]],
-                    usage_parts: List[Dict[str, Any]], usage_marker: Dict[str, Any]):
+                    usage_parts: List[Dict[str, Any]], usage_marker: Dict[str, Any],
+                    unchecked: List[Dict[str, Any]]):
         """Patch one file. Returns (entry or None, source, problems, fixes left unpatched)."""
         lines = self.load_file_lines(target_file)
         language = self.language_of(target_file)
@@ -305,7 +318,7 @@ class CodingAgent:
         likely_file = {"file": str(locations[0]["file"]), "line_range": ", ".join(f"{s}-{e}" for s, e in spans)}
         prompt = self.build_patch_prompt(
             ticket_id=ticket_id, file_path=str(target_file), analysis_report=report, likely_file=likely_file,
-            snippet=snippet, code_fix_suggestion=self._recommendation(report, file_fixes),
+            snippet=snippet, code_fix_suggestion=self._recommendation(report, file_fixes, unchecked),
             context_lines=context_lines, function_block=function_block)
 
         errors: List[str] = []
@@ -399,15 +412,25 @@ class CodingAgent:
                 by_file.setdefault(location["file"], []).append(location)
             for file_name, file_locations in by_file.items():
                 file_fixes = [f for f in checked_fixes if str(f["file"]).strip() == file_name]
+                unchecked = [f for f in (report.get("rejected_fixes") or [])
+                             if isinstance(f, dict) and str(f.get("file") or "").strip() == file_name]
                 try:
                     target_file = self.load_file(repo_root, {"file": file_name})
                 except Exception as exc:  # listed for the reviewer, never silently dropped
-                    remaining_fixes += [{**fix, "problem": f"{file_name}: {exc}"} for fix in file_fixes] \
+                    remaining_fixes += [{**fix, "problem": f"{file_name}: {exc}"} for fix in file_fixes + unchecked] \
                         or [{"file": file_name, "problem": f"{file_name}: {exc}"}]
                     continue
                 entry, source, problems, left_over = self._patch_file(
-                    ticket_id, report, repo_root, target_file, file_locations, file_fixes, usage_parts, usage_marker)
+                    ticket_id, report, repo_root, target_file, file_locations, file_fixes, usage_parts, usage_marker,
+                    unchecked)
                 remaining_fixes += left_over
+                # Only the model can deal with a place that has no checked edit. When its patch is not
+                # used, say so (with no checked fix at all, `problems` already names the file).
+                if file_fixes and source != "model":
+                    remaining_fixes += [
+                        {**place, "problem": f"{file_name}:{place.get('start_line')}-{place.get('end_line')}: "
+                                             f"not patched. {place.get('why')} ({place.get('problem')})"}
+                        for place in unchecked]
                 if entry is None:
                     remaining_fixes += [{"file": file_name, "problem": problem} for problem in problems]
                     continue
@@ -763,11 +786,7 @@ class CodingAgent:
             "which must occur exactly once in the file.\n"
             "Preserve the original indentation and newline style; do not reformat surrounding code.\n"
             "If old_code is indented, new_code must use the same indentation level and structure.\n"
-            "Mark each fixed replacement using the ticket ID. For a one-line replacement, append an appropriate "
-            f"language comment after the fixed line, for example: `// {ticket_id} fix` for JavaScript. "
-            f"For a replacement spanning multiple lines, add an appropriate language comment line before and "
-            f"after the fixed block, for example: `// {ticket_id} starts` and `// {ticket_id} ends`. "
-            "Use the language's native comment syntax (such as `#`, `'`, `/* */`, or `<!-- -->`).\n"
+            "Do not add ticket comments to the code; they are added automatically where the file allows it.\n"
         )
 
     def _align_replacement_indentation(self, original_block: str, new_code: str) -> str:
@@ -1283,77 +1302,70 @@ class CodingAgent:
 
         return compact_positions[compact_start], compact_positions[compact_end] + 1, 1
 
-    def _ticket_markers(self, target_file: Path, ticket_id: str) -> Tuple[str, str, str]:
-        """Return (line prefix, start marker, end marker) for the target language."""
-        if not ticket_id.strip():
-            return "", "", ""
-
-        language = self.language_of(target_file)
-        parser = language.parser
-        suffix = target_file.suffix.lower()
-        ticket = ticket_id.strip()
-
-        if suffix in {".html", ".htm", ".xml", ".xhtml"}:
-            return "html", f"<!-- {ticket} starts -->", f"<!-- {ticket} ends -->"
-        if suffix == ".css":
-            return "block", f"/* {ticket} starts */", f"/* {ticket} ends */"
-        if parser == "python":
-            return "python", f"# {ticket} starts", f"# {ticket} ends"
-        if parser in VB_PARSERS:
-            return "vb", f"' {ticket} starts", f"' {ticket} ends"
-        return "line", f"// {ticket} starts", f"// {ticket} ends"
-
     def _annotate_ticket_marker(self, target_file: Path, proposal: PatchProposal,
                                 ticket_id: str) -> PatchProposal:
-        """Add the ticket fix marker to each replacement in a proposal."""
-        if not ticket_id.strip():
+        """The proposal with ticket comments on the changes that can safely take one.
+
+        A change stays as it is when it covers only part of a line, already names the ticket,
+        changes nothing, or lands where a comment is not certainly a comment (see ticket_markers).
+        """
+        ticket = ticket_id.strip()
+        if not ticket:
+            return proposal
+        try:
+            current = self._normalize_newlines(self._read_text_with_encoding(target_file)[0])
+        except (OSError, ValueError):
             return proposal
 
-        style, start_marker, end_marker = self._ticket_markers(target_file, ticket_id)
-        ticket = ticket_id.strip()
-        annotated: List[PatchChange] = []
-
+        changes: List[PatchChange] = []
         for change in proposal.changes:
+            old_code = self._normalize_newlines(change.old_code)
             new_code = self._normalize_newlines(change.new_code)
-            lines = new_code.splitlines()
+            if current.count(old_code) == 1:
+                start = current.find(old_code)
+                end, replacement = start + len(old_code), new_code
+            else:
+                start, end, count = self._find_flexible_match(current, old_code)
+                if count != 1:  # validate_patch reports it
+                    changes.append(change)
+                    continue
+                replacement = self._align_replacement_indentation(current[start:end], new_code)
+            matched = current[start:end]
+            updated = current[:start] + replacement + current[end:]
+            body = replacement.rstrip("\n")
+            tail = replacement[len(body):]
+            line_start = updated.rfind("\n", 0, start) + 1
+            stop = start + len(body)
+            line_end = updated.find("\n", stop)
+            rest = updated[stop:len(updated) if line_end < 0 else line_end]
 
-            # Do not duplicate markers if a patch is generated more than once.
-            if ticket in new_code and (f"{ticket} fixed" in new_code or
-                                       f"{ticket} starts" in new_code or f"{ticket} ends" in new_code):
-                annotated.append(change.model_copy(deep=True))
+            markers = None
+            whole_lines = not updated[line_start:start].strip() and not rest.strip()
+            if (whole_lines and body.strip() and not body.startswith("\n") and ticket not in body
+                    and old_code.strip() != new_code.strip() and current.count(matched) == 1):
+                lines = [line for line in updated[line_start:stop].split("\n") if line.strip()]
+                indent = lines[0][:len(lines[0]) - len(lines[0].lstrip())]
+                markers = ticket_markers(target_file, updated, line_start, stop, ticket, len(lines) > 1, indent)
+            if markers is None:
+                changes.append(change)
+                current = updated
                 continue
 
-            if len([line for line in lines if line.strip()]) <= 1:
-                if style == "html":
-                    marked = f"{new_code} <!-- {ticket} fix -->"
-                elif style == "block":
-                    marked = f"{new_code} /* {ticket} fix */"
-                elif style == "python":
-                    marked = f"{new_code}  # {ticket} fix"
-                elif style == "vb":
-                    marked = f"{new_code} ' {ticket} fix"
-                else:
-                    marked = f"{new_code} // {ticket} fix"
-            else:
-                if style == "html":
-                    marked = "\n".join([start_marker, *lines, end_marker])
-                elif style == "block":
-                    marked = "\n".join([start_marker, *lines, end_marker])
-                else:
-                    indent = ""
-                    if lines:
-                        first = next((line for line in lines if line.strip()), "")
-                        indent = first[:len(first) - len(first.lstrip())]
-                    marked = "\n".join([indent + start_marker, *lines,
-                                        indent + end_marker])
+            before, after = markers
+            leading = updated[line_start:start]  # indentation that old_code did not include
+            if before and leading:
+                before = before.lstrip() + leading
+            marked = before + body + after + tail
+            changes.append(PatchChange(operation=change.operation, old_code=matched, new_code=marked))
+            current = current[:start] + marked + current[end:]
 
-            annotated.append(PatchChange(
-                operation=change.operation,
-                old_code=change.old_code,
-                new_code=marked,
-            ))
+        marked_proposal = PatchProposal(summary=proposal.summary, risk=proposal.risk, changes=changes)
+        # Last line of defence: never let the comments be what stops the file from parsing.
+        if self._breakage(target_file, marked_proposal) and not self._breakage(target_file, proposal):
+            return proposal
+        return marked_proposal
 
-        return PatchProposal(summary=proposal.summary, risk=proposal.risk, changes=annotated)
+
 def run_code_development(state: AgentState) -> Dict[str, Any]:
     agent = CodingAgent()
     return agent.execute(state)

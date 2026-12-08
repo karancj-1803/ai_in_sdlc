@@ -5,7 +5,7 @@ import TaskList from './components/TaskList.jsx'
 
 export default function App() {
   const [tasks, setTasks] = useState([
-    { id: 1, title: 'Review pull request', dueDate: '2026-12-08', completed: false },
+    { id: 1, title: 'Review pull request', dueDate: '2026-12-01', completed: false },
     { id: 2, title: 'Update documentation', dueDate: '2026-12-10', completed: true },
   ])
   const [query, setQuery] = useState('')

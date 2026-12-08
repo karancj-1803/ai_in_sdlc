@@ -137,6 +137,8 @@ class CodeAnalysisOutput(BaseModel):
     potential_risks: List[str] = Field(default_factory=list)
     single_problem_file: SingleProblemFile = Field(default_factory=SingleProblemFile)
     fixes: List[FixItem] = Field(default_factory=list)
+    # {file, start_line, end_line, why, new_code, problem}: places whose edit failed the check.
+    rejected_fixes: List[Dict[str, Any]] = Field(default_factory=list)
     review: Dict[str, Any] = Field(default_factory=lambda: {"verdict": "not_reviewed", "reasons": []})
     confidence: float = 0.0
     decision_reason: str = ""
@@ -497,6 +499,7 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
         alternative_fix_strategies=[],
         potential_risks=fix["risks"] + [w for f in result["fixes"] for w in f.get("warnings", [])],
         fixes=[FixItem(**f) for f in result["fixes"]],
+        rejected_fixes=result["rejected_fixes"],
         review=result["review"],
         single_problem_file=SingleProblemFile(
             file=primary.get("file", ""),

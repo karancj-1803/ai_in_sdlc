@@ -553,18 +553,25 @@ class CodeDevelopmentTests(unittest.TestCase):
             self.assertIn('\r\n\t\tIf Value Then\r\n', updated)
             self.assertIn('\r\n\t\t\tResponse.Write "new"\r\n', updated)
 
+    def _mark(self, name, proposal):
+        """The marker depends on where the fix lands, so it needs the file the patch is for."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / name
+            target.write_text(proposal.changes[0].old_code + "\n", encoding="utf-8")
+            return self.agent._annotate_ticket_marker(target, proposal, "DUM-9")
+
     def test_ticket_marker_is_added_after_a_single_line_fix(self):
         proposal = PatchProposal(summary="s", risk="low", changes=[
             PatchChange(operation="replace", old_code="onAdd(title, null)", new_code="onAdd(title, dueDate)"),
         ])
-        marked = self.agent._annotate_ticket_marker(Path("src/components/TaskForm.jsx"), proposal, "DUM-9")
+        marked = self._mark("TaskForm.jsx", proposal)
         self.assertEqual(marked.changes[0].new_code, "onAdd(title, dueDate) // DUM-9 fix")
 
     def test_ticket_marker_wraps_a_multiple_line_fix(self):
         proposal = PatchProposal(summary="s", risk="low", changes=[
             PatchChange(operation="replace", old_code="old", new_code="function f() {\n  return 1\n}"),
         ])
-        marked = self.agent._annotate_ticket_marker(Path("src/App.js"), proposal, "DUM-9")
+        marked = self._mark("App.js", proposal)
         self.assertTrue(marked.changes[0].new_code.startswith("// DUM-9 starts\n"))
         self.assertTrue(marked.changes[0].new_code.endswith("// DUM-9 ends"))
 
@@ -572,7 +579,7 @@ class CodeDevelopmentTests(unittest.TestCase):
         proposal = PatchProposal(summary="s", risk="low", changes=[
             PatchChange(operation="replace", old_code="return 1", new_code="return 2"),
         ])
-        marked = self.agent._annotate_ticket_marker(Path("src/app.py"), proposal, "DUM-9")
+        marked = self._mark("app.py", proposal)
         self.assertEqual(marked.changes[0].new_code, "return 2  # DUM-9 fix")
 
 
@@ -734,3 +741,71 @@ class ModelWritesTheFixTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RejectedAnalysisEditTests(unittest.TestCase):
+    """An edit code analysis could not verify still marks a place that has to change."""
+
+    def setUp(self):
+        self.agent = CodingAgent()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name)
+        (self.repo / "form.js").write_text("send(title, null)\n", encoding="utf-8")
+        (self.repo / "app.js").write_text("const task = { deadline: due }\n", encoding="utf-8")
+        self.prompts = {}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _state(self, fixes=True):
+        good = {"file": "form.js", "start_line": 1, "end_line": 1, "old_code": "send(title, null)",
+                "new_code": "send(title, due)", "why": "date is dropped"}
+        return {"code_analysis_report": {
+            "ticket_id": "T-1", "repo_root": str(self.repo), "code_change_required": True,
+            "single_problem_file": {"file": "form.js", "line_range": "1-1"},
+            "fixes": [good] if fixes else [],
+            "rejected_fixes": [{"file": "app.js", "start_line": 1, "end_line": 1,
+                                "why": "the list reads dueDate", "new_code": "const task = { dueDate: due }",
+                                "problem": "app.js: old_code not found in lines 1-1."}]}}
+
+    def _run(self, answers, state):
+        def generate(**kwargs):
+            name = kwargs["target_file"].name
+            self.prompts[name] = kwargs["patch_prompt"]
+            if isinstance(answers[name], Exception):
+                raise answers[name]
+            old, new = answers[name]
+            return PatchProposal(summary=name, risk="low",
+                                 changes=[PatchChange(operation="replace", old_code=old, new_code=new)])
+        with patch.object(self.agent, "generate_patch", side_effect=generate):
+            return self.agent.execute(state)
+
+    FORM = ("send(title, null)", "send(title, due)")
+    APP = ("const task = { deadline: due }", "const task = { dueDate: due }")
+
+    def test_both_files_are_patched_and_the_model_is_told_why(self):
+        out = self._run({"form.js": self.FORM, "app.js": self.APP}, self._state())
+        names = sorted(Path(f["file_path"]).name for f in out["code_patch"]["patched_files"])
+        self.assertEqual(names, ["app.js", "form.js"])
+        self.assertEqual(out["code_patch"]["remaining_fixes"], [])
+        self.assertIn("the list reads dueDate", self.prompts["app.js"])
+
+    def test_a_place_the_model_cannot_patch_is_listed_for_the_reviewer(self):
+        out = self._run({"form.js": self.FORM, "app.js": RuntimeError("no answer")}, self._state())
+        [left] = out["code_patch"]["remaining_fixes"]
+        self.assertEqual(left["file"], "app.js")
+        self.assertIn("no answer", left["problem"])
+
+    def test_without_any_checked_fix_the_main_location_is_still_patched(self):
+        out = self._run({"form.js": self.FORM, "app.js": self.APP}, self._state(fixes=False))
+        self.assertEqual(len(out["code_patch"]["patched_files"]), 2)
+
+    def test_the_fallback_lists_a_rejected_edit_in_the_same_file(self):
+        state = self._state()
+        report = state["code_analysis_report"]
+        report["rejected_fixes"] = [{"file": "form.js", "start_line": 1, "end_line": 1, "why": "also reset",
+                                     "problem": "form.js: old_code not found in lines 1-1."}]
+        out = self._run({"form.js": RuntimeError("no model")}, state)
+        self.assertEqual(out["code_patch"]["validation"]["source"], "analysis_fixes_fallback")
+        [left] = out["code_patch"]["remaining_fixes"]
+        self.assertIn("also reset", left["problem"])

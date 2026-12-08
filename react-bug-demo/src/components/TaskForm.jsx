@@ -6,7 +6,8 @@ export default function TaskForm({ onAdd }) {
 
   function submit(event) {
     event.preventDefault()
-    onAdd(title, null) 
+    onAdd(title, null)
+    setTitle('')
     setDueDate('')
   }
 

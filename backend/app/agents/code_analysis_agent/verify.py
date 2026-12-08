@@ -143,6 +143,54 @@ def check_fixes(tools: RepoTools, fixes: List[Dict[str, Any]], require_read: boo
     return valid, problems
 
 
+def rejected_places(tools: RepoTools, fixes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Where the edits that failed their check were aimed.
+
+    The edit itself cannot be trusted, but the place still has to be looked at: dropping it
+    would turn a fix for several places into a fix for some of them, with nothing to show it.
+    An edit that changes nothing, or names no readable file, marks no place.
+    """
+    places: List[Dict[str, Any]] = []
+    for item in fixes or []:
+        if not isinstance(item, dict):
+            continue
+        errors = check_fix(tools, item)[1]
+        if not errors or any("changes nothing" in error for error in errors):
+            continue
+        rel = tools.resolve(str(item.get("file") or ""))
+        lines = tools.lines(rel) if rel else None
+        if not lines:
+            continue
+        try:
+            start = min(len(lines), max(1, int(item.get("start_line") or 1)))
+            end = min(len(lines), max(start, int(item.get("end_line") or start)))
+        except (TypeError, ValueError):
+            start = end = 1
+        places.append({"file": rel, "start_line": start, "end_line": end, "why": str(item.get("why") or ""),
+                       "new_code": str(item.get("new_code") or ""), "problem": errors[0]})
+    return places
+
+
+def merge_fixes(tools: RepoTools, earlier: List[Dict[str, Any]],
+                later: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The resubmitted fixes plus the ones from the first try that the resubmission did not replace.
+
+    The model is told its good fixes are kept, so it may send only the corrected ones.
+    """
+    merged = list(later or [])
+    for item in earlier or []:
+        file = tools.resolve(str(item.get("file") or ""))
+        same_file = [f for f in later or [] if tools.resolve(str(f.get("file") or "")) == file]
+        if not same_file:
+            merged.append(item)
+            continue
+        checked, errors = check_fix(tools, item)
+        if not errors and all(int(f.get("end_line") or 0) < checked["start_line"]
+                              or int(f.get("start_line") or 0) > checked["end_line"] for f in same_file):
+            merged.append(item)
+    return merged
+
+
 def verify_fix(root, fix: Dict[str, Any]) -> List[str]:
     """Problems with one fix against the repository at root; empty means valid."""
     return check_fix(RepoTools(root), fix, require_read=False)[1]

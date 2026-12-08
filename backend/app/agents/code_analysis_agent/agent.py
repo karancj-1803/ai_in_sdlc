@@ -22,7 +22,8 @@ from .prompts import (NO_FIX_RULE, SYSTEM_PROMPT, TOOLS, Findings,
 from .repo_index import STOP, RepoIndex
 from .repo_tools import RepoTools
 from .reviewer import review_findings
-from .verify import check_fixes
+from .style_notes import precedence_notes
+from .verify import check_fixes, merge_fixes, rejected_places
 
 log = logging.getLogger("code_analysis_agent")
 
@@ -261,6 +262,9 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
         "validation_steps": validation_steps,
         "fixes": fixes if status in ("confirmed", "probable") else [],
         "fix_problems": fix_problems,
+        # Places whose edit failed the check: Code Development still has to deal with them.
+        "rejected_fixes": (rejected_places(tools, answer.get("fixes") or [])
+                           if propose_fix and status in ("confirmed", "probable") else []),
         "review": {"verdict": review["verdict"], "reasons": list(review["reasons"])},
         # The problem is located and a change is needed; the fixes are optional recommendations.
         "code_change_required": bool(propose_fix and primary and status in ("confirmed", "probable")),
@@ -368,6 +372,7 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
     model_calls = tool_calls = silent = rejected = 0
     primary_asked = told_budget = fix_asked = reopened = False
     review_calls = 0
+    first_fixes: List[Dict[str, Any]] = []  # fixes of a submission that was sent back
     review: Dict[str, Any] = NOT_REVIEWED
     reviewer_llm = reviewer
 
@@ -443,7 +448,10 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
                         primary_asked = primary_asked or kind == "primary"
                         fix_asked = fix_asked or kind == "fix"
                         rejected += kind == "evidence"
+                        if kind == "fix":
+                            first_fixes = findings["fixes"]
                         if not kind:
+                            findings["fixes"] = merge_fixes(tools, first_fixes, findings["fixes"])
                             verdict = NOT_REVIEWED
                             if reviewer_llm is not None:
                                 draft = finalize(findings, index, tools, propose_fix)
@@ -455,6 +463,7 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
                             can_reopen = not reopened and not force and model_calls < max_turns - 1
                             if verdict["verdict"] == "refuted" and can_reopen:
                                 reopened = True
+                                first_fixes = []  # the conclusion may change, so nothing carries over
                                 result = ("NOT ACCEPTED: an independent reviewer, who saw only the ticket, "
                                           "the cited code and your edits, refuted these findings:\n- "
                                           + "\n- ".join(verdict["reasons"] or ["no reason given"])
@@ -472,6 +481,8 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
                     result = _find_callers(index, str(args.get("function") or ""))
                 else:
                     result = tools.run(name, args)
+                    if name == "read_file":  # what the model reads past: a style rule that never applies
+                        result += precedence_notes(tools, args.get("path"))
             messages.append(ToolMessage(content=result, tool_call_id=item.get("id") or "", name=name))
         if rejected > 2:
             errors.append("Model returned findings without verified source evidence.")

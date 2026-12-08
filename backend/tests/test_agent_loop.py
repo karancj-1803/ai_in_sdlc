@@ -188,3 +188,40 @@ def test_tools_offered_to_the_model(index):
 def test_fix_is_removed_when_not_wanted(index):
     result = investigate(TICKET, index, Scripted(read("first.js"), DONE), propose_fix=False)
     assert result["proposed_fix"]["code_change"] == ""
+
+
+def test_a_rejected_fix_keeps_its_place_in_the_findings(index):
+    both = submit(location("first.js", 1, 5), location("first.js", 1, 5),
+                  fixes=[fix("first.js", 1), fix("second.js", 3, old="// not in the file")])
+    result = investigate(TICKET, index, Scripted([read("first.js"), read("second.js")], both))
+    assert [f["file"] for f in result["fixes"]] == ["first.js"]
+    [lost] = result["rejected_fixes"]
+    assert (lost["file"], lost["start_line"], lost["end_line"]) == ("second.js", 3, 3)
+    assert lost["why"] == "why" and "not found" in lost["problem"]
+
+
+def test_a_fix_that_changes_nothing_is_not_a_place_to_patch(index):
+    noop = submit(location("first.js", 1, 5), location("first.js", 1, 5),
+                  fixes=[fix("first.js", 1, new="// first.js line 1")])
+    result = investigate(TICKET, index, Scripted(read("first.js"), noop))
+    assert result["rejected_fixes"] == []
+
+
+def test_good_fixes_are_kept_when_only_the_corrected_one_is_sent_again(index):
+    bad = submit(location("first.js", 1, 5), location("first.js", 1, 5),
+                 fixes=[fix("first.js", 1), fix("second.js", 3, old="// not in the file")])
+    only_the_correction = submit(location("first.js", 1, 5), location("first.js", 1, 5),
+                                 fixes=[fix("second.js", 3)])
+    llm = Scripted([read("first.js"), read("second.js")], bad, only_the_correction)
+    result = investigate(TICKET, index, llm)
+    assert sorted(f["file"] for f in result["fixes"]) == ["first.js", "second.js"]
+    assert result["rejected_fixes"] == []
+
+
+def test_a_rejected_fix_dropped_from_the_second_try_is_still_reported(index):
+    bad = submit(location("first.js", 1, 5), location("first.js", 1, 5),
+                 fixes=[fix("first.js", 1), fix("second.js", 3, old="// not in the file")])
+    gave_up = submit(location("first.js", 1, 5), location("first.js", 1, 5), fixes=[fix("first.js", 1)])
+    result = investigate(TICKET, index, Scripted([read("first.js"), read("second.js")], bad, gave_up))
+    assert [f["file"] for f in result["fixes"]] == ["first.js"]
+    assert [f["file"] for f in result["rejected_fixes"]] == ["second.js"]
