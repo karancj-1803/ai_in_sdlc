@@ -14,11 +14,13 @@ export function getBookings() {
 
 export function saveBooking(booking) {
   const existing = getBookings()
-
-  // BUG-FLTR-202: the booking amount is accepted without validation or a server-side final-total calculation.
   const numericAmount = Number(booking.amount)
-  const finalAmount = numericAmount > 0 ? numericAmount : 4850
-  const next = [{ ...booking, amount: finalAmount }, ...existing]
+
+  if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+    throw new Error('Invalid booking amount')
+  }
+
+  const next = [{ ...booking, amount: Math.round(numericAmount * 100) / 100 }, ...existing]
   localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
   return next
 }

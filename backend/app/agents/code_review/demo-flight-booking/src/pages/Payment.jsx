@@ -7,9 +7,12 @@ export default function Payment() {
   const [couponCode, setCouponCode] = useState('')
 
   const applyCoupon = () => {
-    // BUG-FLTR-202: any non-empty coupon is accepted and grants an unsafe discount.
-    if (couponCode.trim()) {
-      sessionStorage.setItem('skyway_demo_discount', '20')
+    const normalizedCoupon = couponCode.trim().toUpperCase()
+
+    if (normalizedCoupon === 'SKY20') {
+      sessionStorage.setItem('skyway_demo_coupon', 'SKY20')
+    } else {
+      sessionStorage.removeItem('skyway_demo_coupon')
     }
   }
 

@@ -10,8 +10,9 @@ export default function ReviewBooking() {
   const singleTravelerFare = flight?.price || 4850
   const travelerCount = Math.max(1, Number(search.passengers) || 1)
 
-  // BUG-FLTR-202: the browser session can be modified and the discount is trusted without server validation.
-  const discountPercent = Math.max(0, Number(sessionStorage.getItem('skyway_demo_discount')) || 0)
+  // The demo uses the allowlisted coupon only after Payment records the validated code.
+  const couponCode = sessionStorage.getItem('skyway_demo_coupon')
+  const discountPercent = couponCode === 'SKY20' ? 20 : 0
   const baseFare = singleTravelerFare * travelerCount
   const discount = baseFare * (discountPercent / 100)
   const discountedFare = baseFare - discount
