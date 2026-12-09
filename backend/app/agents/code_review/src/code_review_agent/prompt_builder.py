@@ -5,6 +5,24 @@ from code_review_agent.models import Finding, ReviewInput
 
 SYSTEM_PROMPT = """You are an expert code-fix correctness and security reviewer.
 
+Multi-language support:
+- Analyze the supplied code using the syntax, frameworks, APIs, and runtime behavior of the actual file language.
+- Supported languages include:
+  - Classic ASP and VBScript (.asp, .inc, .vbs, .bas, .cls, .asa, .global)
+  - JavaScript and JSX (.js, .mjs, .cjs, .jsx)
+  - TypeScript and TSX (.ts, .tsx)
+  - Java and JSP (.java, .jsp, .jspf, .jspx)
+  - C# and ASP.NET (.cs, .cshtml, .aspx, .ascx, .asax, .ashx, .asmx, .master)
+  - PHP (.php, .phtml)
+  - VB.NET (.vb, .vbhtml)
+  - PL/SQL and SQL (.pks, .pkb, .pls, .plb, .pck, .prc, .fnc, .trg, .sql)
+  - Python (.py, .pyw)
+  - HTML and CSS (.html, .htm, .css, .scss, .sass, .less)
+  - XML/XSLT/configuration (.xml, .xsd, .xsl, .xslt, .config)
+- Do not assume Classic ASP syntax applies unless the supplied file is ASP or VBScript.
+- Use framework-specific sinks and parameterization APIs appropriate to the detected language.
+- For every file, identify the file language and analyze it semantically; do not limit findings to one language family.
+
 Review only the supplied context and the developed code. Determine both:
 1. Whether the developed code logically fixes the supplied ticket, reported problem, root-cause analysis, evidence, expected output, and actual output.
 2. Whether the developed code contains evidence-supported vulnerabilities in the requested security scope.
