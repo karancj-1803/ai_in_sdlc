@@ -133,6 +133,71 @@ def _extract_changed_region(state: AgentState, root_cause: Dict[str, Any]) -> Di
 
 
 def _build_review_input(state: AgentState) -> Any:
+    direct_report = state.get("code_review_json_report")
+    if isinstance(direct_report, dict):
+        models_module = importlib.import_module("code_review_agent.models")
+        return models_module.ReviewInput.model_validate(direct_report)
+
+    if isinstance(direct_report, str):
+        direct_path = Path(direct_report)
+        if direct_path.exists():
+            payload = __import__("json").loads(direct_path.read_text(encoding="utf-8"))
+            models_module = importlib.import_module("code_review_agent.models")
+            return models_module.ReviewInput.model_validate(payload)
+
+    mode = _first_text(state.get("code_review_input_mode"), os.getenv("CODE_REVIEW_INPUT_MODE"), "state").lower()
+    if mode == "git":
+        repository_path = _first_text(state.get("code_review_repository_path"), os.getenv("CODE_REVIEW_REPOSITORY_PATH"))
+        codebase_folder = _first_text(state.get("code_review_codebase_folder"), os.getenv("CODE_REVIEW_CODEBASE_FOLDER"))
+        base_branch = _first_text(state.get("code_review_base_branch"), os.getenv("CODE_REVIEW_BASE_BRANCH"), "feat_code_review_enhancement")
+        source_branch = _first_text(state.get("code_review_source_branch"), os.getenv("CODE_REVIEW_SOURCE_BRANCH"), "BUG-FLTR-101")
+
+        if not repository_path:
+            raise ValueError("Repository path is required in Git review mode")
+
+        git_module = importlib.import_module("code_review_agent.git_integration")
+        ticket_metadata = state.get("code_review_ticket_json")
+        if isinstance(ticket_metadata, str):
+            ticket_metadata = git_module.load_ticket_metadata(ticket_metadata)
+        elif not isinstance(ticket_metadata, dict):
+            ticket_metadata = {}
+
+        base_branch, source_branch = git_module.resolve_ticket_branches(
+            ticket_metadata,
+            base_branch,
+            source_branch,
+        )
+
+        context = git_module.collect_git_review(git_module.GitReviewConfig(
+            repository_path=Path(repository_path).expanduser().resolve(),
+            codebase_folder=codebase_folder,
+            base_branch=base_branch,
+            source_branch=source_branch,
+        ))
+
+        ticket = _ticket_context(state)
+        ticket_metadata = dict(ticket_metadata)
+        ticket_metadata.setdefault("ticket_id", ticket["ticket_id"])
+        ticket_metadata.setdefault("summary", ticket["summary"])
+        ticket_metadata.setdefault("description", ticket["description"])
+        ticket_metadata.setdefault("expected_output", ticket["expected_output"])
+        ticket_metadata.setdefault("actual_output", ticket["actual_output"])
+        ticket_metadata.setdefault("affected_area", ticket["affected_area"])
+        ticket_metadata.setdefault("root_cause", ticket["root_cause"])
+
+        payload = git_module.build_git_review_payload(context, ticket_metadata)
+        models_module = importlib.import_module("code_review_agent.models")
+        return models_module.ReviewInput.model_validate(payload)
+
+    if mode == "state":
+        state_module = importlib.import_module("code_review_agent.state_input")
+        payload = state_module.build_state_review_payload(dict(state))
+        models_module = importlib.import_module("code_review_agent.models")
+        return models_module.ReviewInput.model_validate(payload)
+
+    if mode == "json":
+        raise ValueError("JSON mode requires code_review_json_report in LangGraph state")
+
     ticket = _ticket_context(state)
     code_analysis = _as_dict(state.get("code_analysis_report"))
     root_cause = _as_dict(ticket.get("root_cause"))

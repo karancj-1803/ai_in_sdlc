@@ -1,0 +1,81 @@
+CHAT SUMMARY — AI in SDLC Code Review Agent
+
+Scope and architecture
+- The code-review agent has a standalone package under backend/app/agents/code_review and a LangGraph adapter in backend/app/agents/code_review.py.
+- Main flow: normalized AgentState -> ReviewInput -> StaticAnalyzer -> optional Gemini call -> result aggregation -> review report -> human approval.
+- Gemini is used for semantic correctness and general security reasoning. Static analysis runs first deterministically.
+- Critical static findings can skip Gemini and force FAIL.
+
+Security implementation
+- StaticAnalyzer is primarily regex and small block/variable heuristics; it is not a full AST or taint-analysis engine.
+- Implemented ASP/VBScript: nested block syntax, basic SQL concatenation, reflected XSS, command/process sinks, basic path/file patterns, XML dereferencing/ParseError guards, COM guards, ADODB cleanup heuristics, and include checks.
+- Implemented JavaScript/HTML: eval, innerHTML/outerHTML, document.write, dynamic URL/location assignments, DOM attributes, postMessage and dispatchEvent patterns.
+- Implemented React/TypeScript/JSX/TSX: dangerouslySetInnerHTML, unsafe DOM HTML sinks, eval, dynamic URLs, postMessage and dispatchEvent.
+- Implemented XML/XSLT: DTD/SYSTEM/ENTITY/XXE declarations, unsafe parser settings, and basic dynamic XPath/XSLT patterns.
+- Implemented Java: empty exception handlers.
+- Hardcoded credential detection is common across text file types, including passwords, secrets, tokens, private keys, connection strings, and credential URLs.
+- Static coverage is limited for C#, PHP, Java, Stored XSS, complete XSS taint, authentication, authorization, session lifecycle, SSRF, CSRF, open redirect, deserialization, and full path canonicalization.
+
+LLM security scope
+- The system prompt asks Gemini to review:
+  - Universal: SQL injection, command injection, hardcoded secrets, path traversal, SSRF.
+  - Conditional: XSS for web/UI code and XXE for XML-processing code.
+- Gemini should provide source-to-sink evidence, line, severity, category, description, breach impact, recommendation, and confidence.
+- Gemini should avoid unsupported critical conclusions when repository context is missing.
+- CRITICAL LLM security findings are intended to force FAIL.
+- Gemini also performs logic-correctness review and must report whether issue/root cause is addressed.
+
+Known implementation and test issues
+- Gemini output uses a structured JSON contract through LLMReviewResult.
+- Provider successful responses are normalized by the orchestrator and added to reviewFindings or an LLM summary fallback.
+- Provider 503, timeout, quota, and invalid response cases can produce REVIEW_INCOMPLETE.
+- Provider calls are one attempt per CLI run; no automatic retry loop was kept.
+- Raw Gemini response/error is printed only to the terminal and excluded from the report JSON.
+- A broad exception in orchestration previously hid exact JSON/Pydantic details; this was improved by separate Pydantic and processing diagnostics.
+- Historical reports may contain older model names and should not be treated as evidence of the current model.
+
+Gemini configuration
+- Code-review settings are centralized in src/code_review_agent/config.py.
+- Supported environment variables include GEMINI_API_KEY, GEMINI_MODEL, CODE_REVIEW_GEMINI_API_KEY, CODE_REVIEW_GEMINI_MODEL, GOOGLE_API_KEY, and GOOGLE_MODEL.
+- Model names were changed repeatedly during testing.
+- Live testing showed some model IDs are not supported by the API key/account or may return 503.
+- The final model in this chat was not guaranteed to remain available; .env is the source of truth for future runs.
+
+Sample reports created
+- React XSS: react-xss-sample-input.json / REACT-401.
+- ASP XSS: xss-sample-input.json / CUST-204.
+- ASP SQL: sample-input.json and sql-injection-sample-input.json / ORD-701.
+- ASP indirect SQL: validated through static variable propagation.
+- Command injection: command-injection-sample-input.json / REPORT-802.
+- XXE: xxe-sample-input.json / CAT-903.
+- Path traversal: path-traversal-sample-input.json / DOC-510.
+- SSRF: ssrf-sample-input.json / INTEGR-620.
+- Hardcoded secret: hardcoded-secret-sample-input.json / AUTH-315.
+- Java secure fix: java-secure-fix-sample-input.json / JAVA-901.
+- C# secure fix: csharp-secure-fix-sample-input.json / CS-902.
+- PHP secure fix: php-secure-fix-sample-input.json / PHP-903.
+- Java/C#/PHP samples are language-correctness tests with secure afterCode and no intentional static vulnerability.
+- The SQL, command, and XXE samples were expanded to roughly 20–30 lines and hide the vulnerability within surrounding implementation.
+
+Single versus multi-file review
+- Current code_review.py adapter extracts only one changedRegion from code_patch.patch.changes and the first patched_files entry.
+- Code Development may identify multiple likely_files, but Code Review currently does not fully normalize multiple patches.
+- The intended multi-file workflow is:
+  1. Preserve multiple changed regions.
+  2. Run static analysis once per file/region.
+  3. Send all regions to Gemini in one call.
+  4. Ask Gemini to analyze each snippet individually and cross-file behavior where evidence exists.
+  5. Aggregate static and LLM findings.
+  6. A CRITICAL finding fails the whole review.
+- This multi-file support is not implemented yet.
+
+Testing status
+- Static tests for ASP, React/TSX, SQL, command, XML, and block checks passed in focused test runs.
+- Static tests for the expanded SQL/command/XXE samples showed no dedicated static finding for JavaScript/Node/JSX supply when the static router did not implement those patterns.
+- Live Gemini testing produced successful results in at least React and hardcoded-secret runs, as well as provider busy/timeout/invalid response cases.
+- Live LLM testing was not comprehensive for every vulnerability and language category.
+- The recommended testing strategy is manual, one sample/report at a time, because it avoids hidden retries and avoids RPM/RPD quota mistakes.
+
+User instructions and preferences
+- User asked for a saved chat summary and said to provide it only after saying "Give me chat summary".
+- Do not recreate or expand this summary unless asked.

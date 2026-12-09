@@ -34,14 +34,49 @@ asp-review examples/sample-input.json
 
 Reports are saved in `reports/<ticket-id>_review_report.json`.
 
-## Input
+## Input modes
 
-The agent accepts the existing nested format and the development-agent flat report format.
-Flat fields include ticket ID, summary, description, expected and actual output, affected area,
-root-cause details, evidence, fix strategies, risks, `Before_code`, and `Developed_code`.
-Acceptance criteria are not required.
+The agent supports three selectable input sources:
 
-See `examples/sample-input.json` for an example.
+1. **State mode**: use upstream LangGraph agent state from Jira Analysis, Code Analysis, and Code Development. This is the default workflow mode.
+2. **JSON mode**: use an existing review/report JSON containing ticket details and before/after code.
+3. **Git mode**: read an existing local repository and derive before/after code from the merge base of a base branch and source branch.
+
+State mode is used automatically by `run_code_review(state)` in the LangGraph workflow. JSON and Git mode remain available for standalone CLI runs.
+
+### State mode
+
+The normal LangGraph workflow does not require `--mode` or a standalone input file. It reads:
+
+- `jira_raw_data`
+- `analysis_report`
+- `code_analysis_report`
+- `code_patch`
+
+### JSON mode
+
+```powershell
+asp-review --mode json examples/sample-input.json
+```
+
+### Git mode
+
+```powershell
+asp-review --mode git --repo-path C:\path\to\repository --codebase-folder demo_application --base-branch <MAIN_BRANCH> --source-branch <LOCAL_BRANCH> --ticket-json ticket.json
+```
+
+The placeholder names `<MAIN_BRANCH>` and `<LOCAL_BRANCH>` must be replaced with real branch names. Optional ticket JSON supplies summary, description, expected/actual output, affected area, and root-cause metadata. Repository changes remain the source of before/after code.
+
+Git mode also supports environment configuration:
+
+```text
+CODE_REVIEW_INPUT_MODE=git
+CODE_REVIEW_REPOSITORY_PATH=C:\path\to\repository
+CODE_REVIEW_CODEBASE_FOLDER=demo_application
+CODE_REVIEW_BASE_BRANCH=<MAIN_BRANCH>
+CODE_REVIEW_SOURCE_BRANCH=<LOCAL_BRANCH>
+CODE_REVIEW_TICKET_JSON=C:\path\to\ticket.json
+```
 
 ## Tests
 

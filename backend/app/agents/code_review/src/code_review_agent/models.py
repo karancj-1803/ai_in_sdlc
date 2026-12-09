@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -59,6 +59,11 @@ class ChangedRegion(BaseModel):
     line_end: int = Field(default=0, ge=0, alias="lineEnd")
     before_code: str = Field(default="", validation_alias=AliasChoices("before_code", "beforeCode", "Before_code", "BeforeCode"))
     after_code: str = Field(default="", validation_alias=AliasChoices("after_code", "afterCode", "Developed_code", "DevelopedCode"))
+    patch: str = ""
+    git_status: str = Field(default="", validation_alias=AliasChoices("git_status", "gitStatus", "status"))
+    additions: int = Field(default=0, ge=0)
+    deletions: int = Field(default=0, ge=0)
+    binary: bool = False
 
     @model_validator(mode="after")
     def validate_lines(self) -> "ChangedRegion":
@@ -72,6 +77,7 @@ class ReviewInput(BaseModel):
 
     ticket: TicketDetails = Field(default_factory=TicketDetails)
     changed_region: ChangedRegion = Field(default_factory=ChangedRegion, alias="changedRegion")
+    changed_regions: list[ChangedRegion] = Field(default_factory=list, validation_alias=AliasChoices("changed_regions", "changedRegions"))
     coding_standards_profile: str = Field(default="classic-asp-team", alias="codingStandardsProfile")
 
     root_cause: RootCauseDetails = Field(default_factory=RootCauseDetails, validation_alias=AliasChoices("root_cause", "rootCause"))
@@ -80,6 +86,10 @@ class ReviewInput(BaseModel):
     minimum_safe_change: str = Field(default="", validation_alias=AliasChoices("minimum_safe_change", "minimumSafeChange"))
     alternative_fix_strategies: list[str] = Field(default_factory=list, validation_alias=AliasChoices("alternative_fix_strategies", "alternativeFixStrategies"))
     potential_risks: list[str] = Field(default_factory=list, validation_alias=AliasChoices("potential_risks", "potentialRisks"))
+    verification_plan: dict[str, Any] = Field(default_factory=dict, validation_alias=AliasChoices("verification_plan", "verificationPlan"))
+    impact_analysis: dict[str, Any] = Field(default_factory=dict, validation_alias=AliasChoices("impact_analysis", "impactAnalysis"))
+    documentation_insights: dict[str, Any] = Field(default_factory=dict, validation_alias=AliasChoices("documentation_insights", "documentationInsights"))
+    evidence_analysis: dict[str, Any] = Field(default_factory=dict, validation_alias=AliasChoices("evidence_analysis", "evidenceAnalysis"))
 
     @model_validator(mode="before")
     @classmethod
@@ -184,7 +194,20 @@ class ReviewInput(BaseModel):
             region["after_code"] = region.pop("afterCode", normalized.get("after_code", normalized.get("afterCode", normalized.get("Developed_code", normalized.get("DevelopedCode", "")))))
         normalized["changedRegion"] = region
 
+        if isinstance(normalized.get("changedRegions"), list):
+            if normalized["changedRegions"] and not region:
+                normalized["changedRegion"] = normalized["changedRegions"][0]
+
         return normalized
+
+    @model_validator(mode="after")
+    def synchronize_changed_regions(self) -> "ReviewInput":
+        if self.changed_regions:
+            if not self.changed_region.file:
+                self.changed_region = self.changed_regions[0]
+        elif self.changed_region.file or self.changed_region.before_code or self.changed_region.after_code:
+            self.changed_regions = [self.changed_region]
+        return self
 
 
 class Finding(BaseModel):

@@ -1,0 +1,343 @@
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+
+def _as_dict(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value: Any) -> List[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _first_text(*values: Any) -> str:
+    for value in values:
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    return ""
+
+
+def _parse_line_range(line_range: Any) -> tuple[int, int]:
+    text = str(line_range or "").strip().replace("–", "-")
+    if not text:
+        return 0, 0
+
+    parts = [part.strip() for part in text.split("-", 1)]
+    try:
+        if len(parts) == 1:
+            value = int(parts[0])
+            return value, value
+        start = int(parts[0])
+        end = int(parts[1])
+        if end < start:
+            return 0, 0
+        return start, end
+    except ValueError:
+        return 0, 0
+
+
+def build_state_review_payload(state: Dict[str, Any]) -> dict:
+    """Normalize LangGraph AgentState into the Code Review ReviewInput payload."""
+    jira = _as_dict(state.get("jira_raw_data"))
+    analysis = _as_dict(state.get("analysis_report"))
+    code_analysis = _as_dict(state.get("code_analysis_report"))
+    code_patch = _as_dict(state.get("code_patch"))
+
+    issue_summary = _as_dict(analysis.get("issue_summary"))
+    evidence_analysis = _as_dict(analysis.get("evidence_analysis"))
+    jira_root_cause = _as_dict(analysis.get("root_cause_analysis") or analysis.get("root_cause"))
+    code_root_cause = _as_dict(code_analysis.get("root_cause") or code_analysis.get("rootCause"))
+    recommended_action = _as_dict(
+        analysis.get("recommended_action")
+        or code_analysis.get("recommended_action")
+        or code_analysis.get("recommendedAction")
+    )
+    verification_plan = _as_dict(analysis.get("verification_plan") or code_analysis.get("verification_plan"))
+    documentation_insights = (
+        _as_dict(analysis.get("documentation_insights"))
+        if False
+        else {}
+    )
+    impact_analysis = _as_dict(code_analysis.get("impact_analysis") or code_analysis.get("impactAnalysis"))
+
+    ticket_id = _first_text(
+        state.get("ticket_id"),
+        jira.get("Ticket Id"),
+        jira.get("ticket_id"),
+        analysis.get("ticket_id"),
+        code_analysis.get("ticket_id"),
+        code_patch.get("ticket_id"),
+    )
+    summary = _first_text(
+        issue_summary.get("reported_problem"),
+        code_analysis.get("problem_summary"),
+        code_analysis.get("summary"),
+        jira.get("Summary"),
+        jira.get("summary"),
+    )
+
+    observations = _as_list(evidence_analysis.get("observations"))
+    description = _first_text(
+        jira.get("Description"),
+        jira.get("description"),
+        analysis.get("description"),
+        code_analysis.get("description"),
+        "\n".join(str(item).strip() for item in observations if str(item).strip()),
+    )
+
+    expected_output = _first_text(
+        issue_summary.get("expected_output"),
+        jira.get("Expected Output"),
+        jira.get("expected_output"),
+        code_analysis.get("expected_behavior"),
+        code_analysis.get("expected_output"),
+    )
+    actual_output = _first_text(
+        issue_summary.get("actual_output"),
+        jira.get("Actual Output"),
+        jira.get("actual_output"),
+        code_analysis.get("actual_behavior"),
+        code_analysis.get("actual_output"),
+    )
+    affected_area = _first_text(
+        issue_summary.get("affected_area"),
+        code_analysis.get("affected_area"),
+        code_analysis.get("impact_assessment"),
+        code_analysis.get("problem_summary"),
+    )
+
+    if code_root_cause:
+        root_cause = {
+            "status": str(code_root_cause.get("status") or "").strip(),
+            "file": str(code_root_cause.get("file") or "").strip(),
+            "function": str(code_root_cause.get("function") or "").strip(),
+            "line_range": str(code_root_cause.get("line_range") or code_root_cause.get("lineRange") or "").strip(),
+            "reason": str(code_root_cause.get("reason") or "").strip(),
+            "alternative_causes": _as_list(
+                code_root_cause.get("alternative_causes")
+                or code_root_cause.get("alternativeCauses")
+            ),
+        }
+    else:
+        confidence = _as_dict(jira_root_cause.get("confidence"))
+        status = _first_text(
+            confidence.get("confidence_level"),
+            "probable" if jira_root_cause.get("likely_root_cause") else "",
+        )
+        root_cause = {
+            "status": status,
+            "file": "",
+            "function": "",
+            "line_range": "",
+            "reason": _first_text(
+                jira_root_cause.get("likely_root_cause"),
+                jira_root_cause.get("reason"),
+            ),
+            "alternative_causes": _as_list(jira_root_cause.get("alternative_hypotheses")),
+        }
+
+    single_problem = _as_dict(
+        code_analysis.get("single_problem_file")
+        or code_analysis.get("singleProblemFile")
+    )
+
+    evidence: list[dict] = []
+    for item in _as_list(code_analysis.get("evidence") or code_analysis.get("Evidence")):
+        if isinstance(item, dict):
+            evidence.append(dict(item))
+
+    if not evidence:
+        single_problem = _as_dict(
+            code_analysis.get("single_problem_file")
+            or code_analysis.get("singleProblemFile")
+        )
+        if single_problem:
+            evidence.append({
+                "file": str(single_problem.get("file") or root_cause.get("file") or "").strip(),
+                "function": str(single_problem.get("function") or root_cause.get("function") or "").strip(),
+                "line_range": str(single_problem.get("line_range") or single_problem.get("lineRange") or root_cause.get("line_range") or "").strip(),
+                "snippet": str(single_problem.get("snippet") or "").strip(),
+                "relationship": "DIRECT_CODE",
+                "reason": str(single_problem.get("code_fix_suggestion") or root_cause.get("reason") or "").strip(),
+                "confidence": float(code_analysis.get("confidence") or 0.0),
+            })
+
+    patch = _as_dict(code_patch.get("patch"))
+    patch_changes = _as_list(patch.get("changes") or code_patch.get("changes"))
+
+    patched_files = _as_list(code_patch.get("patched_files") or code_patch.get("patchedFiles"))
+
+    regions: list[dict] = []
+
+    file_changes: dict[str, dict[str, list[str]]] = {}
+    for change in patch_changes:
+        if not isinstance(change, dict):
+            continue
+        change_file = _first_text(
+            change.get("file"),
+            change.get("file_path"),
+            change.get("filePath"),
+        )
+        old_code = str(change.get("old_code") or change.get("oldCode") or "")
+        new_code = str(change.get("new_code") or change.get("newCode") or "")
+        if not old_code and not new_code:
+            continue
+
+        if change_file:
+            file_changes.setdefault(change_file, {"before": [], "after": []})
+            if old_code:
+                file_changes[change_file]["before"].append(old_code)
+            if new_code:
+                file_changes[change_file]["after"].append(new_code)
+
+    if file_changes:
+        file_entries = list(file_changes)
+    elif patched_files:
+        file_entries = []
+        for entry in patched_files:
+            if isinstance(entry, dict):
+                file_name = _first_text(entry.get("file_path"), entry.get("file"))
+                if file_name:
+                    file_entries.append(file_name)
+    else:
+        file_entries = []
+
+    if not file_entries:
+        file_entries = [_first_text(
+            root_cause.get("file"),
+            code_analysis.get("single_problem_file", {}).get("file") if isinstance(code_analysis.get("single_problem_file"), dict) else "",
+        )]
+
+    for index, file_name in enumerate(file_entries):
+        if not file_name:
+            continue
+
+        if file_name in file_changes:
+            before_code = "\n".join(file_changes[file_name]["before"])
+            after_code = "\n".join(file_changes[file_name]["after"])
+        else:
+            before_blocks: list[str] = []
+            after_blocks: list[str] = []
+            if index == 0:
+                for change in patch_changes:
+                    if not isinstance(change, dict):
+                        continue
+                    old_code = str(change.get("old_code") or change.get("oldCode") or "")
+                    new_code = str(change.get("new_code") or change.get("newCode") or "")
+                    if old_code:
+                        before_blocks.append(old_code)
+                    if new_code:
+                        after_blocks.append(new_code)
+            before_code = "\n".join(before_blocks)
+            after_code = "\n".join(after_blocks)
+
+        patch_text = ""
+        if index < len(patched_files):
+            entry = patched_files[index]
+            if isinstance(entry, dict):
+                patch_text = str(entry.get("diff") or entry.get("patch") or "")
+
+        matching_likely: dict[str, Any] = {}
+        for candidate in _as_list(code_analysis.get("likely_files") or code_analysis.get("likelyFiles")):
+            if isinstance(candidate, dict) and str(candidate.get("file") or "").strip() == file_name:
+                matching_likely = candidate
+                break
+
+        single_problem = _as_dict(
+            code_analysis.get("single_problem_file")
+            or code_analysis.get("singleProblemFile")
+        )
+        line_range = str(
+            matching_likely.get("line_range")
+            or matching_likely.get("lineRange")
+            or root_cause.get("line_range")
+            or root_cause.get("lineRange")
+            or single_problem.get("line_range")
+            or single_problem.get("lineRange")
+            or ""
+        )
+        line_start, line_end = _parse_line_range(line_range)
+
+        regions.append({
+            "file": file_name,
+            "function": str(
+                matching_likely.get("function")
+                or root_cause.get("function")
+                or single_problem.get("function")
+                or ""
+            ).strip(),
+            "lineStart": line_start,
+            "lineEnd": line_end,
+            "beforeCode": before_code,
+            "afterCode": after_code,
+            "patch": patch_text,
+            "gitStatus": "M",
+        })
+
+    recommended_fix = _first_text(
+        code_analysis.get("recommended_fix_strategy"),
+        code_analysis.get("recommendedFixStrategy"),
+        recommended_action.get("primary_recommendation"),
+        single_problem.get("code_fix_suggestion"),
+    )
+    minimum_safe_change = _first_text(
+        code_analysis.get("minimum_safe_change"),
+        code_analysis.get("minimumSafeChange"),
+        single_problem.get("minimum_safe_change"),
+    )
+    alternative_fixes = _as_list(
+        code_analysis.get("alternative_fix_strategies")
+        or code_analysis.get("alternativeFixStrategies")
+        or recommended_action.get("alternative_actions")
+    )
+    risks = _as_list(
+        code_analysis.get("potential_risks")
+        or code_analysis.get("potentialRisks")
+        or recommended_action.get("risks")
+    )
+
+    issue_type = _first_text(
+        jira.get("Type"),
+        jira.get("issue_type"),
+        code_analysis.get("issue_type"),
+    )
+    priority = _first_text(jira.get("Priority"), jira.get("priority"))
+
+    primary_region = regions[0] if regions else {
+        "file": "",
+        "lineStart": 0,
+        "lineEnd": 0,
+        "beforeCode": "",
+        "afterCode": "",
+        "patch": "",
+    }
+
+    return {
+        "ticket": {
+            "id": ticket_id,
+            "summary": summary,
+            "description": description,
+            "expected_output": expected_output,
+            "actual_output": actual_output,
+            "affected_area": affected_area,
+            "issueType": issue_type or None,
+            "priority": priority or None,
+        },
+        "root_cause": root_cause,
+        "evidence": evidence,
+        "recommended_fix_strategy": recommended_fix,
+        "minimum_safe_change": minimum_safe_change,
+        "alternative_fix_strategies": alternative_fixes,
+        "potential_risks": risks,
+        "verification_plan": verification_plan,
+        "impact_analysis": impact_analysis,
+        "documentation_insights": documentation_insights,
+        "evidence_analysis": evidence_analysis,
+        "codingStandardsProfile": "classic-asp-team",
+        "changedRegion": primary_region,
+        "changedRegions": regions,
+    }

@@ -39,6 +39,92 @@ class CodeReviewOrchestrator:
         self.provider = GeminiProvider(resolved_api_key, resolved_model) if resolved_api_key else None
 
     def review(self, review_input: ReviewInput) -> ReviewReport:
+        regions = review_input.changed_regions or [review_input.changed_region]
+        if not regions:
+            return self._review_region(review_input, review_input.changed_region)
+        if len(regions) == 1:
+            region = regions[0]
+            return self._review_region(review_input.model_copy(update={"changed_region": region}), region)
+
+        reports: list[ReviewReport] = []
+        for region in regions:
+            region_input = review_input.model_copy(update={"changed_region": region})
+            reports.append(self._review_region(region_input, region))
+
+        def result_priority(result: str) -> int:
+            return {
+                "PASS": 1,
+                "PASS_WITH_COMMENTS": 2,
+                "INSUFFICIENT_INPUT": 3,
+                "REVIEW_INCOMPLETE": 4,
+                "FAIL": 5,
+            }.get(result, 0)
+
+        highest = max(reports, key=lambda item: result_priority(item.overall_result))
+        all_static = self._deduplicate([
+            finding
+            for report in reports
+            for finding in report.standards_analysis.findings
+        ])
+        all_llm = self._deduplicate([
+            finding
+            for report in reports
+            for finding in report.review_findings
+        ])
+
+        llm_summaries = [report.llm_analysis.summary for report in reports if report.llm_analysis.summary]
+        reasons = [report.final_decision_reason for report in reports]
+        provider_errors = [report.llm_provider_error for report in reports if report.llm_provider_error]
+        confidence_scores = [report.confidence.score for report in reports]
+
+        llm_findings = [finding for report in reports for finding in report.llm_analysis.findings]
+        llm_usage = LLMUsage(
+            provider="gemini",
+            model=reports[0].llm_usage.model,
+            prompt_tokens=sum(report.llm_usage.prompt_tokens for report in reports),
+            completion_tokens=sum(report.llm_usage.completion_tokens for report in reports),
+            total_tokens=sum(report.llm_usage.total_tokens for report in reports),
+            usage_available=any(report.llm_usage.usage_available for report in reports),
+            source="provider" if any(report.llm_usage.source == "provider" for report in reports) else "estimated",
+        )
+
+        first = reports[0]
+        return ReviewReport(
+            ticket_id=review_input.ticket.id,
+            overall_result=highest.overall_result,
+            confidence=Confidence(
+                score=round(sum(confidence_scores) / len(confidence_scores)),
+                reasoning=[summary for summary in llm_summaries[:4]] or reasons[:4],
+            ),
+            summary="\n".join(llm_summaries) if llm_summaries else highest.final_decision_reason,
+            ticket_alignment=TicketAlignment(
+                issue_addressed=all(report.ticket_alignment.issue_addressed for report in reports),
+                root_cause_resolved=all(report.ticket_alignment.root_cause_resolved for report in reports),
+                acceptance_criteria_provided=False,
+            ),
+            changed_region=first.changed_region,
+            standards_analysis=StandardsAnalysis(
+                profile=review_input.coding_standards_profile,
+                blocking_findings=sum(report.standards_analysis.blocking_findings for report in reports),
+                findings=all_static,
+            ),
+            review_findings=all_llm,
+            llm_usage=llm_usage,
+            llm_analysis=LLMAnalysis(
+                provider="gemini",
+                model=first.llm_usage.model,
+                executed=any(report.llm_analysis.executed for report in reports),
+                summary="\n".join(llm_summaries),
+                confidence=round(sum(report.llm_analysis.confidence for report in reports) / len(reports)),
+                reasoning=reasons[:4],
+                findings=self._deduplicate(llm_findings),
+            ),
+            llm_provider_error=" | ".join(provider_errors),
+            ready_for_merge=highest.overall_result in {"PASS", "PASS_WITH_COMMENTS"},
+            final_decision_reason=" | ".join(reasons),
+        )
+
+    def _review_region(self, review_input: ReviewInput, region: object) -> ReviewReport:
         region = review_input.changed_region
         extension = Path(region.file).suffix.lower()
 

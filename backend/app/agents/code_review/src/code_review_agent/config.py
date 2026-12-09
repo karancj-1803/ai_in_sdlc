@@ -55,3 +55,16 @@ def get_gemini_config(api_key: str | None = None, model: str | None = None) -> t
     )
 
     return resolved_api_key.strip(), resolved_model.strip()
+
+
+def get_code_review_input_config() -> dict[str, str]:
+    """Resolve selectable JSON/Git input settings from environment variables."""
+    load_code_review_env()
+    return {
+        "mode": os.getenv("CODE_REVIEW_INPUT_MODE", "state").strip().lower(),
+        "repository_path": os.getenv("CODE_REVIEW_REPOSITORY_PATH", r"c:\AI_in_SDLC_project\ai_in_sdlc").strip(),
+        "codebase_folder": os.getenv("CODE_REVIEW_CODEBASE_FOLDER", "backend/app/agents/code_review/demo-flight-booking").strip(),
+        "base_branch": os.getenv("CODE_REVIEW_BASE_BRANCH", "feat_code_review_enhancement").strip(),
+        "source_branch": os.getenv("CODE_REVIEW_SOURCE_BRANCH", "BUG-FLTR-101").strip(),
+        "ticket_json": os.getenv("CODE_REVIEW_TICKET_JSON", r"c:\AI_in_SDLC_project\ai_in_sdlc\backend\app\agents\code_review\examples\bug-fltr-101-git-ticket.json").strip(),
+    }
