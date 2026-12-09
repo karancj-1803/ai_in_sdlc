@@ -456,8 +456,10 @@ class CodingAgent:
                     self.apply_changes_for_preview(entry_file, entry_proposal),
                 )
                 warnings += [f"{entry_file.name}: {w}" if len(entries) > 1 else w for w in checked["warnings"]]
-                patched_files.append({"file_path": str(entry_file),
-                                      "diff": self.generate_diff(entry_file, entry_proposal)})
+                # Show repo-relative paths: the absolute path would expose the server's folder layout.
+                display_path = self._display_path(entry_file, repo_root)
+                patched_files.append({"file_path": display_path,
+                                      "diff": self.generate_diff(entry_file, entry_proposal, display_path)})
                 patches.append({"file_path": str(entry_file), "patch": entry_proposal.model_dump(),
                                 "source": sources[entry_index]})
             structural_validation = {"warnings": warnings}
@@ -1020,7 +1022,15 @@ class CodingAgent:
         updated = self._apply_changes(self._normalize_newlines(file_text), patch)
         return self._restore_newlines(updated, self._get_newline_style(file_text))
 
-    def generate_diff(self, file_path: Path, patch: PatchProposal) -> str:
+    @staticmethod
+    def _display_path(file_path: Path, repo_root: str) -> str:
+        """Path relative to the repository root, with forward slashes; just the file name if outside it."""
+        try:
+            return file_path.resolve().relative_to(Path(repo_root).resolve()).as_posix()
+        except (ValueError, OSError):
+            return file_path.name
+
+    def generate_diff(self, file_path: Path, patch: PatchProposal, display_path: Optional[str] = None) -> str:
         original_text, _ = self._read_text_with_encoding(file_path)
         updated_text = self.apply_changes_for_preview(file_path, patch)
         original_lines = original_text.splitlines(keepends=True)
@@ -1028,8 +1038,8 @@ class CodingAgent:
         return "".join(difflib.unified_diff(
             original_lines,
             updated_lines,
-            fromfile=str(file_path),
-            tofile=str(file_path),
+            fromfile=display_path or str(file_path),
+            tofile=display_path or str(file_path),
         ))
 
     def request_approval(

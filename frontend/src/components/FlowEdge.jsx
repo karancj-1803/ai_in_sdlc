@@ -3,7 +3,8 @@ import { BaseEdge, getSmoothStepPath } from '@xyflow/react';
 
 // Dotted connector between two agents (the faded look the UI is built around).
 //   done: green, the step before it has finished
-//   live: coral, dashes flow toward the next agent
+//   live: coral, the step that needs you
+// Every state animates (dashes flow toward the next agent); reduced-motion users get a still line.
 //   idle: faint grey, a route that has not been taken
 const STROKE = {
   done: 'var(--ok)',
@@ -40,7 +41,7 @@ export default function FlowEdge({
     <BaseEdge
       id={id}
       path={path}
-      className={state === 'live' ? 'flow-edge-live' : undefined}
+      className="flow-edge-live"
       style={{
         stroke: STROKE[state],
         strokeWidth: 2.5,

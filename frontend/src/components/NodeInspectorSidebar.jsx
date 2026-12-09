@@ -11,9 +11,12 @@ import CodeReviewMetadata from './CodeReviewMetadata';
 import STPPreparationMetadata from './STPPreparationMetadata';
 import STPExecutionMetadata from './STPExecutionMetadata';
 import LlmUsageSummary from './LlmUsageSummary';
+import ElapsedTimer from './ElapsedTimer';
+import ConfirmDialog from './ConfirmDialog';
+import { Card, Field, FieldGrid, humanize } from './PanelKit';
 
 const STATUS_CHIP = {
-  PAUSED: { label: 'Needs your approval', Icon: PauseCircle, cls: 'bg-warn-soft text-warn' },
+  PAUSED: { label: 'Needs your approval', Icon: PauseCircle, cls: 'bg-accent-soft text-accent' },
   FAILED: { label: 'Failed', Icon: XCircle, cls: 'bg-danger-soft text-danger' },
   COMPLETED: { label: 'Completed', Icon: CheckCircle, cls: 'bg-ok-soft text-ok' },
   RUNNING: { label: 'Running', Icon: Loader2, cls: 'bg-run-soft text-run', spin: true },
@@ -23,24 +26,30 @@ const STATUS_CHIP = {
 
 const ARTIFACT_BOX = 'select-text';
 
-const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, theme }) => {
+const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, nextStepLabel, theme }) => {
   const isVisible = !!selectedNode;
   const isDark = theme === 'dark';
   const [closureConfirmation, setClosureConfirmation] = useState('');
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  // True while a metadata panel has an open edit draft. Approving then would send the
+  // last saved copy and silently drop the draft, so Approve waits for Save or Cancel.
+  const [isEditingArtifact, setIsEditingArtifact] = useState(false);
 
   const nodeId = selectedNode?.id;
   const nodeData = selectedNode?.data || {};
   const completedSteps = graphState?.completed_steps || [];
   const artifactData = graphState?.step_outputs?.[nodeId] || graphState?.[nodeId] || null;
-  const llmUsage = artifactData?.llm_usage || artifactData?.llmUsage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
+  const nestedReview = artifactData?.code_review || artifactData?.review_feedback || artifactData?.review_report;
+  const llmUsage = artifactData?.llm_usage || artifactData?.llmUsage || nestedReview?.llmUsage || nestedReview?.llm_usage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
   const isPaused = graphState?.pending_approval === nodeId;
   const isClosureTerminal = nodeId === 'jira_closure' && completedSteps.includes('jira_closure') && graphState?.current_step === 'completed';
   const isCompleted = (completedSteps.includes(nodeId) && !isPaused) || isClosureTerminal;
-  // A development run that produced no patch ends the workflow with its error in the state.
-  const developmentError = nodeId === 'code_development' && !artifactData && graphState?.current_step === 'code_development'
+  // A step that stops with an error ends the workflow; the error text lives in the state.
+  const stepError = !isPaused && !isCompleted && graphState?.current_step === nodeId
+    && (nodeId !== 'code_development' || !artifactData)
     ? graphState?.error || null
     : null;
-  const isRunning = graphState?.current_step === nodeId && !isPaused && !developmentError;
+  const isRunning = graphState?.current_step === nodeId && !isPaused && !stepError;
   const isUnlocked = (() => {
     if (!graphState) return nodeId === 'jira_ingestion';
     if (nodeId === 'jira_ingestion') return true;
@@ -58,7 +67,7 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
   })();
   const effectiveStatus = isPaused
     ? 'PAUSED'
-    : developmentError
+    : stepError
       ? 'FAILED'
       : isCompleted
       ? 'COMPLETED'
@@ -71,12 +80,13 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
 
   useEffect(() => {
     setClosureConfirmation('');
+    setIsEditingArtifact(false);
   }, [nodeId]);
 
   const normalizeClosureConfirmation = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : '');
 
   const handleApprove = () => {
-    if (!nodeId) return;
+    if (!nodeId || isEditingArtifact) return;
     const confirmationValue = normalizeClosureConfirmation(closureConfirmation);
     const isValidClosureConfirmation = ['finished', 'finish', 'done', 'complete', 'completed', 'ok', 'okay'].includes(confirmationValue);
     if (nodeId === 'jira_closure' && !isValidClosureConfirmation) return;
@@ -115,17 +125,21 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
       role="complementary"
       aria-label="Agent details"
       inert={!isVisible}
-      className={`absolute inset-x-2 bottom-2 top-[45%] z-30 overflow-hidden xl:inset-x-auto xl:bottom-3 xl:right-3 xl:top-3 xl:w-96 ${isVisible ? 'pointer-events-auto' : 'pointer-events-none'}`}
+      onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented && !isEditingArtifact) onClose(); }}
+      className={`absolute inset-x-2 bottom-2 top-[32%] z-30 overflow-hidden xl:inset-x-auto xl:bottom-3 xl:right-3 xl:top-3 xl:w-96 ${isVisible ? 'pointer-events-auto' : 'pointer-events-none'}`}
     >
       <div className={`flex h-full w-full transform-gpu flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-overlay transition-transform duration-300 ease-out ${isVisible ? 'translate-x-0 translate-y-0' : 'translate-y-[110%] xl:translate-y-0 xl:translate-x-[110%]'}`}>
         <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
             <FileText size={16} className="shrink-0 text-fg-subtle" aria-hidden="true" />
-            <h2 className="truncate text-sm font-semibold text-fg">{nodeData.label}</h2>
+            <div className="min-w-0">
+              <h2 className="truncate text-sm font-semibold text-fg">{nodeData.label}</h2>
+              {nodeData.subtitle && <p className="truncate text-xs text-fg-subtle">{nodeData.subtitle}</p>}
+            </div>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => (isEditingArtifact ? setConfirmDiscard(true) : onClose())}
             aria-label="Close details"
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-2 hover:text-fg"
           >
@@ -138,6 +152,7 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
           <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${chip.cls}`}>
             <ChipIcon size={12} className={chip.spin ? 'animate-spin' : ''} aria-hidden="true" />
             {chip.label}
+            {status === 'RUNNING' && <ElapsedTimer className="font-mono" />}
           </span>
         </div>
 
@@ -145,14 +160,21 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
           <div>
             <h3 className="uppercase mb-3 px-1 text-xs font-semibold text-fg-subtle">Agent output</h3>
 
+            {stepError && (
+              <div role="alert" className="mb-3 rounded-lg border border-danger/30 bg-danger-soft p-3 text-xs text-danger">
+                <div className="mb-1 font-semibold">{nodeData.label.replace(/ Agent$/, '')} could not finish</div>
+                <div className="whitespace-pre-wrap break-words">{String(stepError)}</div>
+                <div className="mt-2 text-xs opacity-80">The run has stopped at this step.{nodeId === 'code_development' ? ' Nothing was changed in the repository.' : ''}</div>
+              </div>
+            )}
             {artifactData ? (
               nodeId === 'jira_ingestion' ? (
                 <div className={ARTIFACT_BOX}>
-                  <JiraIngestionMetadata data={artifactData} onUpdateArtifact={onUpdateJiraIngestionData} />
+                  <JiraIngestionMetadata data={artifactData} onUpdateArtifact={onUpdateJiraIngestionData} onEditingChange={setIsEditingArtifact} />
                 </div>
               ) : nodeId === 'jira_analysis' ? (
                 <div className={ARTIFACT_BOX}>
-                  <JiraAnalysisMetadata data={artifactData} onUpdateArtifact={onUpdateJiraAnalysisData} />
+                  <JiraAnalysisMetadata data={artifactData} onUpdateArtifact={onUpdateJiraAnalysisData} onEditingChange={setIsEditingArtifact} />
                 </div>
               ) : nodeId === 'code_analysis' ? (
                 <div className={ARTIFACT_BOX}>
@@ -174,20 +196,23 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
                 <div className={ARTIFACT_BOX}>
                   <STPExecutionMetadata data={artifactData} />
                 </div>
+              ) : nodeId === 'jira_closure' ? (
+                <div className={ARTIFACT_BOX}>
+                  <Card title="What closing did">
+                    <FieldGrid cols={1}>
+                      <Field label="Final Jira status">{humanize(String(artifactData.new_status ?? '—'))}</Field>
+                      {artifactData.comment_posted && <Field label="Comment posted">{String(artifactData.comment_posted)}</Field>}
+                    </FieldGrid>
+                  </Card>
+                </div>
               ) : (
                 <pre className="max-h-80 select-text overflow-auto whitespace-pre-wrap rounded-xl border border-line bg-surface p-4 font-mono text-xs text-fg-muted shadow-card">
                   {JSON.stringify(artifactData, null, 2)}
                 </pre>
               )
-            ) : developmentError ? (
-              <div role="alert" className="rounded-lg border border-danger/30 bg-danger-soft p-3 text-xs text-danger">
-                <div className="mb-1 font-semibold">Code development could not produce a patch</div>
-                <div className="whitespace-pre-wrap break-words">{String(developmentError)}</div>
-                <div className="mt-2 text-xs opacity-80">The run has ended. Nothing was changed in the repository.</div>
-              </div>
             ) : (
               <div className="rounded-xl border border-dashed border-line-strong bg-surface p-6 text-center text-sm text-fg-subtle">
-                Nothing to review yet. Output appears here when this step has run.
+                {stepError ? 'This step produced no output.' : 'Nothing to review yet. Output appears here when this step has run.'}
               </div>
             )}
           </div>
@@ -222,7 +247,7 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
             <>
               {nodeId === 'jira_closure' && (
                 <div className="space-y-2">
-                  <label htmlFor="closure-confirm" className="block text-sm font-medium text-fg">Type "finished" to confirm completion</label>
+                  <label htmlFor="closure-confirm" className="block text-sm font-medium text-fg">Type <span className="font-mono">finished</span> to confirm</label>
                   <input
                     id="closure-confirm"
                     value={closureConfirmation}
@@ -233,13 +258,24 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
                   />
                 </div>
               )}
+              <p id="approve-consequence" className="text-xs leading-5 text-fg-muted">
+                {isEditingArtifact
+                  ? 'You have unsaved edits. Save or cancel them to enable approval.'
+                  : nodeId === 'jira_closure'
+                    ? 'Approving closes the Jira ticket with status OK, posts a summary comment, and ends this run.'
+                    : nextStepLabel
+                      ? <>Approving runs <span className="font-semibold text-fg">{nextStepLabel}</span> next.</>
+                      : 'Approving moves the run to its next step.'}
+              </p>
               <button
                 onClick={handleApprove}
+                aria-describedby="approve-consequence"
                 disabled={
+                  isEditingArtifact ||
                   effectiveStatus !== 'PAUSED' ||
                   (nodeId === 'jira_closure' && !['finished', 'finish', 'done', 'complete', 'completed', 'ok', 'okay'].includes(normalizeClosureConfirmation(closureConfirmation)))
                 }
-                className="uppercase inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-accent-solid text-xs font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">
+                className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-accent-solid text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">
                 <CheckCircle size={16} aria-hidden="true" />
                 {nodeId === 'jira_closure' ? 'Approve and complete' : 'Approve and continue'}
               </button>
@@ -249,13 +285,23 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
           {nodeId === 'jira_closure' && status === 'COMPLETED' && (
             <button
               onClick={onGoHome}
-              className="uppercase inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-accent-solid text-xs font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover">
+              className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-accent-solid text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover">
               <CheckCircle size={16} aria-hidden="true" />
-              Run complete. Back to ticket entry
+              Run complete. Start another ticket
             </button>
           )}
         </div>
       </div>
+      {confirmDiscard && (
+        <ConfirmDialog
+          title="Discard unsaved edits?"
+          message="Closing this panel will lose the edits you have not saved."
+          confirmLabel="Discard edits"
+          cancelLabel="Keep editing"
+          onConfirm={() => { setConfirmDiscard(false); onClose(); }}
+          onCancel={() => setConfirmDiscard(false)}
+        />
+      )}
     </div>
   );
 };

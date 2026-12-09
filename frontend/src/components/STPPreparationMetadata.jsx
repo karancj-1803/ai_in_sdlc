@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Sub } from './PanelKit';
+import { Card, Sub } from './PanelKit';
 import { API_BASE_URL } from '../config';
 
 const formatText = (value) => {
@@ -56,8 +56,7 @@ export default function STPPreparationMetadata({ data }) {
   return (
     <div className="space-y-3 text-fg">
 
-      <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
-        <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">STP Summary</div>
+      <Card title="STP summary">
         <div className="space-y-4">
           <Sub label="Title" value={formatText(title)} />
           <Sub label="Objective" value={formatText(objective)} />
@@ -77,10 +76,9 @@ export default function STPPreparationMetadata({ data }) {
             </a>
           </div>
         )}
-      </div>
+      </Card>
 
-      <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
-        <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Test Case Overview</div>
+      <Card title="Test case overview">
         {testCases.length > 0 ? (
           <ul className="space-y-3 text-sm text-fg">
             {testCases.slice(0, 6).map((item, index) => (
@@ -93,7 +91,7 @@ export default function STPPreparationMetadata({ data }) {
         ) : (
           <div className="text-xs text-fg-subtle">No test cases available.</div>
         )}
-      </div>
+      </Card>
 
     </div>
   );

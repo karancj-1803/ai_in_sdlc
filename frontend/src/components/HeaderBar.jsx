@@ -1,21 +1,34 @@
 import React from 'react';
-import { RotateCw, ArrowLeft, Workflow, Hand } from 'lucide-react';
+import { RotateCw, ArrowLeft, Hand, AlertTriangle } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
+import CopyButton from './CopyButton';
 
 const HeaderBar = ({
   ticketId,
-  setTicketId,
-  onStartWorkflow,
+  onRestart,
   onResetToLanding,
   isWorkflowRunning,
   completedCount = 0,
   totalSteps = 8,
   awaitingLabel = null,
   onSelectAwaiting,
+  failedLabel = null,
+  onSelectFailed,
   theme,
   setTheme
 }) => {
   const approveName = awaitingLabel ? awaitingLabel.replace(/ Agent$/, '') : null;
+  const failedName = failedLabel ? failedLabel.replace(/ Agent$/, '') : null;
+  const failedChip = failedName && (
+    <button
+      type="button"
+      onClick={onSelectFailed}
+      className="inline-flex h-8 min-w-0 items-center gap-2 rounded-full bg-danger px-3.5 text-sm font-semibold text-surface"
+    >
+      <AlertTriangle size={14} aria-hidden="true" />
+      <span className="truncate">Failed: {failedName}</span>
+    </button>
+  );
 
   return (
     <>
@@ -31,13 +44,6 @@ const HeaderBar = ({
           <span className="hidden sm:inline">New ticket</span>
           <span className="sr-only sm:hidden">New ticket</span>
         </button>
-
-        <div className="hidden items-center gap-2.5 md:flex">
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent-solid text-on-accent" aria-hidden="true">
-            <Workflow size={16} />
-          </span>
-          <span className="uppercase text-xs font-semibold text-fg">SDLC Orchestrator</span>
-        </div>
       </div>
 
       <div className="hidden min-w-0 items-center gap-4 lg:flex" role="status" aria-live="polite">
@@ -49,11 +55,12 @@ const HeaderBar = ({
           </div>
           <span className="uppercase text-xs tabular-nums text-fg-muted">{completedCount}/{totalSteps} done</span>
         </div>
+        {failedChip}
         {awaitingLabel && (
           <button
             type="button"
             onClick={onSelectAwaiting}
-            className="uppercase inline-flex h-8 items-center gap-2 rounded-full bg-accent-solid px-3.5 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover"
+            className="inline-flex h-8 items-center gap-2 rounded-full bg-accent-solid px-3.5 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover"
           >
             <Hand size={14} aria-hidden="true" />
             Approve: {awaitingLabel.replace(/ Agent$/, '')}
@@ -62,24 +69,20 @@ const HeaderBar = ({
       </div>
 
       <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-        <label className="flex h-9 items-center gap-2 rounded-full border border-line-strong bg-surface px-3.5 focus-within:border-accent">
+        {/* Read-only during a run: approvals and Restart post for this ticket, so it
+            must not change under the reviewer. Use "New ticket" to switch. */}
+        <div className="flex h-9 shrink-0 items-center gap-2 whitespace-nowrap rounded-full border border-line bg-surface-2 px-3.5" aria-label={`Jira ticket ${ticketId}`}>
           <span className="uppercase hidden text-xs text-fg-subtle sm:inline">Ticket</span>
-          <input
-            type="text"
-            value={ticketId}
-            onChange={(e) => setTicketId(e.target.value.toUpperCase())}
-            placeholder="PROJ-101"
-            aria-label="Jira ticket ID"
-            className="w-20 bg-transparent font-mono text-sm font-medium text-fg outline-none placeholder:text-fg-subtle"
-          />
-        </label>
+          <span className="select-text font-mono text-sm font-medium text-fg">{ticketId}</span>
+          <CopyButton text={ticketId} label="ticket ID" className="-mr-1.5" />
+        </div>
 
         <button
           type="button"
-          onClick={() => onStartWorkflow(ticketId, 'STEP_BY_STEP')}
+          onClick={onRestart}
           disabled={isWorkflowRunning}
           title="Start this ticket again from the first step"
-          className="uppercase inline-flex h-9 items-center gap-2 rounded-full bg-fg px-4 text-xs font-semibold text-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex h-9 items-center gap-2 rounded-full border border-line-strong bg-surface px-4 text-sm font-semibold text-fg transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <RotateCw size={14} className={isWorkflowRunning ? 'animate-spin' : ''} aria-hidden="true" />
           <span className="hidden sm:inline">{isWorkflowRunning ? 'Running…' : 'Restart'}</span>
@@ -99,11 +102,12 @@ const HeaderBar = ({
         </div>
         <span className="uppercase text-xs tabular-nums text-fg-muted">{completedCount}/{totalSteps}</span>
       </div>
+      {failedChip}
       {approveName && (
         <button
           type="button"
           onClick={onSelectAwaiting}
-          className="uppercase inline-flex h-8 min-w-0 items-center gap-1.5 rounded-full bg-accent-solid px-3 text-xs font-semibold text-on-accent"
+          className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-full bg-accent-solid px-3 text-sm font-semibold text-on-accent"
         >
           <Hand size={14} aria-hidden="true" />
           <span className="truncate">Approve: {approveName}</span>

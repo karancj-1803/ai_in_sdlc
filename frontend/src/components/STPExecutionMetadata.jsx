@@ -40,7 +40,7 @@ export default function STPExecutionMetadata({ data }) {
 
   return (
     <Stack>
-      <Card title="Execution Summary">
+      <Card title="Execution summary">
         <div className="mb-4 flex items-center justify-between gap-3">
           <p className="text-sm text-fg">{passed} of {total} test scenarios passed</p>
           <Pill tone={tone}>{status}</Pill>
@@ -53,7 +53,7 @@ export default function STPExecutionMetadata({ data }) {
         </FieldGrid>
       </Card>
 
-      <Card title="Run Details">
+      <Card title="Run details">
         <FieldGrid>
           <Field label="Suite">{report.suite_name || '—'}</Field>
           <Field label="Duration">{formatDuration(report.execution_duration_ms)}</Field>
@@ -73,7 +73,7 @@ export default function STPExecutionMetadata({ data }) {
         </Card>
       )}
 
-      <Card title="Test Results">
+      <Card title="Test results">
         {results.length === 0 ? (
           <Empty>No test results were recorded.</Empty>
         ) : (

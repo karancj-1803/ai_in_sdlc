@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight, Check, Workflow,
   Inbox, FileSearch, Code, GitPullRequest, ShieldCheck, ListChecks, PlayCircle, CheckCircle
@@ -28,6 +28,8 @@ const Gate = ({ delay = 0 }) => (
 
 const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
   const [ticketId, setTicketId] = useState('');
+  const [seen] = useState(() => sessionStorage.getItem('hero-seen') === '1');
+  useEffect(() => { sessionStorage.setItem('hero-seen', '1'); }, []);
   const hitlMode = 'STEP_BY_STEP';
 
   const handleSubmit = (e) => {
@@ -37,7 +39,7 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
   };
 
   return (
-    <div className="dotted-ground flex h-screen w-screen flex-col overflow-y-auto bg-bg text-fg">
+    <div data-seen={seen ? '' : undefined} className="dotted-ground flex h-screen w-screen flex-col overflow-y-auto bg-bg text-fg">
       <header className="sticky top-3 z-10 mx-auto mt-3 flex w-[min(68rem,calc(100%-1.5rem))] shrink-0 items-center justify-between rounded-full border border-line bg-surface px-3 py-2 shadow-raised">
         <div className="flex items-center gap-2.5">
           <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent-solid text-on-accent" aria-hidden="true">
@@ -72,7 +74,7 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
                 type="text"
                 value={ticketId}
                 onChange={(e) => setTicketId(e.target.value.toUpperCase())}
-                placeholder="Enter ticket id"
+                placeholder="Jira ticket, e.g. PROJ-123"
                 required
                 autoComplete="off"
                 spellCheck="false"
@@ -80,7 +82,7 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
               />
               <button
                 type="submit"
-                className="uppercase inline-flex h-11 shrink-0 items-center gap-2 rounded-full bg-accent-solid px-5 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover active:translate-y-px"
+                className="inline-flex h-11 shrink-0 items-center gap-2 rounded-full bg-accent-solid px-5 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover active:translate-y-px"
               >
                 Start pipeline
                 <ArrowRight size={14} aria-hidden="true" />
@@ -121,7 +123,7 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
                   </span>
                   <span className="uppercase text-xs leading-snug text-fg-muted">{name}</span>
                 </li>
-                {index < STEPS.length - 1 && <Gate delay={700 + index * 90} />}
+                {index < STEPS.length - 1 && <Gate delay={120 + index * 30} />}
               </React.Fragment>
             ))}
           </ol>

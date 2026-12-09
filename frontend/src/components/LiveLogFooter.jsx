@@ -1,14 +1,30 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Terminal, ChevronUp, ChevronDown } from 'lucide-react';
+import { Terminal, ChevronUp, ChevronDown, ArrowDown } from 'lucide-react';
+import CopyButton from './CopyButton';
 
 const MIN_LOG_HEIGHT = 140;
 const MAX_LOG_HEIGHT = 420;
 const COLLAPSED_HEIGHT = 40;
 
-const LiveLogFooter = ({ logs = [] }) => {
+// The expanded log floats over the canvas instead of resizing it, so opening it never
+// squeezes the graph or the inspector. On wide screens it stops short of the inspector.
+const LiveLogFooter = ({ logs = [], inspectorOpen = false }) => {
   const [isExpanded, setIsExpanded] = useState(false);
   const [panelHeight, setPanelHeight] = useState(210);
   const resizeStartRef = useRef(null);
+  const logRef = useRef(null);
+  // Follow new lines while the reader is at the bottom; stop following once they scroll up.
+  const [pinned, setPinned] = useState(true);
+
+  useEffect(() => {
+    const el = logRef.current;
+    if (el && pinned) el.scrollTop = el.scrollHeight;
+  }, [logs.length, isExpanded, pinned]);
+
+  const handleLogScroll = (event) => {
+    const el = event.currentTarget;
+    setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
+  };
 
   useEffect(() => {
     const handlePointerMove = (event) => {
@@ -47,22 +63,61 @@ const LiveLogFooter = ({ logs = [] }) => {
 
   return (
     <footer
-      className="z-20 flex shrink-0 flex-col border-t border-line bg-surface"
-      style={{ height: isExpanded ? `${panelHeight + COLLAPSED_HEIGHT}px` : `${COLLAPSED_HEIGHT}px` }}
+      className="relative z-40 flex shrink-0 flex-col border-t border-line bg-surface"
+      style={{ height: `${COLLAPSED_HEIGHT}px` }}
+      onKeyDown={(event) => { if (event.key === 'Escape' && isExpanded) setIsExpanded(false); }}
     >
       {isExpanded && (
         <div
-          role="separator"
-          aria-orientation="horizontal"
-          aria-label="Resize log panel"
-          aria-valuenow={panelHeight}
-          aria-valuemin={MIN_LOG_HEIGHT}
-          aria-valuemax={MAX_LOG_HEIGHT}
-          tabIndex={0}
-          onMouseDown={handleResizeStart}
-          onKeyDown={handleResizeKey}
-          className="h-1.5 w-full shrink-0 cursor-row-resize bg-transparent transition-colors hover:bg-accent/20"
-        />
+          className={`absolute bottom-full left-0 right-0 flex max-h-[40vh] flex-col border-t border-line bg-surface shadow-overlay xl:max-h-[60vh] ${inspectorOpen ? 'xl:right-[25.75rem]' : ''}`}
+          style={{ height: `${panelHeight}px` }}
+        >
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="Resize log panel"
+            aria-valuenow={panelHeight}
+            aria-valuemin={MIN_LOG_HEIGHT}
+            aria-valuemax={MAX_LOG_HEIGHT}
+            tabIndex={0}
+            onMouseDown={handleResizeStart}
+            onKeyDown={handleResizeKey}
+            className="h-1.5 w-full shrink-0 cursor-row-resize bg-transparent transition-colors hover:bg-accent/20"
+          />
+          <div className="flex shrink-0 items-center justify-end border-b border-line bg-surface px-2 py-0.5">
+            <CopyButton text={() => logs.join(String.fromCharCode(10))} label="log" showLabel />
+          </div>
+          <div
+            id="run-log"
+            ref={logRef}
+            onScroll={handleLogScroll}
+            role="log"
+            aria-label="Execution log"
+            tabIndex={0}
+            className="min-h-0 flex-1 select-text space-y-1 overflow-y-auto bg-bg px-4 py-3 font-mono text-xs"
+          >
+            {logs.length === 0 ? (
+              <div className="text-fg-subtle">No events yet.</div>
+            ) : (
+              logs.map((log, index) => (
+                <div key={index} className="flex items-start gap-2 leading-relaxed">
+                  <span className="select-none text-fg-subtle" aria-hidden="true">&gt;</span>
+                  <span className={`break-words ${lineTone(log)}`}>{log}</span>
+                </div>
+              ))
+            )}
+          </div>
+          {!pinned && (
+            <button
+              type="button"
+              onClick={() => setPinned(true)}
+              className="absolute bottom-3 right-4 inline-flex items-center gap-1.5 rounded-full bg-fg px-3 py-1.5 text-xs font-medium text-bg shadow-raised"
+            >
+              <ArrowDown size={13} aria-hidden="true" />
+              Jump to latest
+            </button>
+          )}
+        </div>
       )}
 
       <button
@@ -82,27 +137,6 @@ const LiveLogFooter = ({ logs = [] }) => {
           {isExpanded ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronUp size={16} aria-hidden="true" />}
         </span>
       </button>
-
-      {isExpanded && (
-        <div
-          id="run-log"
-          role="log"
-          aria-label="Execution log"
-          tabIndex={0}
-          className="min-h-0 flex-1 select-text space-y-1 overflow-y-auto border-t border-line bg-bg px-4 py-3 font-mono text-xs"
-        >
-          {logs.length === 0 ? (
-            <div className="text-fg-subtle">No events yet.</div>
-          ) : (
-            logs.map((log, index) => (
-              <div key={index} className="flex items-start gap-2 leading-relaxed">
-                <span className="select-none text-fg-subtle" aria-hidden="true">&gt;</span>
-                <span className={`break-words ${lineTone(log)}`}>{log}</span>
-              </div>
-            ))
-          )}
-        </div>
-      )}
     </footer>
   );
 };

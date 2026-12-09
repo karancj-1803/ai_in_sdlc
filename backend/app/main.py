@@ -225,6 +225,20 @@ def run_agentic_workflow(ticket_id: str):
     return result
 
 
+@app.get("/api/v1/runs/{thread_id}")
+def get_workflow_run(thread_id: str):
+    """Read-only: the current state of a run, so a reloaded page can resume it."""
+    snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
+    values = dict(snapshot.values or {})
+    if not values:
+        raise HTTPException(
+            status_code=404,
+            detail="This run is no longer available. The backend may have restarted.",
+        )
+    values["thread_id"] = thread_id
+    return values
+
+
 @app.post("/api/v1/approve")
 def approve_workflow(req: ApproveWorkflowRequest):
     # A rejection in either field wins: free text must never turn it into an approval.

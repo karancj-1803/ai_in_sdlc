@@ -48,37 +48,37 @@ export default function CodeAnalysisMetadata({ data }) {
         </div>
       )}
 
-      <Section title="Investigation Summary">
+      <Section title="Investigation summary">
         <div className="grid grid-cols-2 gap-2">
           <Detail label="Ticket" value={payload.ticket_id || 'N/A'} />
           <Detail label="Status" value={payload.investigation_status} />
           <Detail label="Confidence" value={confidence} />
-          <Detail label="Code Change" value={needsChange === true ? 'Required' : needsChange === false ? 'Not Required' : 'Unknown'} />
-          <Detail label="Independent Review" value={String(payload.review?.verdict || 'not_reviewed').replace('_', ' ')} />
+          <Detail label="Code change" value={needsChange === true ? 'Required' : needsChange === false ? 'Not Required' : 'Unknown'} />
+          <Detail label="Independent review" value={String(payload.review?.verdict || 'not_reviewed').replace('_', ' ')} />
         </div>
         {normalizeList(payload.review?.reasons).length > 0 && (
           <div className="mt-2">
-            <Detail label="Reviewer Notes" value={normalizeList(payload.review.reasons)} />
+            <Detail label="Reviewer notes" value={normalizeList(payload.review.reasons)} />
           </div>
         )}
         {payload.problem_summary && (
           <div className="mt-2">
-            <Detail label="Problem Summary" value={payload.problem_summary} />
+            <Detail label="Problem summary" value={payload.problem_summary} />
           </div>
         )}
       </Section>
 
-      <Section title="Routing Decision">
+      <Section title="Routing decision">
         <div className="space-y-3 text-sm">
           <div className="flex items-center justify-between gap-3">
             <span className="font-medium text-fg-subtle">Recommended Route</span>
             <span className="font-mono font-semibold text-accent">{payload.recommended_route || payload.route || '—'}</span>
           </div>
-          <Detail label="Decision Reason" value={payload.decision_reason} />
+          <Detail label="Decision reason" value={payload.decision_reason} />
         </div>
       </Section>
 
-      <Section title="Likely Files">
+      <Section title="Likely files">
         {likelyFiles.length ? (
           <div className="space-y-2">
             {likelyFiles.map((item, index) => {
@@ -101,12 +101,12 @@ export default function CodeAnalysisMetadata({ data }) {
         ) : <div className="text-xs text-fg-subtle">No likely files identified.</div>}
       </Section>
 
-      <Section title="Root Cause">
+      <Section title="Root cause">
         <div className="space-y-2">
           <Detail label="Cause" value={rootCause.reason || payload.root_cause?.reason} />
-          <Detail label="Primary Location" value={rootCause.file ? `${rootCause.file}${rootCause.line_range ? ` (${rootCause.line_range})` : ''}` : 'Not identified'} />
+          <Detail label="Primary location" value={rootCause.file ? `${rootCause.file}${rootCause.line_range ? ` (${rootCause.line_range})` : ''}` : 'Not identified'} />
           {normalizeList(rootCause.alternative_causes).length > 0 && (
-            <Detail label="Alternative Causes" value={normalizeList(rootCause.alternative_causes)} />
+            <Detail label="Alternative causes" value={normalizeList(rootCause.alternative_causes)} />
           )}
         </div>
       </Section>
@@ -128,28 +128,28 @@ export default function CodeAnalysisMetadata({ data }) {
         </Section>
       )}
 
-      <Section title="Impact Assessment">
+      <Section title="Impact assessment">
         <div className="grid grid-cols-1 gap-2">
-          <Detail label="Impact Level" value={impact.impact_level} />
-          <Detail label="Affected Files" value={normalizeList(impact.affected_files)} />
-          <Detail label="Affected Functions" value={normalizeList(impact.affected_functions)} />
-          <Detail label="Affected Screens" value={normalizeList(impact.affected_screens)} />
-          <Detail label="Impact Summary" value={payload.impact_assessment} />
+          <Detail label="Impact level" value={impact.impact_level} />
+          <Detail label="Affected files" value={normalizeList(impact.affected_files)} />
+          <Detail label="Affected functions" value={normalizeList(impact.affected_functions)} />
+          <Detail label="Affected screens" value={normalizeList(impact.affected_screens)} />
+          <Detail label="Impact summary" value={payload.impact_assessment} />
         </div>
       </Section>
 
-      <Section title="Fix Recommendation">
+      <Section title="Fix recommendation">
         <div className="space-y-2">
-          <Detail label="Recommended Strategy" value={payload.recommended_fix_strategy} />
-          <Detail label="Minimum Safe Change" value={payload.minimum_safe_change} />
-          <Detail label="Code Fix" value={singleProblem.code_fix_suggestion} />
+          <Detail label="Recommended strategy" value={payload.recommended_fix_strategy} />
+          <Detail label="Minimum safe change" value={payload.minimum_safe_change} />
+          <Detail label="Code fix" value={singleProblem.code_fix_suggestion} />
           {alternativeFixes.length > 0 && <Detail label="Alternatives" value={alternativeFixes} />}
-          {risks.length > 0 && <Detail label="Potential Risks" value={risks} />}
+          {risks.length > 0 && <Detail label="Potential risks" value={risks} />}
         </div>
       </Section>
 
       {candidateFunctions.length > 0 && (
-        <Section title="Candidate Functions">
+        <Section title="Candidate functions">
           <div className="space-y-2">
             {candidateFunctions.map((item, index) => (
               <div key={index} className="border-t border-line pt-2.5 first:border-t-0 first:pt-0 text-xs break-words whitespace-pre-wrap text-fg">{formatText(item)}</div>
@@ -159,7 +159,7 @@ export default function CodeAnalysisMetadata({ data }) {
       )}
 
       {dependencyPath.length > 0 && (
-        <Section title="Dependency Path">
+        <Section title="Dependency path">
           <div className="space-y-1.5">
             {dependencyPath.map((item, index) => (
               <div key={index} className="border-t border-line pt-2.5 first:border-t-0 first:pt-0 font-mono text-xs break-words text-fg">

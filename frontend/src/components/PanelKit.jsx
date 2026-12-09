@@ -79,16 +79,27 @@ const toItems = (value) => {
   return null;
 };
 
+// Turns machine enums (NEEDS_CODE_CHANGE, jira_closure) into readable text. Only a single
+// token made of letters, digits and underscores is touched; prose is left alone.
+export const humanize = (value) => {
+  if (typeof value !== 'string' || !/^[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)+$/.test(value)) return value;
+  const words = value.toLowerCase().split('_').join(' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
 // Subheading + content. The one way every panel shows a labelled value:
 // a list becomes bullets and every body gets a quiet rule on the left so it reads
 // as the content of its subheading.
 export const Sub = ({ label, value, children, mono = false }) => {
   const items = toItems(value);
-  const text = items ? null : (value === null || value === undefined || value === '' ? '—' : (typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value)));
+  const text = items ? null : (value === null || value === undefined || value === '' ? '—' : (typeof value === 'object' ? JSON.stringify(value, null, 2) : humanize(String(value))));
+  // The quiet left rule marks prose and lists as the body of a heading. A short single
+  // value (an id, a status) reads fine without it, and the rule would just look like a glitch.
+  const isBody = Boolean(items) || Boolean(children) || (text !== null && (text.length > 48 || text.indexOf(String.fromCharCode(10)) !== -1));
   return (
     <div className="min-w-0">
       <div className="text-xs font-semibold text-fg-muted">{label}</div>
-      <div className="mt-1.5 border-l-2 border-line pl-3">
+      <div className={`mt-1.5 ${isBody ? 'border-l-2 border-line pl-3' : ''}`}>
         {children ?? (items
           ? (items.length ? <BulletList items={items} /> : <Empty />)
           : <p className={`whitespace-pre-wrap break-words text-sm leading-relaxed text-fg ${mono ? 'font-mono' : ''}`}>{text}</p>)}

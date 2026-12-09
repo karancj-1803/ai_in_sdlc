@@ -55,6 +55,21 @@ const ListBlock = ({ title, items }) => {
   );
 };
 
+// Collapsible group for the supporting evidence: the decision summary stays open at the
+// top, and the reviewer opens only what they need to check.
+const Group = ({ title, count, children }) => (
+  <details className="group rounded-xl border border-line bg-surface shadow-card">
+    <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm font-semibold text-fg hover:bg-surface-2 [&::-webkit-details-marker]:hidden">
+      <span>{title}</span>
+      <span className="flex items-center gap-2 text-xs font-medium text-fg-subtle">
+        {count > 0 && <span className="tabular-nums">{count}</span>}
+        <span aria-hidden="true" className="transition-transform group-open:rotate-90">›</span>
+      </span>
+    </summary>
+    <div className="space-y-3 border-t border-line bg-bg p-3">{children}</div>
+  </details>
+);
+
 const EditTextBlock = ({ title, value, onChange, rows = 4 }) => (
   <label className="block">
     <span className="mb-2 block text-xs font-medium text-fg-muted">{title}</span>
@@ -67,7 +82,7 @@ const EditTextBlock = ({ title, value, onChange, rows = 4 }) => (
   </label>
 );
 
-export default function JiraAnalysisMetadata({ data, onUpdateArtifact }) {
+export default function JiraAnalysisMetadata({ data, onUpdateArtifact, onEditingChange }) {
   const payload = data && typeof data === 'object'
     ? (data.jira_analysis ?? data.analysis_report ?? data)
     : {};
@@ -121,6 +136,12 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact }) {
 
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState({});
+
+  // Tell the inspector while a draft is open so Approve can't ship the saved copy over it.
+  useEffect(() => {
+    onEditingChange?.(isEditing);
+    return () => onEditingChange?.(false);
+  }, [isEditing, onEditingChange]);
 
   const syncDraft = () => {
     setDraft({
@@ -215,7 +236,8 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact }) {
 
   return (
     <div className="space-y-3 text-fg">
-      <div className="flex justify-end">
+      <div className="sticky top-0 z-10 -mx-1 flex min-h-9 items-center justify-between gap-2 bg-bg px-1 py-1">
+        <span className="text-xs font-medium text-warn" role="status">{isEditing ? 'Unsaved edits. Save or cancel before approving.' : ''}</span>
         {!isEditing ? (
           <button type="button" onClick={() => { syncDraft(); setIsEditing(true); }} className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2">
             Edit analysis 
@@ -228,6 +250,7 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact }) {
         )}
       </div>
 
+      {isEditing && (
       <Card title="Overview">
       <div className="grid grid-cols-2 gap-x-4 gap-y-3">
         <DetailRow label="Ticket ID" value={ticketId} />
@@ -239,9 +262,10 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact }) {
               <option value="external">External</option>
             </select>
           </label>
-        ) : <DetailRow label="Issue Scope" value={toTitleCase(issueScope)} />}
+        ) : <DetailRow label="Issue scope" value={toTitleCase(issueScope)} />}
       </div>
       </Card>
+      )}
 
       {isEditing ? (
         <div className="space-y-3">
@@ -252,64 +276,82 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact }) {
               <option value="jira_closure">Jira Closure</option>
             </select>
           </label>
-          <EditTextBlock title="Decision Reason" value={draft.decisionReason} onChange={(value) => updateDraft('decisionReason', value)} />
-          <EditTextBlock title="Reported Problem" value={draft.reportedProblem} onChange={(value) => updateDraft('reportedProblem', value)} />
-          <EditTextBlock title="Affected Area" value={draft.affectedArea} onChange={(value) => updateDraft('affectedArea', value)} />
-          <EditTextBlock title="Business Impact" value={draft.businessImpact} onChange={(value) => updateDraft('businessImpact', value)} />
-          <EditTextBlock title="Actual Output" value={draft.actualOutput} onChange={(value) => updateDraft('actualOutput', value)} />
-          <EditTextBlock title="Expected Output" value={draft.expectedOutput} onChange={(value) => updateDraft('expectedOutput', value)} />
-          <EditTextBlock title="Observed Symptoms (one per line)" value={draft.observedSymptoms} onChange={(value) => updateDraft('observedSymptoms', value)} />
-          <EditTextBlock title="Evidence & Observations (one per line)" value={draft.observations} onChange={(value) => updateDraft('observations', value)} />
-          <EditTextBlock title="Missing Information (one per line)" value={draft.missingInformation} onChange={(value) => updateDraft('missingInformation', value)} />
-          <EditTextBlock title="Likely Root Cause" value={draft.likelyRootCause} onChange={(value) => updateDraft('likelyRootCause', value)} />
-          <EditTextBlock title="Confidence Level" value={draft.rootConfidence} onChange={(value) => updateDraft('rootConfidence', value)} rows={2} />
-          <EditTextBlock title="Confidence Explanation" value={draft.rootConfidenceExplanation} onChange={(value) => updateDraft('rootConfidenceExplanation', value)} />
-          <EditTextBlock title="Supporting Evidence (one per line)" value={draft.supportingEvidence} onChange={(value) => updateDraft('supportingEvidence', value)} />
-          <EditTextBlock title="Alternative Hypotheses (one per line)" value={draft.alternativeHypotheses} onChange={(value) => updateDraft('alternativeHypotheses', value)} />
-          <EditTextBlock title="Recommended Fix" value={draft.primaryRecommendation} onChange={(value) => updateDraft('primaryRecommendation', value)} />
-          <EditTextBlock title="Alternative Actions (one per line)" value={draft.alternativeActions} onChange={(value) => updateDraft('alternativeActions', value)} />
+          <EditTextBlock title="Decision reason" value={draft.decisionReason} onChange={(value) => updateDraft('decisionReason', value)} />
+          <EditTextBlock title="Reported problem" value={draft.reportedProblem} onChange={(value) => updateDraft('reportedProblem', value)} />
+          <EditTextBlock title="Affected area" value={draft.affectedArea} onChange={(value) => updateDraft('affectedArea', value)} />
+          <EditTextBlock title="Business impact" value={draft.businessImpact} onChange={(value) => updateDraft('businessImpact', value)} />
+          <EditTextBlock title="Actual output" value={draft.actualOutput} onChange={(value) => updateDraft('actualOutput', value)} />
+          <EditTextBlock title="Expected output" value={draft.expectedOutput} onChange={(value) => updateDraft('expectedOutput', value)} />
+          <EditTextBlock title="Observed symptoms (one per line)" value={draft.observedSymptoms} onChange={(value) => updateDraft('observedSymptoms', value)} />
+          <EditTextBlock title="Evidence & observations (one per line)" value={draft.observations} onChange={(value) => updateDraft('observations', value)} />
+          <EditTextBlock title="Missing information (one per line)" value={draft.missingInformation} onChange={(value) => updateDraft('missingInformation', value)} />
+          <EditTextBlock title="Likely root cause" value={draft.likelyRootCause} onChange={(value) => updateDraft('likelyRootCause', value)} />
+          <EditTextBlock title="Confidence level" value={draft.rootConfidence} onChange={(value) => updateDraft('rootConfidence', value)} rows={2} />
+          <EditTextBlock title="Confidence explanation" value={draft.rootConfidenceExplanation} onChange={(value) => updateDraft('rootConfidenceExplanation', value)} />
+          <EditTextBlock title="Supporting evidence (one per line)" value={draft.supportingEvidence} onChange={(value) => updateDraft('supportingEvidence', value)} />
+          <EditTextBlock title="Alternative hypotheses (one per line)" value={draft.alternativeHypotheses} onChange={(value) => updateDraft('alternativeHypotheses', value)} />
+          <EditTextBlock title="Recommended fix" value={draft.primaryRecommendation} onChange={(value) => updateDraft('primaryRecommendation', value)} />
+          <EditTextBlock title="Alternative actions (one per line)" value={draft.alternativeActions} onChange={(value) => updateDraft('alternativeActions', value)} />
           <EditTextBlock title="Risks (one per line)" value={draft.risks} onChange={(value) => updateDraft('risks', value)} />
-          <EditTextBlock title="Validation Steps (one per line)" value={draft.validationSteps} onChange={(value) => updateDraft('validationSteps', value)} />
-          <EditTextBlock title="Expected Results (one per line)" value={draft.expectedResults} onChange={(value) => updateDraft('expectedResults', value)} />
-          <EditTextBlock title="Regression Checks (one per line)" value={draft.regressionChecks} onChange={(value) => updateDraft('regressionChecks', value)} />
+          <EditTextBlock title="Validation steps (one per line)" value={draft.validationSteps} onChange={(value) => updateDraft('validationSteps', value)} />
+          <EditTextBlock title="Expected results (one per line)" value={draft.expectedResults} onChange={(value) => updateDraft('expectedResults', value)} />
+          <EditTextBlock title="Regression checks (one per line)" value={draft.regressionChecks} onChange={(value) => updateDraft('regressionChecks', value)} />
         </div>
       ) : (
         <>
-          <TextBlock title="Reported Problem" value={reportedProblem} />
-          <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
-            <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Problem Context</div>
+          <Card title="For your decision">
             <div className="space-y-4">
-              <Sub label="Affected area" value={affectedArea} />
-              <Sub label="Business impact" value={businessImpact} />
-              <Sub label="Actual output" value={actualOutput} />
-              <Sub label="Expected output" value={expectedOutput} />
+              <Sub label="Next step if approved" value={route === 'jira_closure' ? 'Skip code work and go to Jira Closure' : 'Continue to Code Analysis'} />
+              <Sub label="Recommended fix" value={primaryRecommendation} />
+              <Sub label="Most likely root cause" value={likelyRootCause} />
+              <div className="grid grid-cols-2 gap-x-4">
+                <Sub label="Confidence" value={rootConfidence} />
+                <Sub label="Issue scope" value={toTitleCase(issueScope)} />
+              </div>
+              <Sub label="Risks" value={risks} />
+              <Sub label="Why this route" value={decisionReason} />
             </div>
-          </div>
-          <ListBlock title="Observed Symptoms" items={observedSymptoms} />
-          <ListBlock title="Evidence & Observations" items={observations} />
-          <ListBlock title="Missing Information" items={missingInformation} />
-          <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
-            <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Root Cause</div>
-            <div className="space-y-4"><Sub label="Most likely root cause" value={likelyRootCause} /><Sub label="Confidence" value={rootConfidence} /><Sub label="Confidence explanation" value={rootConfidenceExplanation} /></div>
-          </div>
-          <ListBlock title="Supporting Evidence" items={supportingEvidence} />
-          <ListBlock title="Alternative Hypotheses" items={alternativeHypotheses} />
-          <div className="rounded-xl border border-line bg-surface p-4 shadow-card"><div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Solution Recommendation</div><Sub label="Recommended fix" value={primaryRecommendation} /></div>
-          <ListBlock title="Alternative Actions" items={alternativeActions} />
-          <ListBlock title="Risks" items={risks} />
+          </Card>
 
-          {/* Documentation insights and LLM usage remain read-only. */}
-          <ListBlock title="Relevant Pages" items={relevantPages} />
-          <ListBlock title="Key Findings" items={keyFindings} />
-          <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
-            <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Validation Strategy</div>
-            <div className="space-y-4">
-              <Sub label="Validation steps" value={validationSteps} />
-              <Sub label="Expected results" value={expectedResults} />
-              <Sub label="Regression checks" value={regressionChecks} />
-            </div>
-          </div>
-          <TextBlock title="Decision Reason" value={decisionReason} />
+          <Group title="Problem" count={0}>
+            <TextBlock title="Reported problem" value={reportedProblem} />
+            <Card title="Problem context">
+              <div className="space-y-4">
+                <Sub label="Affected area" value={affectedArea} />
+                <Sub label="Business impact" value={businessImpact} />
+                <Sub label="Actual output" value={actualOutput} />
+                <Sub label="Expected output" value={expectedOutput} />
+              </div>
+            </Card>
+          </Group>
+          <Group title="Evidence" count={observedSymptoms.length + observations.length + missingInformation.length}>
+            <ListBlock title="Observed symptoms" items={observedSymptoms} />
+            <ListBlock title="Evidence & observations" items={observations} />
+            <ListBlock title="Missing information" items={missingInformation} />
+          </Group>
+          <Group title="Root cause detail" count={supportingEvidence.length + alternativeHypotheses.length}>
+            <Card title="Confidence">
+              <Sub label="Confidence explanation" value={rootConfidenceExplanation} />
+            </Card>
+            <ListBlock title="Supporting evidence" items={supportingEvidence} />
+            <ListBlock title="Alternative hypotheses" items={alternativeHypotheses} />
+          </Group>
+          <Group title="Alternative actions" count={alternativeActions.length}>
+            <ListBlock title="Alternative actions" items={alternativeActions} />
+          </Group>
+          <Group title="Verification plan" count={validationSteps.length + expectedResults.length + regressionChecks.length}>
+            <Card title="Validation strategy">
+              <div className="space-y-4">
+                <Sub label="Validation steps" value={validationSteps} />
+                <Sub label="Expected results" value={expectedResults} />
+                <Sub label="Regression checks" value={regressionChecks} />
+              </div>
+            </Card>
+          </Group>
+          <Group title="Documentation" count={relevantPages.length + keyFindings.length}>
+            <ListBlock title="Relevant pages" items={relevantPages} />
+            <ListBlock title="Key findings" items={keyFindings} />
+          </Group>
         </>
       )}
     </div>

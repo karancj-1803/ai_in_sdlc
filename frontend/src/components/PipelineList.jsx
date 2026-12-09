@@ -1,3 +1,4 @@
+import ElapsedTimer from './ElapsedTimer';
 import React, { useEffect, useRef } from 'react';
 import {
   Inbox, FileSearch, Code, GitPullRequest,
@@ -21,8 +22,8 @@ const STATUS = {
   RUNNING: { text: 'Running', Badge: Loader2, spin: true, tile: 'border-run', badge: 'bg-run text-surface', line: 'text-run' },
   PAUSED: { text: 'Needs approval', Badge: Hand, tile: 'border-accent-solid ring-4 ring-accent-solid/25', badge: 'bg-accent-solid text-on-accent', line: 'text-accent' },
   FAILED: { text: 'Failed', Badge: X, tile: 'border-danger', badge: 'bg-danger text-surface', line: 'text-danger' },
-  SKIPPED: { text: 'Skipped', Badge: Minus, tile: 'border-dashed border-line-strong', badge: 'bg-line-strong text-surface', line: 'text-fg-subtle', dim: true },
-  DISABLED: { text: 'Locked', Badge: Lock, tile: 'border-dashed border-line-strong', badge: 'bg-line-strong text-surface', line: 'text-fg-subtle', dim: true },
+  SKIPPED: { text: 'Skipped', Badge: Minus, tile: 'border-dashed border-line-strong', badge: 'bg-fg-subtle text-surface', line: 'text-fg-subtle', dim: true },
+  DISABLED: { text: 'Locked', Badge: Lock, tile: 'border-dashed border-line-strong', badge: 'bg-fg-subtle text-surface', line: 'text-fg-subtle', dim: true },
   PENDING: { text: 'Pending', Badge: null, tile: 'border-line-strong', badge: '', line: 'text-fg-muted' }
 };
 
@@ -56,7 +57,7 @@ const PipelineList = ({ nodes, selectedId, onSelect }) => {
               type="button"
               onClick={() => onSelect(node)}
               aria-current={isSelected ? 'step' : undefined}
-              className={`relative flex w-full items-center gap-3 rounded-2xl p-1.5 pr-3 text-left transition-colors hover:bg-surface/70 ${isSelected ? 'bg-surface shadow-card' : ''} ${dim ? 'opacity-65' : ''} ${last ? '' : 'mb-4'}`}
+              className={`relative flex w-full items-center gap-3 rounded-2xl p-1.5 pr-3 text-left transition-colors hover:bg-surface/70 ${isSelected ? 'bg-surface shadow-card' : ''} ${last ? '' : 'mb-4'}`}
             >
               <span className={`relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border-2 bg-surface text-fg shadow-raised ${tile}`}>
                 <Icon size={26} strokeWidth={1.6} aria-hidden="true" />
@@ -67,8 +68,8 @@ const PipelineList = ({ nodes, selectedId, onSelect }) => {
                 )}
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block text-sm font-semibold leading-tight text-fg">{node.data.label.replace(/ Agent$/, '')}</span>
-                <span className={`uppercase mt-1 block text-xs leading-none ${line}`}>{text}</span>
+                <span className={`block text-sm font-semibold leading-tight ${dim ? 'text-fg-muted' : 'text-fg'} ${status === 'SKIPPED' ? 'line-through decoration-fg-subtle' : ''}`}>{node.data.label.replace(/ Agent$/, '')}</span>
+                <span className={`uppercase mt-1 block text-xs leading-none ${line}`}>{text}{status === 'RUNNING' && <> <ElapsedTimer /></>}</span>
                 {conditional && <span className="mt-1 block text-xs text-fg-subtle">Only if code changes</span>}
               </span>
               <ChevronRight size={18} className="shrink-0 text-fg-subtle" aria-hidden="true" />

@@ -51,7 +51,6 @@ export default function CodeReviewMetadata({ data }) {
   const ticketAlignment = payload.ticketAlignment || payload.ticket_alignment || {};
   const changedRegion = payload.changedRegion || payload.changed_region || {};
   const standardsAnalysis = payload.standardsAnalysis || payload.standards_analysis || {};
-  const llmUsage = payload.llmUsage || payload.llm_usage || {};
   const confidence = payload.confidence && typeof payload.confidence === 'object' ? payload.confidence : {};
 
   const reviewFindings = normalizeList(payload.reviewFindings || payload.review_findings);
@@ -65,13 +64,10 @@ export default function CodeReviewMetadata({ data }) {
   const lineStart = changedRegion.lineStart ?? changedRegion.line_start;
   const lineEnd = changedRegion.lineEnd ?? changedRegion.line_end;
   const lineRange = lineStart || lineEnd ? `${lineStart || '—'}–${lineEnd || '—'}` : '—';
-  const promptTokens = llmUsage.promptTokens ?? llmUsage.prompt_tokens ?? 0;
-  const completionTokens = llmUsage.completionTokens ?? llmUsage.completion_tokens ?? 0;
-  const totalTokens = llmUsage.totalTokens ?? llmUsage.total_tokens ?? (promptTokens + completionTokens);
 
   return (
     <div className="space-y-3 text-fg">
-      <Section title="Review Decision">
+      <Section title="Review decision">
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
@@ -81,19 +77,19 @@ export default function CodeReviewMetadata({ data }) {
             <Pill tone={readyForMerge ? 'ok' : 'danger'}>{readyForMerge ? 'Ready for merge' : 'Not ready'}</Pill>
           </div>
           <Detail label="Summary" value={payload.summary} />
-          <Detail label="Final Decision" value={payload.finalDecisionReason || payload.final_decision_reason || payload.recommendation} />
+          <Detail label="Final decision" value={payload.finalDecisionReason || payload.final_decision_reason || payload.recommendation} />
         </div>
       </Section>
 
-      <Section title="Ticket Alignment">
+      <Section title="Ticket alignment">
         <div className="space-y-2">
-          <BooleanBadge label="Issue Addressed" value={ticketAlignment.issueAddressed ?? ticketAlignment.issue_addressed} />
-          <BooleanBadge label="Root Cause Resolved" value={ticketAlignment.rootCauseResolved ?? ticketAlignment.root_cause_resolved} />
-          <BooleanBadge label="Acceptance Criteria Provided" value={ticketAlignment.acceptanceCriteriaProvided ?? ticketAlignment.acceptance_criteria_provided} />
+          <BooleanBadge label="Issue addressed" value={ticketAlignment.issueAddressed ?? ticketAlignment.issue_addressed} />
+          <BooleanBadge label="Root cause resolved" value={ticketAlignment.rootCauseResolved ?? ticketAlignment.root_cause_resolved} />
+          <BooleanBadge label="Acceptance criteria provided" value={ticketAlignment.acceptanceCriteriaProvided ?? ticketAlignment.acceptance_criteria_provided} />
         </div>
       </Section>
 
-      <Section title="Changed Region">
+      <Section title="Changed region">
         <div className="grid grid-cols-1 gap-2">
           <Detail label="File" value={changedRegion.file} />
           <div className="grid grid-cols-3 gap-2">
@@ -105,14 +101,14 @@ export default function CodeReviewMetadata({ data }) {
         </div>
       </Section>
 
-      <Section title="Standards Analysis">
+      <Section title="Standards analysis">
         <div className="grid grid-cols-2 gap-2">
           <Detail label="Profile" value={standardsAnalysis.profile} />
-          <Detail label="Blocking Findings" value={standardsAnalysis.blockingFindings ?? standardsAnalysis.blocking_findings ?? 0} />
+          <Detail label="Blocking findings" value={standardsAnalysis.blockingFindings ?? standardsAnalysis.blocking_findings ?? 0} />
         </div>
       </Section>
 
-      <Section title="Review Findings">
+      <Section title="Review findings">
         {findings.length > 0 ? (
           <div className="space-y-2">
             {findings.map((finding, index) => {
@@ -153,21 +149,11 @@ export default function CodeReviewMetadata({ data }) {
         ) : <div className="text-xs text-fg-subtle">No confidence data available.</div>}
       </Section>
 
-      <Section title="LLM Usage">
-        <div className="grid grid-cols-2 gap-2">
-          <Detail label="Provider" value={llmUsage.provider} />
-          <Detail label="Model" value={llmUsage.model} />
-          <Detail label="Prompt Tokens" value={promptTokens} />
-          <Detail label="Completion Tokens" value={completionTokens} />
-          <Detail label="Total Tokens" value={totalTokens} />
-          <Detail label="Usage Source" value={llmUsage.source} />
-        </div>
-        {(payload.llmProviderError || payload.llm_provider_error) && (
-          <div className="mt-2">
-            <Detail label="Provider Error" value={payload.llmProviderError || payload.llm_provider_error} />
-          </div>
-        )}
-      </Section>
+      {(payload.llmProviderError || payload.llm_provider_error) && (
+        <Section title="Provider error">
+          <Detail label="Message" value={payload.llmProviderError || payload.llm_provider_error} />
+        </Section>
+      )}
     </div>
   );
 }

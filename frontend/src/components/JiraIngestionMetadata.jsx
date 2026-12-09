@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Card, Sub } from './PanelKit';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -68,12 +68,18 @@ const formatText = (value) => {
 
 const DetailRow = ({ label, value }) => <Sub label={label} value={value} />;
 
-export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
+export default function JiraIngestionMetadata({ data, onUpdateArtifact, onEditingChange }) {
   const [expandedAttachment, setExpandedAttachment] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editedSummary, setEditedSummary] = useState('');
   const [editedDescription, setEditedDescription] = useState('');
   const [editedComments, setEditedComments] = useState('');
+
+  // Tell the inspector while a draft is open so Approve can't ship the saved copy over it.
+  useEffect(() => {
+    onEditingChange?.(isEditing);
+    return () => onEditingChange?.(false);
+  }, [isEditing, onEditingChange]);
 
   const payload = useMemo(() => {
     if (!data || typeof data !== 'object') {
@@ -227,7 +233,8 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
 
   return (
     <div className="space-y-3 text-fg">
-      <div className="flex justify-end">
+      <div className="sticky top-0 z-10 -mx-1 flex min-h-9 items-center justify-between gap-2 bg-bg px-1 py-1">
+        <span className="text-xs font-medium text-warn" role="status">{isEditing ? 'Unsaved edits. Save or cancel before approving.' : ''}</span>
         {!isEditing ? (
           <button
             type="button"
@@ -287,8 +294,7 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
       </Card>
 
       {!isEditing ? (
-        <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
-          <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Description</div>
+        <Card title="Description">
           <div className="markdown-body text-sm text-fg leading-relaxed">
             <ReactMarkdown
               remarkPlugins={[remarkGfm]}
@@ -321,7 +327,7 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
               {markdownDescription}
             </ReactMarkdown>
           </div>
-        </div>
+        </Card>
       ) : (
         <label className="block rounded-xl border border-line bg-surface p-4 shadow-card">
           <span className="mb-1 block text-xs font-medium text-fg-muted">Description</span>
@@ -335,18 +341,16 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
       )}
 
       {attachments.length > 0 && (
-        <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
-          <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Attachments</div>
+        <Card title="Attachments">
           <div className="space-y-2">{attachments.map(renderAttachment)}</div>
-        </div>
+        </Card>
       )}
 
       {!isEditing ? (
         comments.length > 0 && (
-          <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
-            <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Comments</div>
+          <Card title="Comments">
             <div className="space-y-2">{comments.map(renderComment)}</div>
-          </div>
+          </Card>
         )
       ) : (
         <label className="block rounded-xl border border-line bg-surface p-4 shadow-card">

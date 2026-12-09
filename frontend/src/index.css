@@ -110,8 +110,8 @@
   --shadow-card: var(--shadow-sm);
   --shadow-raised: var(--shadow-md);
   --shadow-overlay: var(--shadow-lg);
-  --font-sans: 'Geist', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+  --font-sans: 'Geist Variable', 'Geist', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, monospace;
 }
 
 @layer base {
@@ -167,6 +167,12 @@ textarea:focus-visible {
 .react-flow__node:focus-visible {
   outline: none;
 }
+/* Keyboard focus lands on the wrapper, so draw the ring on the card it contains. */
+.react-flow__node:focus-visible > div {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 1rem;
+}
 
 /* Theme switch is instant; without this, every transition-all in the tree
    fades colours at different speeds and the UI looks half-themed for 300ms. */
@@ -197,9 +203,8 @@ textarea:focus-visible {
   to { opacity: 1; }
 }
 @keyframes pop {
-  0% { transform: scale(0); }
-  70% { transform: scale(1.12); }
-  100% { transform: scale(1); }
+  from { transform: scale(0.6); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
 }
 @keyframes ring-run {
   0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--run) 50%, transparent); }
@@ -217,12 +222,16 @@ textarea:focus-visible {
   to { transform: translateX(120%); }
 }
 
-.anim-rise { animation: rise 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both; animation-delay: calc(var(--i, 0) * 80ms); }
-.anim-node { animation: node-in 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) both; animation-delay: calc(var(--i, 0) * 70ms); }
-.anim-pop { animation: pop 0.45s cubic-bezier(0.16, 1, 0.3, 1) both; }
+.anim-rise { animation: rise 0.32s cubic-bezier(0.2, 0.7, 0.2, 1) both; animation-delay: min(calc(var(--i, 0) * 35ms), 210ms); }
+.anim-node { animation: node-in 0.25s cubic-bezier(0.2, 0.7, 0.2, 1) both; animation-delay: calc(var(--i, 0) * 25ms); }
+.anim-pop { animation: pop 0.2s cubic-bezier(0.16, 1, 0.3, 1) both; }
 .anim-ring-run { animation: ring-run 1.6s ease-out infinite; }
 .anim-ring-wait { animation: ring-wait 2.2s ease-in-out infinite; }
-.anim-fade { animation: rise 0.35s ease-out both; }
+.anim-fade { animation: rise 0.22s ease-out both; }
+
+/* The landing page plays its entrance once per session; coming back after a run is instant. */
+[data-seen] .anim-rise,
+[data-seen] .anim-pop { animation: none; }
 
 .flow-edge-live { animation: march 0.7s linear infinite; }
 
