@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
   ReactFlow,
   Background,
@@ -7,14 +7,19 @@ import {
   useNodesState,
   useEdgesState
 } from '@xyflow/react';
+import { RotateCcw } from 'lucide-react';
 
 import { API_BASE_URL } from './config';
 import HeroLanding from './components/HeroLanding';
 import HeaderBar from './components/HeaderBar';
 import AgentNodeCard from './components/AgentNodeCard';
+import FlowEdge from './components/FlowEdge';
+import PipelineList from './components/PipelineList';
 import NodeInspectorSidebar from './components/NodeInspectorSidebar';
 import LiveLogFooter from './components/LiveLogFooter';
 import ErrorModal from './components/ErrorModal';
+
+const edgeTypes = { flow: FlowEdge };
 
 const nodeTypes = {
   agent: AgentNodeCard
@@ -25,20 +30,18 @@ const INITIAL_NODES = [
   {
     id: 'jira_ingestion',
     type: 'agent',
-    position: { x: 350, y: 40 },
+    position: { x: 290, y: 0 },
     data: { label: 'Jira Ingestion Agent', icon: 'inbox', status: 'PENDING', subtitle: 'Fetch ticket details via API' }
   },
   {
     id: 'jira_analysis',
     type: 'agent',
-    position: { x: 350, y: 180 },
+    position: { x: 290, y: 100 },
     data: {
       label: 'Jira Analysis Agent',
       icon: 'file-search',
       status: 'PENDING',
       subtitle: 'Extract specs & edge cases',
-      sourceHandleId: 'source',
-      sourceHandlePosition: 'bottom',
       secondarySourceHandleId: 'right-source',
       secondarySourceHandlePosition: 'right'
     }
@@ -46,37 +49,37 @@ const INITIAL_NODES = [
   {
     id: 'code_analysis',
     type: 'agent',
-    position: { x: 350, y: 320 },
+    position: { x: 290, y: 200 },
     data: { label: 'Code Analysis Agent', icon: 'code', status: 'PENDING', subtitle: 'Identify files & code change flag' }
   },
   {
     id: 'code_development',
     type: 'agent',
-    position: { x: 120, y: 480 },
+    position: { x: 0, y: 330 },
     data: { label: 'Code Development Agent', icon: 'git-pull-request', status: 'PENDING', subtitle: 'Generate code patch & diffs', conditional: true }
   },
   {
     id: 'code_review',
     type: 'agent',
-    position: { x: 120, y: 640 },
+    position: { x: 0, y: 440 },
     data: { label: 'Code Review Agent', icon: 'shield-check', status: 'PENDING', subtitle: 'Audit patch for syntax & security' }
   },
   {
     id: 'stp_preparation',
     type: 'agent',
-    position: { x: 580, y: 480 },
+    position: { x: 580, y: 330 },
     data: { label: 'STP Preparation Agent', icon: 'list-checks', status: 'PENDING', subtitle: 'Generate test plan & scenarios' }
   },
   {
     id: 'stp_execution',
     type: 'agent',
-    position: { x: 350, y: 800 },
+    position: { x: 290, y: 570 },
     data: { label: 'STP Execution Agent', icon: 'play-circle', status: 'PENDING', subtitle: 'Execute test suite & gather logs' }
   },
   {
     id: 'jira_closure',
     type: 'agent',
-    position: { x: 350, y: 950 },
+    position: { x: 290, y: 680 },
     data: {
       label: 'Jira Closure Agent',
       icon: 'check-circle',
@@ -89,104 +92,64 @@ const INITIAL_NODES = [
 ];
 
 // Decision-tree graph aligned to the intended workflow plan.
-const INITIAL_EDGES = [
-  { id: 'e1-2', source: 'jira_ingestion', target: 'jira_analysis', sourceHandle: 'source', targetHandle: 'target', type: 'smoothstep', animated: true, style: { stroke: '#38bdf8', strokeWidth: 2, strokeDasharray: '6 6', opacity: 0.75 } },
-  { id: 'e2-3', source: 'jira_analysis', target: 'code_analysis', sourceHandle: 'source', targetHandle: 'target', type: 'smoothstep', animated: true, style: { stroke: '#38bdf8', strokeWidth: 2, strokeDasharray: '6 6', opacity: 0.75 } },
-  { id: 'e2-8', source: 'jira_analysis', target: 'jira_closure', sourceHandle: 'right-source', targetHandle: 'right-target', type: 'smoothstep', animated: true, style: { stroke: '#38bdf8', strokeWidth: 2, strokeDasharray: '6 6', opacity: 0.75 } },
-  { id: 'e3-4', source: 'code_analysis', target: 'code_development', sourceHandle: 'source', targetHandle: 'target', type: 'smoothstep', animated: true, style: { stroke: '#38bdf8', strokeWidth: 2, strokeDasharray: '6 6', opacity: 0.75 } },
-  { id: 'e3-6', source: 'code_analysis', target: 'stp_preparation', sourceHandle: 'source', targetHandle: 'target', type: 'smoothstep', animated: true, style: { stroke: '#38bdf8', strokeWidth: 2, strokeDasharray: '6 6', opacity: 0.75 } },
-  { id: 'e4-5', source: 'code_development', target: 'code_review', sourceHandle: 'source', targetHandle: 'target', type: 'smoothstep', animated: true, style: { stroke: '#38bdf8', strokeWidth: 2, strokeDasharray: '6 6', opacity: 0.75 } },
-  { id: 'e5-7', source: 'code_review', target: 'stp_execution', sourceHandle: 'source', targetHandle: 'target', type: 'smoothstep', animated: true, style: { stroke: '#38bdf8', strokeWidth: 2, strokeDasharray: '6 6', opacity: 0.75 } },
-  { id: 'e6-7', source: 'stp_preparation', target: 'stp_execution', sourceHandle: 'source', targetHandle: 'target', type: 'smoothstep', animated: true, style: { stroke: '#38bdf8', strokeWidth: 2, strokeDasharray: '6 6', opacity: 0.75 } },
-  { id: 'e7-8', source: 'stp_execution', target: 'jira_closure', sourceHandle: 'source', targetHandle: 'target', type: 'smoothstep', animated: true, style: { stroke: '#38bdf8', strokeWidth: 2, strokeDasharray: '6 6', opacity: 0.75 } }
+const EDGE_DEFS = [
+  { id: 'e1-2', source: 'jira_ingestion', target: 'jira_analysis' },
+  { id: 'e2-3', source: 'jira_analysis', target: 'code_analysis' },
+  { id: 'e2-8', source: 'jira_analysis', target: 'jira_closure', sourceHandle: 'right-source', targetHandle: 'right-target', offset: 60, quiet: true },
+  { id: 'e3-4', source: 'code_analysis', target: 'code_development' },
+  { id: 'e3-6', source: 'code_analysis', target: 'stp_preparation' },
+  { id: 'e4-5', source: 'code_development', target: 'code_review' },
+  { id: 'e5-7', source: 'code_review', target: 'stp_execution', centerY: 540 },
+  { id: 'e6-7', source: 'stp_preparation', target: 'stp_execution', centerY: 540 },
+  { id: 'e7-8', source: 'stp_execution', target: 'jira_closure' }
 ];
+
+const buildEdge = (def, edgeState) => ({
+  id: def.id,
+  source: def.source,
+  target: def.target,
+  sourceHandle: def.sourceHandle ?? 'source',
+  targetHandle: def.targetHandle ?? 'target',
+  type: 'flow',
+  data: { state: edgeState, offset: def.offset, quiet: def.quiet, centerY: def.centerY }
+});
+
+const INITIAL_EDGES = EDGE_DEFS.map((def) => buildEdge(def, def.id === 'e1-2' ? 'live' : 'idle'));
 
 const getRouteAwareEdges = (state = null) => {
   const issueScope = state?.issue_scope ?? null;
   const routeResolved = Boolean(issueScope && state?.route);
   const needsCodeChange = state?.needs_code_change;
   const completed = new Set(state?.completed_steps || []);
+  const isApp = issueScope === 'application';
 
-  const afterJiraAnalysis = completed.has('jira_analysis');
-  const afterCodeAnalysis = completed.has('code_analysis');
-  const afterCodeDevelopment = completed.has('code_development');
-  const afterCodeReview = completed.has('code_review');
-  const afterStpPreparation = completed.has('stp_preparation');
+  // Which edges belong to the route that is actually being taken.
+  const taken = {
+    'e1-2': true,
+    'e2-3': isApp && completed.has('jira_analysis'),
+    'e2-8': routeResolved && issueScope !== 'application',
+    'e3-4': isApp && completed.has('code_analysis') && needsCodeChange === true,
+    'e3-6': isApp && completed.has('code_analysis'),
+    'e4-5': isApp && needsCodeChange === true && completed.has('code_development'),
+    'e5-7': isApp && needsCodeChange === true && completed.has('code_review'),
+    'e6-7': isApp && (completed.has('stp_preparation') || completed.has('code_review')),
+    'e7-8': routeResolved && isApp && (completed.has('stp_preparation') || completed.has('code_review'))
+  };
 
-  const routeToCodeAnalysis = issueScope === 'application' && afterJiraAnalysis;
-  const routeToCodeDevelopment = issueScope === 'application' && afterCodeAnalysis && needsCodeChange === true;
-  const routeToStpPreparation = issueScope === 'application' && afterCodeAnalysis;
-  const routeToStpExecution = issueScope === 'application' && (afterStpPreparation || afterCodeReview);
+  return EDGE_DEFS.map((def) => {
+    if (!taken[def.id]) return buildEdge(def, 'idle');
+    return buildEdge(def, completed.has(def.target) ? 'done' : 'live');
+  });
+};
 
-  return [
-    { id: 'e1-2', source: 'jira_ingestion', target: 'jira_analysis', sourceHandle: 'source', targetHandle: 'target', type: 'smoothstep', animated: true, style: { stroke: '#38bdf8', strokeWidth: 2, strokeDasharray: '6 6', opacity: 0.75 } },
-    {
-      id: 'e2-3',
-      source: 'jira_analysis',
-      target: 'code_analysis',
-      sourceHandle: 'source',
-      targetHandle: 'target',
-      type: 'smoothstep',
-      animated: routeToCodeAnalysis,
-      style: {
-        stroke: routeToCodeAnalysis ? '#38bdf8' : '#94a3b8',
-        strokeWidth: 2,
-        opacity: routeToCodeAnalysis ? 0.9 : 0.35,
-        strokeDasharray: '6 6'
-      }
-    },
-    {
-      id: 'e2-8',
-      source: 'jira_analysis',
-      target: 'jira_closure',
-      sourceHandle: 'right-source',
-      targetHandle: 'right-target',
-      type: 'smoothstep',
-      pathOptions: { offset: 300 },
-      animated: routeResolved && issueScope !== 'application',
-      style: {
-        stroke: routeResolved && issueScope !== 'application' ? '#38bdf8' : '#94a3b8',
-        strokeWidth: 2,
-        opacity: routeResolved && issueScope !== 'application' ? 0.9 : 0.35,
-        strokeDasharray: '6 6'
-      }
-    },
-    {
-      id: 'e3-4',
-      source: 'code_analysis',
-      target: 'code_development',
-      sourceHandle: 'source',
-      targetHandle: 'target',
-      type: 'smoothstep',
-      animated: routeToCodeDevelopment,
-      style: {
-        stroke: routeToCodeDevelopment ? '#38bdf8' : '#94a3b8',
-        strokeWidth: 2,
-        opacity: routeToCodeDevelopment ? 0.9 : 0.35,
-        strokeDasharray: '6 6'
-      }
-    },
-    {
-      id: 'e3-6',
-      source: 'code_analysis',
-      target: 'stp_preparation',
-      sourceHandle: 'source',
-      targetHandle: 'target',
-      type: 'smoothstep',
-      pathOptions: { offset: 0.42 },
-      animated: routeToStpPreparation,
-      style: {
-        stroke: routeToStpPreparation ? '#38bdf8' : '#94a3b8',
-        strokeWidth: 2,
-        opacity: routeToStpPreparation ? 0.9 : 0.35,
-        strokeDasharray: '6 6'
-      }
-    },
-    { id: 'e4-5', source: 'code_development', target: 'code_review', sourceHandle: 'source', targetHandle: 'target', type: 'smoothstep', animated: routeToCodeDevelopment && afterCodeDevelopment, style: { stroke: routeToCodeDevelopment && afterCodeDevelopment ? '#38bdf8' : '#94a3b8', strokeWidth: 2, opacity: routeToCodeDevelopment && afterCodeDevelopment ? 0.9 : 0.35, strokeDasharray: '6 6' } },
-    { id: 'e5-7', source: 'code_review', target: 'stp_execution', sourceHandle: 'source', targetHandle: 'target', type: 'smoothstep', animated: routeToCodeDevelopment && afterCodeReview, style: { stroke: routeToCodeDevelopment && afterCodeReview ? '#38bdf8' : '#94a3b8', strokeWidth: 2, opacity: routeToCodeDevelopment && afterCodeReview ? 0.9 : 0.35, strokeDasharray: '6 6' } },
-    { id: 'e6-7', source: 'stp_preparation', target: 'stp_execution', sourceHandle: 'source', targetHandle: 'target', type: 'smoothstep', animated: routeToStpExecution, style: { stroke: routeToStpExecution ? '#38bdf8' : '#94a3b8', strokeWidth: 2, opacity: routeToStpExecution ? 0.9 : 0.35, strokeDasharray: '6 6' } },
-    { id: 'e7-8', source: 'stp_execution', target: 'jira_closure', sourceHandle: 'source', targetHandle: 'target', type: 'smoothstep', animated: routeResolved && issueScope === 'application' && (afterStpPreparation || afterCodeReview), style: { stroke: routeResolved && issueScope === 'application' && (afterStpPreparation || afterCodeReview) ? '#38bdf8' : '#94a3b8', strokeWidth: 2, opacity: routeResolved && issueScope === 'application' && (afterStpPreparation || afterCodeReview) ? 0.9 : 0.35, strokeDasharray: '6 6' } }
-  ];
+// First upcoming step that is neither done nor skipped (the code branch is skipped
+// when no code change is needed, but backend next_nodes may still list it first).
+const pickNextNode = (state) => {
+  const done = new Set(state?.completed_steps || []);
+  const skipCode = state?.needs_code_change === false;
+  return (state?.next_nodes || []).find((id) => (
+    !done.has(id) && !(skipCode && (id === 'code_development' || id === 'code_review'))
+  )) || null;
 };
 
 const getWorkflowNodeStatus = (nodeId, state = {}) => {
@@ -244,9 +207,27 @@ export default function App() {
   const [theme, setTheme] = useState('dark');
   const isDarkTheme = theme === 'dark';
 
+  // Theme lives on <html> so the CSS variables in index.css swap in one step.
+  // 'theme-switching' suppresses transitions for that frame, so nothing fades
+  // through a half-themed state.
   useEffect(() => {
-    document.body.classList.toggle('dark', isDarkTheme);
+    const root = document.documentElement;
+    root.classList.add('theme-switching');
+    root.classList.toggle('dark', isDarkTheme);
+    const id = requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('theme-switching')));
+    return () => cancelAnimationFrame(id);
   }, [isDarkTheme]);
+
+  const flowRef = useRef(null);
+
+  // Phones get a vertical stepper list instead of the node graph.
+  const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 767px)').matches);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (e) => setIsMobile(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   const [nodes, setNodes, onNodesChange] = useNodesState(INITIAL_NODES);
   const [edges, setEdges, onEdgesChange] = useEdgesState(INITIAL_EDGES);
@@ -259,6 +240,20 @@ export default function App() {
     setEdges(getRouteAwareEdges(graphState));
   }, [graphState, setEdges]);
   const [selectedNode, setSelectedNode] = useState(null);
+
+  // Keep the whole pipeline in view: refit when the inspector opens/closes
+  // (the canvas resizes) and when the window changes size.
+  const inspectorOpen = Boolean(selectedNode);
+  useEffect(() => {
+    if (!hasStarted) return undefined;
+    const refit = () => flowRef.current?.fitView({ padding: 0.08, maxZoom: 1, duration: 200 });
+    const id = setTimeout(refit, 60);
+    window.addEventListener('resize', refit);
+    return () => {
+      clearTimeout(id);
+      window.removeEventListener('resize', refit);
+    };
+  }, [hasStarted, inspectorOpen]);
   const [isWorkflowRunning, setIsWorkflowRunning] = useState(false);
   const [currentRunningNode, setCurrentRunningNode] = useState(null);
   const [uiError, setUiError] = useState(null);
@@ -492,7 +487,7 @@ export default function App() {
   const handleApproveStep = async (nodeId, modifiedData = null) => {
     if (!ticketId || !nodeId) return;
 
-    const nextNodeId = graphState?.approval_next || graphState?.next_nodes?.[0] || null;
+    const nextNodeId = graphState?.approval_next || pickNextNode(graphState);
     const confirmationText = modifiedData?.confirmation || null;
     const jiraIngestionEdits = modifiedData?.jira_ingestion_edits || null;
     const jiraAnalysisEdits = modifiedData?.jira_analysis_edits || null;
@@ -577,7 +572,7 @@ export default function App() {
         ? finalizedData.pending_approval
         : closureCompleted
           ? 'jira_closure'
-          : finalizedData.next_nodes?.[0] || finalizedData.current_step || (nodeId === 'jira_closure' ? 'jira_closure' : null);
+          : pickNextNode(finalizedData) || finalizedData.current_step || (nodeId === 'jira_closure' ? 'jira_closure' : null);
 
       if (activeNodeId) {
         const match = INITIAL_NODES.find((node) => node.id === activeNodeId);
@@ -613,11 +608,16 @@ export default function App() {
     );
   }
 
-  // Render Interactive n8n Node DAG Canvas
+  // Run progress for the header
+  const completedSteps = graphState?.completed_steps || [];
+  // Skipped steps are resolved too: a finished run reads 8/8, not 6/8.
+  const completedCount = nodes.filter((n) => n.data.status === 'COMPLETED' || n.data.status === 'SKIPPED').length;
+  const awaitingNode = INITIAL_NODES.find((n) => n.id === graphState?.pending_approval) || null;
+
+  // Render the workflow canvas
   return (
     <div className={isDarkTheme ? 'dark' : 'light'}>
-      <div className="w-screen h-screen flex flex-col bg-slate-50 text-slate-900 overflow-hidden font-sans transition-all duration-300 ease-out dark:bg-slate-950 dark:text-slate-100">
-        {/* Top Controller Header */}
+      <div className="w-screen h-screen flex flex-col bg-bg text-fg overflow-hidden font-sans">
         <HeaderBar
           ticketId={ticketId}
           setTicketId={setTicketId}
@@ -625,37 +625,53 @@ export default function App() {
           onResetToLanding={clearWorkflowState}
           isWorkflowRunning={isWorkflowRunning}
           currentStep={graphState?.current_step}
+          completedCount={completedCount}
+          totalSteps={INITIAL_NODES.length}
+          awaitingLabel={awaitingNode?.data.label || null}
+          onSelectAwaiting={() => awaitingNode && setSelectedNode(awaitingNode)}
           theme={theme}
           setTheme={setTheme}
         />
 
-        {/* Main n8n Node Canvas Area */}
-        <div className="flex-1 relative bg-slate-100 dark:bg-slate-950">
-          <ReactFlow
-            nodes={nodes}
-            edges={edges}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
-            onNodeClick={handleNodeClick}
-            nodeTypes={nodeTypes}
-            fitView={false}
-            defaultViewport={{ x: 0, y: 0, zoom: 1 }}
-            minZoom={0.5}
-            maxZoom={1.5}
-          >
-            <Background color={isDarkTheme ? '#2870e3' : '#53585e'} gap={24} size={1} />
-            <Controls position="bottom-left">
-              <ControlButton
-                onClick={resetNodePositions}
-                title="Reset node positions"
-                aria-label="Reset node positions"
-              >
-                ↺
-              </ControlButton>
-            </Controls>
-          </ReactFlow>
+        <main className="flex-1 relative bg-bg min-h-0" aria-label="Workflow canvas">
+          <h1 className="sr-only">SDLC workflow for ticket {ticketId}</h1>
+          <div className={`absolute inset-x-0 left-0 top-0 ${inspectorOpen ? 'right-0 bottom-[55%] xl:bottom-0 xl:right-[25rem]' : 'right-0 bottom-0'}`}>
+            {isMobile ? (
+              <PipelineList nodes={nodes} selectedId={selectedNode?.id} onSelect={setSelectedNode} />
+            ) : (
+            <ReactFlow
+              nodes={nodes}
+              edges={edges}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onNodeClick={handleNodeClick}
+              onInit={(instance) => {
+                flowRef.current = instance;
+                instance.fitView({ padding: 0.08, maxZoom: 1 });
+              }}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              minZoom={0.4}
+              maxZoom={1.5}
+              proOptions={{ hideAttribution: true }}
+            >
+              <Background color="var(--canvas-dot)" gap={22} size={1.6} />
+              <Controls position="bottom-left" showInteractive={false}>
+                <ControlButton
+                  onClick={() => {
+                    resetNodePositions();
+                    flowRef.current?.fitView({ padding: 0.08, maxZoom: 1, duration: 200 });
+                  }}
+                  title="Reset layout"
+                  aria-label="Reset node positions"
+                >
+                  <RotateCcw size={14} className="!fill-none" aria-hidden="true" />
+                </ControlButton>
+              </Controls>
+            </ReactFlow>
+            )}
+          </div>
 
-          {/* Node Inspector Sidebar */}
           <NodeInspectorSidebar
             selectedNode={selectedNode}
             graphState={graphState}
@@ -666,11 +682,8 @@ export default function App() {
             onUpdateJiraAnalysisData={handleUpdateJiraAnalysisData}
             theme={theme}
           />
-        </div>
-        <div className={`w-14 h-5 absolute bottom-10 right-0 ${!isDarkTheme ? 'bg-slate-50' : 'dark:bg-[#0b0f19]'}`}
-        ></div>
+        </main>
 
-        {/* Bottom Live Execution Logs Console */}
         <LiveLogFooter logs={graphState?.logs || []} theme={theme} />
 
         {uiError && (

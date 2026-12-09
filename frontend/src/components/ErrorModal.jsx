@@ -1,28 +1,38 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { AlertTriangle, House } from 'lucide-react';
 
 const ErrorModal = ({ title, message, onGoHome }) => {
+  const actionRef = useRef(null);
+
+  // Move focus into the dialog so keyboard and screen-reader users land on it.
+  useEffect(() => {
+    actionRef.current?.focus();
+  }, []);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm px-4">
-      <div className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-6 shadow-2xl shadow-slate-900/20 dark:border-rose-900/60 dark:bg-slate-900 dark:shadow-slate-950/60">
-        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-300">
-          <AlertTriangle className="h-7 w-7" />
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="error-title"
+        aria-describedby="error-message"
+        className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-overlay"
+      >
+        <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-full bg-danger-soft text-danger">
+          <AlertTriangle size={20} aria-hidden="true" />
         </div>
 
-        <h2 className="text-center text-xl font-bold text-slate-900 dark:text-slate-100">
-          {title}
-        </h2>
-
-        <p className="mt-3 text-center text-sm leading-6 text-slate-600 dark:text-slate-300">
-          {message}
-        </p>
+        <h2 id="error-title" className="text-lg font-semibold text-fg">{title}</h2>
+        <p id="error-message" className="mt-2 text-sm leading-6 text-fg-muted">{message}</p>
 
         <button
+          ref={actionRef}
+          type="button"
           onClick={onGoHome}
-          className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-500 to-orange-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-rose-500/20 transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-xl"
+          className="uppercase mt-6 inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-accent-solid px-4 text-xs font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover"
         >
-          <House className="h-4 w-4" />
-          Go to Home
+          <House size={16} aria-hidden="true" />
+          Back to ticket entry
         </button>
       </div>
     </div>

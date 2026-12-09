@@ -1,4 +1,5 @@
 import React from 'react';
+import { Card, Pill, Sub } from './PanelKit';
 
 const formatText = (value) => {
   if (value === null || value === undefined || value === '') return '—';
@@ -15,19 +16,9 @@ const normalizeList = (value) => {
   return [];
 };
 
-const Section = ({ title, children }) => (
-  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-    <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">{title}</div>
-    {children}
-  </div>
-);
+const Section = Card;
 
-const Detail = ({ label, value }) => (
-  <div className="rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900/60">
-    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{label}</div>
-    <div className="mt-1 text-xs leading-relaxed break-words whitespace-pre-wrap text-slate-700 dark:text-slate-200">{formatText(value)}</div>
-  </div>
-);
+const Detail = ({ label, value }) => <Sub label={label} value={value} />;
 
 export default function CodeAnalysisMetadata({ data }) {
   const payload = data && typeof data === 'object'
@@ -48,9 +39,9 @@ export default function CodeAnalysisMetadata({ data }) {
   const needsChange = payload.code_change_required ?? payload.needs_code_change;
 
   return (
-    <div className="space-y-3 text-slate-700 dark:text-slate-200">
+    <div className="space-y-3 text-fg">
       {payload.investigation_status === 'analysis_failed' && (
-        <div role="alert" className="rounded-xl border border-red-300 bg-red-50 p-3 text-xs leading-relaxed break-words text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
+        <div role="alert" className="rounded-xl border border-line bg-surface p-4 text-sm leading-relaxed break-words text-danger shadow-card">
           <div className="font-semibold">Analysis failed. No conclusion was reached about the code.</div>
           <div className="mt-1">{formatText(payload.decision_reason)}</div>
           <div className="mt-1">Approving this step ends the run. Start the ticket again once the cause is fixed.</div>
@@ -78,10 +69,10 @@ export default function CodeAnalysisMetadata({ data }) {
       </Section>
 
       <Section title="Routing Decision">
-        <div className="space-y-2 text-xs">
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-700 dark:bg-slate-900/60">
-            <span className="font-medium text-slate-500 dark:text-slate-400">Recommended Route</span>
-            <span className="font-mono font-semibold text-cyan-700 dark:text-cyan-300">{payload.recommended_route || payload.route || '—'}</span>
+        <div className="space-y-3 text-sm">
+          <div className="flex items-center justify-between gap-3">
+            <span className="font-medium text-fg-subtle">Recommended Route</span>
+            <span className="font-mono font-semibold text-accent">{payload.recommended_route || payload.route || '—'}</span>
           </div>
           <Detail label="Decision Reason" value={payload.decision_reason} />
         </div>
@@ -96,18 +87,18 @@ export default function CodeAnalysisMetadata({ data }) {
               const score = typeof item === 'object' && item.score !== undefined ? `${Math.round(Number(item.score) * 100)}%` : null;
               const reason = typeof item === 'object' ? item.reason : null;
               return (
-                <div key={`${file}-${index}`} className="rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900/60">
+                <div key={`${file}-${index}`} className="border-t border-line pt-2.5 first:border-t-0 first:pt-0">
                   <div className="flex items-start justify-between gap-2">
-                    <span className="break-all font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-100">{formatText(file)}</span>
-                    {score && <span className="shrink-0 rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-700 dark:bg-cyan-950/60 dark:text-cyan-300">{score}</span>}
+                    <span className="break-all font-mono text-xs font-semibold text-fg">{formatText(file)}</span>
+                    {score && <Pill tone="neutral">{score}</Pill>}
                   </div>
-                  {lineRange && <div className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">Lines {formatText(lineRange)}</div>}
-                  {reason && <div className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">{formatText(reason)}</div>}
+                  {lineRange && <div className="mt-1 text-xs text-fg-subtle">Lines {formatText(lineRange)}</div>}
+                  {reason && <div className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-fg-muted">{formatText(reason)}</div>}
                 </div>
               );
             })}
           </div>
-        ) : <div className="text-xs text-slate-500 dark:text-slate-400">No likely files identified.</div>}
+        ) : <div className="text-xs text-fg-subtle">No likely files identified.</div>}
       </Section>
 
       <Section title="Root Cause">
@@ -124,13 +115,13 @@ export default function CodeAnalysisMetadata({ data }) {
         <Section title="Evidence">
           <div className="space-y-2">
             {evidence.slice(0, 8).map((item, index) => (
-              <div key={`${item?.file || 'evidence'}-${index}`} className="rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900/60">
-                <div className="break-all font-mono text-[10px] font-semibold text-slate-700 dark:text-slate-200">
+              <div key={`${item?.file || 'evidence'}-${index}`} className="border-t border-line pt-2.5 first:border-t-0 first:pt-0">
+                <div className="break-all font-mono text-xs font-semibold text-fg">
                   {typeof item === 'object' ? `${item.file || 'Unknown file'}${item.line_range ? `:${item.line_range}` : ''}` : `Evidence ${index + 1}`}
                 </div>
-                {typeof item === 'object' && item.function && <div className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">Function: {item.function}</div>}
-                {typeof item === 'object' && item.snippet && <pre className="mt-2 overflow-x-auto rounded border border-slate-200 bg-slate-950 p-2 text-[10px] leading-relaxed text-slate-100 dark:border-slate-700">{item.snippet}</pre>}
-                {typeof item === 'object' && item.reason && <div className="mt-2 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">{item.reason}</div>}
+                {typeof item === 'object' && item.function && <div className="mt-1 text-xs text-fg-subtle">Function: {item.function}</div>}
+                {typeof item === 'object' && item.snippet && <pre className="mt-2 overflow-x-auto rounded border border-line bg-surface-2 p-2 text-xs leading-relaxed text-fg">{item.snippet}</pre>}
+                {typeof item === 'object' && item.reason && <div className="mt-2 text-xs leading-relaxed text-fg-muted">{item.reason}</div>}
               </div>
             ))}
           </div>
@@ -161,7 +152,7 @@ export default function CodeAnalysisMetadata({ data }) {
         <Section title="Candidate Functions">
           <div className="space-y-2">
             {candidateFunctions.map((item, index) => (
-              <div key={index} className="rounded-lg border border-slate-200 bg-white p-2.5 text-[11px] break-words whitespace-pre-wrap text-slate-700 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300">{formatText(item)}</div>
+              <div key={index} className="border-t border-line pt-2.5 first:border-t-0 first:pt-0 text-xs break-words whitespace-pre-wrap text-fg">{formatText(item)}</div>
             ))}
           </div>
         </Section>
@@ -171,7 +162,7 @@ export default function CodeAnalysisMetadata({ data }) {
         <Section title="Dependency Path">
           <div className="space-y-1.5">
             {dependencyPath.map((item, index) => (
-              <div key={index} className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-[10px] break-words text-slate-700 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300">
+              <div key={index} className="border-t border-line pt-2.5 first:border-t-0 first:pt-0 font-mono text-xs break-words text-fg">
                 {typeof item === 'object' ? `${item.source || '—'} → ${item.target || '—'}${item.relation ? ` (${item.relation})` : ''}` : formatText(item)}
               </div>
             ))}

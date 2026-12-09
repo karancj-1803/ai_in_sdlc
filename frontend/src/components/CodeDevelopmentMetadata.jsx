@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { Card, Sub } from './PanelKit';
 
 const formatText = (value) => {
   if (value === null || value === undefined || value === '') return '—';
@@ -15,19 +16,9 @@ const normalizeList = (value) => {
   return [];
 };
 
-const Section = ({ title, children }) => (
-  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-    <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">{title}</div>
-    {children}
-  </div>
-);
+const Section = Card;
 
-const Detail = ({ label, value }) => (
-  <div className="rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900/60">
-    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{label}</div>
-    <div className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-700 dark:text-slate-200">{formatText(value)}</div>
-  </div>
-);
+const Detail = ({ label, value }) => <Sub label={label} value={value} />;
 
 const fileNameFromPath = (path) => {
   if (!path) return 'Unknown file';
@@ -57,7 +48,7 @@ export default function CodeDevelopmentMetadata({ data }) {
   const diffText = payload.diff || (diffs.length ? diffs.map((item) => item.diff).filter(Boolean).join('\n') : '');
 
   return (
-    <div className="space-y-3 text-slate-700 dark:text-slate-200">
+    <div className="space-y-3 text-fg">
       <Section title="Patch Summary">
         <div className="grid grid-cols-2 gap-2">
           <Detail label="Ticket" value={payload.ticket_id || 'N/A'} />
@@ -110,34 +101,34 @@ export default function CodeDevelopmentMetadata({ data }) {
                 type="button"
                 key={`${item.file_path || 'file'}-${index}`}
                 onClick={() => setExpandedDiff((current) => !current)}
-                className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-left hover:border-cyan-300 dark:border-slate-700 dark:bg-slate-900/60 dark:hover:border-cyan-800"
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left hover:bg-surface-2"
               >
-                <span className="break-all font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-100">{fileNameFromPath(item.file_path)}</span>
-                <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">{expandedDiff ? 'Hide diff' : 'Show diff'}</span>
+                <span className="break-all font-mono text-xs font-semibold text-fg">{fileNameFromPath(item.file_path)}</span>
+                <span className="shrink-0 text-xs text-fg-subtle">{expandedDiff ? 'Hide diff' : 'Show diff'}</span>
               </button>
             ))}
           </div>
-        ) : <div className="text-xs text-slate-500 dark:text-slate-400">No patched files reported.</div>}
+        ) : <div className="text-xs text-fg-subtle">No patched files reported.</div>}
       </Section>
 
       {patchChanges.length > 0 && (
         <Section title="Proposed Changes">
           <div className="space-y-2">
             {patchChanges.map((change, index) => (
-              <div key={index} className="space-y-2 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900/60">
+              <div key={index} className="space-y-2 border-t border-line pt-2.5 first:border-t-0 first:pt-0">
                 {typeof change === 'object' && change.operation && (
-                  <div className="text-[10px] font-semibold uppercase text-cyan-700 dark:text-cyan-300">{change.operation}</div>
+                  <div className="text-xs font-semibold uppercase text-accent">{change.operation}</div>
                 )}
                 {typeof change === 'object' && change.old_code && (
                   <div>
-                    <div className="mb-1 text-[10px] text-slate-500 dark:text-slate-400">Before</div>
-                    <pre className="overflow-x-auto rounded border border-rose-200 bg-rose-50 p-2 text-[10px] leading-relaxed text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">{change.old_code}</pre>
+                    <div className="mb-1 text-xs text-fg-subtle">Before</div>
+                    <pre className="overflow-x-auto rounded border border-danger/30 bg-danger-soft p-2 text-xs leading-relaxed text-danger">{change.old_code}</pre>
                   </div>
                 )}
                 {typeof change === 'object' && change.new_code && (
                   <div>
-                    <div className="mb-1 text-[10px] text-slate-500 dark:text-slate-400">After</div>
-                    <pre className="overflow-x-auto rounded border border-emerald-200 bg-emerald-50 p-2 text-[10px] leading-relaxed text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-200">{change.new_code}</pre>
+                    <div className="mb-1 text-xs text-fg-subtle">After</div>
+                    <pre className="overflow-x-auto rounded border border-ok/30 bg-ok-soft p-2 text-xs leading-relaxed text-ok">{change.new_code}</pre>
                   </div>
                 )}
               </div>
@@ -148,15 +139,15 @@ export default function CodeDevelopmentMetadata({ data }) {
 
       {expandedDiff && diffText && (
         <Section title="Unified Diff">
-          <pre className="max-h-96 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-[10px] leading-relaxed text-slate-100">
+          <pre className="max-h-96 overflow-auto rounded-lg border border-line bg-surface-2 p-3 font-mono text-xs leading-relaxed text-fg">
             {diffText.split('\n').map((line, index) => {
               const lineColor = line.startsWith('+') && !line.startsWith('+++')
-                ? 'text-emerald-300'
+                ? 'text-ok'
                 : line.startsWith('-') && !line.startsWith('---')
-                  ? 'text-rose-300'
+                  ? 'text-danger'
                   : line.startsWith('@@')
-                    ? 'text-cyan-300'
-                    : 'text-slate-300';
+                    ? 'text-accent'
+                    : 'text-fg-subtle';
               return <div key={index} className={lineColor}>{line || ' '}</div>;
             })}
           </pre>
@@ -165,7 +156,7 @@ export default function CodeDevelopmentMetadata({ data }) {
 
       {diffs.length > 0 && diffs.map((item, index) => item.file_path && (
         <Section key={`path-${index}`} title="Full File Path">
-          <div className="break-all font-mono text-[10px] text-slate-600 dark:text-slate-300">{item.file_path}</div>
+          <div className="break-all font-mono text-xs text-fg-muted">{item.file_path}</div>
         </Section>
       ))}
     </div>

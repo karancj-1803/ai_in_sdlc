@@ -20,24 +20,24 @@ export default function LlmUsageSummary({ usage, runUsage, isClosure = false }) 
   const usageAvailable = overall.usage_available ?? overall.usageAvailable;
 
   return (
-    <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs transition-all duration-300 dark:border-slate-800 dark:bg-slate-950/60">
-      <div className="mb-2 font-semibold text-slate-700 dark:text-slate-200">
-        {isClosure ? 'Overall LLM Token Usage' : 'LLM Token Usage'}
+    <div className="rounded-xl border border-line bg-surface p-4 text-sm shadow-card">
+      <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">
+        {isClosure ? 'Overall LLM token usage' : 'LLM token usage'}
       </div>
       <div className="grid grid-cols-3 gap-2">
-        <div><div className="text-slate-500 dark:text-slate-400">Input</div><div className="font-mono font-bold text-slate-800 dark:text-slate-100">{number(inputTokens)}</div></div>
-        <div><div className="text-slate-500 dark:text-slate-400">Output</div><div className="font-mono font-bold text-slate-800 dark:text-slate-100">{number(outputTokens)}</div></div>
-        <div><div className="text-slate-500 dark:text-slate-400">Total</div><div className="font-mono font-bold text-cyan-700 dark:text-cyan-300">{number(totalTokens)}</div></div>
+        <div><div className="text-xs font-medium text-fg-muted">Input</div><div className="font-mono font-bold text-fg">{number(inputTokens)}</div></div>
+        <div><div className="text-xs font-medium text-fg-muted">Output</div><div className="font-mono font-bold text-fg">{number(outputTokens)}</div></div>
+        <div><div className="text-xs font-medium text-fg-muted">Total</div><div className="font-mono font-bold text-accent">{number(totalTokens)}</div></div>
       </div>
 
       {isClosure && Object.keys(byAgent).length > 0 && (
-        <div className="mt-3 border-t border-slate-200 pt-2 dark:border-slate-800">
-          <div className="mb-1.5 font-medium text-slate-600 dark:text-slate-300">Tokens by Agent</div>
+        <div className="mt-3 border-t border-line pt-2">
+          <div className="mb-1.5 font-medium text-fg-muted">Tokens by Agent</div>
           <div className="space-y-1">
             {Object.entries(byAgent).map(([agentName, agentUsage]) => (
               <div key={agentName} className="flex items-center justify-between gap-2">
-                <span className="truncate text-slate-500 dark:text-slate-400">{agentName.replaceAll('_', ' ')}</span>
-                <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">
+                <span className="truncate text-fg-subtle">{agentName.replaceAll('_', ' ')}</span>
+                <span className="font-mono font-semibold text-fg">
                   {number(agentUsage.total_tokens ?? agentUsage.totalTokens ?? 0)}
                 </span>
               </div>
@@ -47,7 +47,7 @@ export default function LlmUsageSummary({ usage, runUsage, isClosure = false }) 
       )}
 
       {usageAvailable === false && (
-        <div className="mt-2 text-[10px] text-slate-400 dark:text-slate-500">Provider usage was not reported</div>
+        <div className="mt-2 text-xs text-fg-subtle">Provider usage was not reported</div>
       )}
     </div>
   );

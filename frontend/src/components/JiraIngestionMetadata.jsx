@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { Card, Sub } from './PanelKit';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { API_BASE_URL } from '../config';
@@ -65,12 +66,7 @@ const formatText = (value) => {
   return String(value);
 };
 
-const DetailRow = ({ label, value }) => (
-  <div className="flex flex-col gap-1 rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-    <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">{label}</div>
-    <div className="text-xs text-slate-700 break-words whitespace-pre-wrap dark:text-slate-200">{formatText(value)}</div>
-  </div>
-);
+const DetailRow = ({ label, value }) => <Sub label={label} value={value} />;
 
 export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
   const [expandedAttachment, setExpandedAttachment] = useState(null);
@@ -186,11 +182,11 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
     ) : null;
 
     return (
-      <div key={`${attachment.filename}-${index}`} className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+      <div key={`${attachment.filename}-${index}`} className="border-t border-line pt-3 first:border-t-0 first:pt-0">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <div className="truncate text-xs font-medium text-slate-800 dark:text-slate-100">{attachment.filename}</div>
-            <div className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+            <div className="truncate text-xs font-medium text-fg">{attachment.filename}</div>
+            <div className="mt-1 text-xs text-fg-subtle">
               {attachment.fileType}{attachment.fileSize ? ` • ${attachment.fileSize}` : ''}
             </div>
           </div>
@@ -199,7 +195,7 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
               href={fileUrl}
               target="_blank"
               rel="noreferrer"
-              className="shrink-0 rounded-md border border-cyan-300 bg-cyan-50 px-2 py-1 text-[10px] font-medium text-cyan-700 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/50 dark:text-cyan-300  dark:hover:bg-cyan-800/50 transition-all"
+              className="shrink-0 rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2"
             >
               Open
             </a>
@@ -212,7 +208,7 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
   const renderComment = (comment, index) => {
     if (!isPlainObject(comment)) {
       return (
-        <div key={index} className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+        <div key={index} className="border-t border-line pt-3 text-sm text-fg first:border-t-0 first:pt-0">
           {formatText(comment)}
         </div>
       );
@@ -222,15 +218,15 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
     const body = comment.comment || comment.body || comment.text || 'No comment content.';
 
     return (
-      <div key={index} className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-1.5 dark:border-slate-800 dark:bg-slate-950/60">
-        <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">{author}</div>
-        <div className="text-xs text-slate-700 whitespace-pre-wrap dark:text-slate-200">{formatText(body)}</div>
+      <div key={index} className="space-y-1.5 border-t border-line pt-3 first:border-t-0 first:pt-0">
+        <div className="text-xs font-semibold uppercase text-fg-subtle">{author}</div>
+        <div className="text-sm text-fg whitespace-pre-wrap">{formatText(body)}</div>
       </div>
     );
   };
 
   return (
-    <div className="space-y-4 text-slate-700 dark:text-slate-200">
+    <div className="space-y-3 text-fg">
       <div className="flex justify-end">
         {!isEditing ? (
           <button
@@ -239,7 +235,7 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
               syncEditedFields();
               setIsEditing(true);
             }}
-            className="rounded-md border border-cyan-300 bg-cyan-50 px-2 py-1 text-[10px] font-medium text-cyan-700 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/50 dark:text-cyan-300 dark:hover:bg-cyan-800/50 transition-all"
+            className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2"
           >
             Edit ticket details
           </button>
@@ -248,7 +244,7 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
             <button
               type="button"
               onClick={handleSaveEdits}
-              className="rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-[10px] font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300  dark:hover:bg-emerald-800/50 transition-all"
+              className="rounded-full bg-fg px-3 py-1 text-xs font-medium text-bg hover:opacity-90"
             >
               Save
             </button>
@@ -258,7 +254,7 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
                 syncEditedFields();
                 setIsEditing(false);
               }}
-              className="rounded-md border border-slate-300 bg-slate-100 px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-600/50 transition-all"
+              className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2"
             >
               Cancel
             </button>
@@ -266,57 +262,60 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-2">
-        <DetailRow label="Ticket ID" value={ticketId} />
-        <DetailRow label="Priority" value={priority} />
-        <DetailRow label="Status" value={status} />
-        <DetailRow label="Type" value={issueType} />
-      </div>
+      <Card title="Details">
+        <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+          <DetailRow label="Ticket ID" value={ticketId} />
+          <DetailRow label="Priority" value={priority} />
+          <DetailRow label="Status" value={status} />
+          <DetailRow label="Type" value={issueType} />
+          <div className="col-span-2">
+            {!isEditing ? (
+              <DetailRow label="Summary" value={summary} />
+            ) : (
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-fg-muted">Summary</span>
+                <textarea
+                  value={editedSummary}
+                  onChange={(event) => setEditedSummary(event.target.value)}
+                  rows={3}
+                  className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none focus:border-accent"
+                />
+              </label>
+            )}
+          </div>
+        </div>
+      </Card>
 
       {!isEditing ? (
-        <DetailRow label="Summary" value={summary} />
-      ) : (
-        <label className="block rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-          <span className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">Summary</span>
-          <textarea
-            value={editedSummary}
-            onChange={(event) => setEditedSummary(event.target.value)}
-            rows={3}
-            className="w-full resize-none rounded-md border border-slate-300 bg-white px-2 py-2 text-xs text-slate-700 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-          />
-        </label>
-      )}
-
-      {!isEditing ? (
-        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-          <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">Description</div>
-          <div className="markdown-body text-xs text-slate-700 leading-relaxed dark:text-slate-200">
+        <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
+          <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Description</div>
+          <div className="markdown-body text-sm text-fg leading-relaxed">
             <ReactMarkdown
               remarkPlugins={[remarkGfm]}
               components={{
                 p: ({ node, ...props }) => <p className="mb-2 last:mb-0" {...props} />,
-                a: ({ node, ...props }) => <a className="text-cyan-600 underline underline-offset-2 hover:text-cyan-500 dark:text-cyan-300 dark:hover:text-cyan-200" target="_blank" rel="noreferrer" {...props} />,
+                a: ({ node, ...props }) => <a className="text-accent underline underline-offset-2 hover:text-accent" target="_blank" rel="noreferrer" {...props} />,
                 ul: ({ node, ...props }) => <ul className="mb-2 list-disc space-y-1 pl-5" {...props} />,
                 ol: ({ node, ...props }) => <ol className="mb-2 list-decimal space-y-1 pl-5" {...props} />,
-                li: ({ node, ...props }) => <li className="text-slate-700 dark:text-slate-200" {...props} />,
-                strong: ({ node, ...props }) => <strong className="font-semibold text-slate-900 dark:text-slate-100" {...props} />,
-                em: ({ node, ...props }) => <em className="italic text-slate-700 dark:text-slate-200" {...props} />,
+                li: ({ node, ...props }) => <li className="text-fg" {...props} />,
+                strong: ({ node, ...props }) => <strong className="font-semibold text-fg" {...props} />,
+                em: ({ node, ...props }) => <em className="italic text-fg" {...props} />,
                 code: ({ className, children, ...props }) => {
                   const isInline = !className || !className.includes('language-');
                   if (isInline) {
-                    return <code className="rounded bg-slate-200 px-1 py-0.5 text-[11px] text-cyan-700 dark:bg-slate-800 dark:text-cyan-200" {...props}>{children}</code>;
+                    return <code className="rounded bg-surface-2 px-1 py-0.5 text-xs text-accent" {...props}>{children}</code>;
                   }
                   return <code className={className} {...props}>{children}</code>;
                 },
-                pre: ({ node, ...props }) => <pre className="mb-2 overflow-x-auto rounded-md border border-slate-200 bg-slate-100 p-2 text-[11px] text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-cyan-100" {...props} />,
-                blockquote: ({ node, ...props }) => <blockquote className="mb-2 border-l-2 border-cyan-500 pl-3 text-slate-600 italic dark:text-slate-300" {...props} />,
-                h1: ({ node, ...props }) => <h1 className="mb-2 text-sm font-bold text-slate-900 dark:text-slate-100" {...props} />,
-                h2: ({ node, ...props }) => <h2 className="mb-2 text-sm font-bold text-slate-900 dark:text-slate-100" {...props} />,
-                h3: ({ node, ...props }) => <h3 className="mb-2 text-xs font-bold text-slate-900 dark:text-slate-100" {...props} />,
-                hr: ({ node, ...props }) => <hr className="my-3 border-slate-300 dark:border-slate-700" {...props} />,
-                table: ({ node, ...props }) => <table className="mb-2 w-full border-collapse text-left text-[11px]" {...props} />,
-                th: ({ node, ...props }) => <th className="border border-slate-300 bg-slate-100 px-2 py-1 font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100" {...props} />,
-                td: ({ node, ...props }) => <td className="border border-slate-300 px-2 py-1 text-slate-700 dark:border-slate-700 dark:text-slate-200" {...props} />,
+                pre: ({ node, ...props }) => <pre className="mb-2 overflow-x-auto rounded-md border border-line bg-surface-2 p-2 text-xs text-fg" {...props} />,
+                blockquote: ({ node, ...props }) => <blockquote className="mb-2 border-l-2 border-accent/30 pl-3 text-fg-muted italic" {...props} />,
+                h1: ({ node, ...props }) => <h1 className="mb-2 text-sm font-bold text-fg" {...props} />,
+                h2: ({ node, ...props }) => <h2 className="mb-2 text-sm font-bold text-fg" {...props} />,
+                h3: ({ node, ...props }) => <h3 className="mb-2 text-xs font-bold text-fg" {...props} />,
+                hr: ({ node, ...props }) => <hr className="my-3 border-line-strong" {...props} />,
+                table: ({ node, ...props }) => <table className="mb-2 w-full border-collapse text-left text-xs" {...props} />,
+                th: ({ node, ...props }) => <th className="border border-line-strong bg-surface-2 px-2 py-1 font-semibold text-fg" {...props} />,
+                td: ({ node, ...props }) => <td className="border border-line-strong px-2 py-1 text-fg" {...props} />,
               }}
             >
               {markdownDescription}
@@ -324,39 +323,39 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
           </div>
         </div>
       ) : (
-        <label className="block rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-          <span className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">Description</span>
+        <label className="block rounded-xl border border-line bg-surface p-4 shadow-card">
+          <span className="mb-1 block text-xs font-medium text-fg-muted">Description</span>
           <textarea
             value={editedDescription}
             onChange={(event) => setEditedDescription(event.target.value)}
             rows={8}
-            className="w-full resize-none rounded-md border border-slate-300 bg-white px-2 py-2 text-xs text-slate-700 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+            className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none focus:border-accent"
           />
         </label>
       )}
 
       {attachments.length > 0 && (
-        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-          <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">Attachments</div>
+        <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
+          <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Attachments</div>
           <div className="space-y-2">{attachments.map(renderAttachment)}</div>
         </div>
       )}
 
       {!isEditing ? (
         comments.length > 0 && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60 ">
-            <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">Comments</div>
+          <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
+            <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Comments</div>
             <div className="space-y-2">{comments.map(renderComment)}</div>
           </div>
         )
       ) : (
-        <label className="block rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-          <span className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">Comments</span>
+        <label className="block rounded-xl border border-line bg-surface p-4 shadow-card">
+          <span className="mb-1 block text-xs font-medium text-fg-muted">Comments</span>
           <textarea
             value={editedComments}
             onChange={(event) => setEditedComments(event.target.value)}
             rows={8}
-            className="w-full resize-none rounded-md border border-slate-300 bg-white px-2 py-2 text-xs text-slate-700 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+            className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none focus:border-accent"
           />
         </label>
       )}

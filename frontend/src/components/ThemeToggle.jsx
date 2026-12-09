@@ -7,15 +7,14 @@ const ThemeToggle = ({ theme, setTheme }) => {
   return (
     <button
       type="button"
-      aria-label="Toggle light and dark mode"
+      role="switch"
+      aria-checked={isDark}
+      aria-label="Dark mode"
+      title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
       onClick={() => setTheme(isDark ? 'light' : 'dark')}
-      className="relative inline-flex h-7 w-12 items-center rounded-full border transition-all duration-300 ease-out  border-slate-300 bg-slate-200 dark:border-slate-700 dark:bg-slate-800"
+      className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-line-strong bg-surface text-fg-muted shadow-card transition-colors hover:bg-surface-2 hover:text-fg"
     >
-      <span
-        className={`absolute left-1 flex h-5 w-5 items-center justify-center rounded-full bg-white text-slate-700 shadow-sm transition-transform duration-300 ease-out ${isDark ? 'translate-x-5' : 'translate-x-0'} dark:bg-slate-900 dark:text-slate-200`}
-      >
-        {isDark ? <Moon className="w-3 h-3" /> : <Sun className="w-3 h-3" />}
-      </span>
+      {isDark ? <Moon size={16} aria-hidden="true" /> : <Sun size={16} aria-hidden="true" />}
     </button>
   );
 };

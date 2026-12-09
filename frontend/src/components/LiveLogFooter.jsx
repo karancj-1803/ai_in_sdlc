@@ -3,33 +3,25 @@ import { Terminal, ChevronUp, ChevronDown } from 'lucide-react';
 
 const MIN_LOG_HEIGHT = 140;
 const MAX_LOG_HEIGHT = 420;
+const COLLAPSED_HEIGHT = 40;
 
-const LiveLogFooter = ({ logs = [], theme }) => {
+const LiveLogFooter = ({ logs = [] }) => {
   const [isExpanded, setIsExpanded] = useState(false);
   const [panelHeight, setPanelHeight] = useState(210);
   const resizeStartRef = useRef(null);
-  const isDark = theme === 'dark';
 
   useEffect(() => {
     const handlePointerMove = (event) => {
       if (!resizeStartRef.current) return;
-
       const delta = resizeStartRef.current.startY - event.clientY;
-      const nextHeight = Math.min(
-        MAX_LOG_HEIGHT,
-        Math.max(MIN_LOG_HEIGHT, resizeStartRef.current.startHeight + delta)
-      );
-
-      setPanelHeight(nextHeight);
+      setPanelHeight(Math.min(MAX_LOG_HEIGHT, Math.max(MIN_LOG_HEIGHT, resizeStartRef.current.startHeight + delta)));
     };
-
     const handlePointerUp = () => {
       resizeStartRef.current = null;
     };
 
     window.addEventListener('mousemove', handlePointerMove);
     window.addEventListener('mouseup', handlePointerUp);
-
     return () => {
       window.removeEventListener('mousemove', handlePointerMove);
       window.removeEventListener('mouseup', handlePointerUp);
@@ -38,56 +30,74 @@ const LiveLogFooter = ({ logs = [], theme }) => {
 
   const handleResizeStart = (event) => {
     event.preventDefault();
-    setIsExpanded(true);
-    resizeStartRef.current = {
-      startY: event.clientY,
-      startHeight: panelHeight
-    };
+    resizeStartRef.current = { startY: event.clientY, startHeight: panelHeight };
   };
+
+  const handleResizeKey = (event) => {
+    if (event.key === 'ArrowUp') setPanelHeight((h) => Math.min(MAX_LOG_HEIGHT, h + 24));
+    if (event.key === 'ArrowDown') setPanelHeight((h) => Math.max(MIN_LOG_HEIGHT, h - 24));
+  };
+
+  const lineTone = (log) =>
+    log.includes('PASSED') || log.includes('Successfully') ? 'text-ok'
+      : log.includes('PAUSED') || log.includes('Mode') ? 'text-warn'
+        : 'text-fg-muted';
+
+  const latest = logs.length > 0 ? logs[logs.length - 1] : 'No events yet';
 
   return (
     <footer
-      className="border-t transition-all duration-300 ease-out flex flex-col z-20 bg-white border-slate-200 dark:bg-slate-950 dark:border-slate-800"
-      style={{ height: isExpanded ? `${panelHeight}px` : '40px' }}
+      className="z-20 flex shrink-0 flex-col border-t border-line bg-surface"
+      style={{ height: isExpanded ? `${panelHeight + COLLAPSED_HEIGHT}px` : `${COLLAPSED_HEIGHT}px` }}
     >
-      <div
-        onMouseDown={handleResizeStart}
-        className="h-2 w-full cursor-row-resize bg-transparent hover:bg-cyan-500/20 transition-colors dark:hover:bg-cyan-500/10"
-        aria-label="Resize logs panel"
-        title="Drag to resize live log panel"
-      />
+      {isExpanded && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize log panel"
+          aria-valuenow={panelHeight}
+          aria-valuemin={MIN_LOG_HEIGHT}
+          aria-valuemax={MAX_LOG_HEIGHT}
+          tabIndex={0}
+          onMouseDown={handleResizeStart}
+          onKeyDown={handleResizeKey}
+          className="h-1.5 w-full shrink-0 cursor-row-resize bg-transparent transition-colors hover:bg-accent/20"
+        />
+      )}
 
-      <div
-        onClick={() => setIsExpanded(!isExpanded)}
-        className="h-10 px-4 flex items-center justify-between cursor-pointer hover:bg-slate-100 transition-all duration-300 ease-out dark:hover:bg-slate-900/60"
+      <button
+        type="button"
+        onClick={() => setIsExpanded((v) => !v)}
+        aria-expanded={isExpanded}
+        aria-controls="run-log"
+        className="flex h-10 w-full shrink-0 items-center justify-between gap-4 px-4 text-left transition-colors hover:bg-surface-2"
       >
-        <div className="flex items-center gap-2">
-          <Terminal className="w-4 h-4 text-cyan-500 dark:text-cyan-400" />
-          <span className="text-xs font-semibold text-slate-700 font-mono dark:text-slate-300">Live Agent Execution Logs</span>
-          <span className="text-[10px] font-mono text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200 dark:text-slate-500 dark:bg-slate-900 dark:border-slate-800">
-            {logs.length} events
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <span className="text-[11px] text-slate-500 font-mono dark:text-slate-500">
-            {logs.length > 0 ? logs[logs.length - 1] : 'Ready to start'}
-          </span>
-          {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-        </div>
-      </div>
+        <span className="flex shrink-0 items-center gap-2">
+          <Terminal size={16} className="text-fg-subtle" aria-hidden="true" />
+          <span className="text-sm font-medium text-fg">Run log</span>
+          <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xs tabular-nums text-fg-muted">{logs.length}</span>
+        </span>
+        <span className="flex min-w-0 items-center gap-2 text-fg-subtle">
+          <span className="truncate font-mono text-xs">{latest}</span>
+          {isExpanded ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronUp size={16} aria-hidden="true" />}
+        </span>
+      </button>
 
       {isExpanded && (
-        <div className="flex-1 p-3 bg-slate-50 font-mono text-[11px] text-slate-700 overflow-y-auto space-y-1 border-t border-slate-200 transition-all duration-300 ease-out dark:bg-slate-950/90 dark:text-slate-300 dark:border-slate-800/60">
+        <div
+          id="run-log"
+          role="log"
+          aria-label="Execution log"
+          tabIndex={0}
+          className="min-h-0 flex-1 select-text space-y-1 overflow-y-auto border-t border-line bg-bg px-4 py-3 font-mono text-xs"
+        >
           {logs.length === 0 ? (
-            <div className="text-slate-500 italic dark:text-slate-600">No execution logs logged yet...</div>
+            <div className="text-fg-subtle">No events yet.</div>
           ) : (
             logs.map((log, index) => (
-              <div key={index} className="leading-tight flex items-start gap-2">
-                <span className="text-slate-500 font-bold select-none dark:text-slate-600">&gt;</span>
-                <span className={log.includes('PASSED') || log.includes('Successfully') ? 'text-emerald-600 dark:text-emerald-400' : log.includes('PAUSED') || log.includes('Mode') ? 'text-amber-600 dark:text-amber-300' : 'text-slate-700 dark:text-slate-300'}>
-                  {log}
-                </span>
+              <div key={index} className="flex items-start gap-2 leading-relaxed">
+                <span className="select-none text-fg-subtle" aria-hidden="true">&gt;</span>
+                <span className={`break-words ${lineTone(log)}`}>{log}</span>
               </div>
             ))
           )}

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Card, Sub } from './PanelKit';
 
 const formatText = (value) => {
   if (value === null || value === undefined || value === '') return '—';
@@ -26,42 +27,42 @@ const normalizeList = (value) => {
 const listToText = (value) => normalizeList(value).map(formatText).join('\n');
 const textToList = (value) => value.split('\n').map((item) => item.trim()).filter(Boolean);
 
-const DetailRow = ({ label, value }) => (
-  <div className="flex flex-col gap-1 rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-    <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">{label}</div>
-    <div className="text-xs break-words whitespace-pre-wrap text-slate-700 dark:text-slate-200">{formatText(value)}</div>
-  </div>
-);
+const DetailRow = ({ label, value }) => <Sub label={label} value={value} />;
+
+const Section = Card;
 
 const TextBlock = ({ title, value }) => (
-  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-    <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">{title}</div>
-    <div className="text-xs leading-relaxed whitespace-pre-wrap text-slate-700 dark:text-slate-200">{formatText(value)}</div>
-  </div>
+  <Section title={title}>
+    <p className="whitespace-pre-wrap text-sm leading-relaxed text-fg">{formatText(value)}</p>
+  </Section>
 );
 
 const ListBlock = ({ title, items }) => {
   const list = normalizeList(items);
   return (
-    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-      <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">{title}</div>
+    <Section title={title}>
       {list.length > 0 ? (
-        <ul className="list-disc space-y-2 pl-5 text-xs text-slate-700 dark:text-slate-200">
-          {list.map((item, index) => <li key={`${title}-${index}`} className="break-words whitespace-pre-wrap leading-relaxed">{formatText(item)}</li>)}
+        <ul className="space-y-2 text-sm text-fg">
+          {list.map((item, index) => (
+            <li key={`${title}-${index}`} className="flex gap-2.5 break-words whitespace-pre-wrap leading-relaxed">
+              <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-line-strong" aria-hidden="true" />
+              <span>{formatText(item)}</span>
+            </li>
+          ))}
         </ul>
-      ) : <div className="text-xs text-slate-500 dark:text-slate-400">—</div>}
-    </div>
+      ) : <p className="text-sm text-fg-subtle">—</p>}
+    </Section>
   );
 };
 
 const EditTextBlock = ({ title, value, onChange, rows = 4 }) => (
-  <label className="block rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-    <span className="mb-2 block text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">{title}</span>
+  <label className="block">
+    <span className="mb-2 block text-xs font-medium text-fg-muted">{title}</span>
     <textarea
       value={value}
       onChange={(event) => onChange(event.target.value)}
       rows={rows}
-      className="w-full resize-y rounded-md border border-slate-300 bg-white px-2 py-2 text-xs text-slate-700 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+      className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none focus:border-accent"
     />
   </label>
 );
@@ -213,38 +214,40 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact }) {
   }
 
   return (
-    <div className="space-y-4 text-slate-700 dark:text-slate-200">
+    <div className="space-y-3 text-fg">
       <div className="flex justify-end">
         {!isEditing ? (
-          <button type="button" onClick={() => { syncDraft(); setIsEditing(true); }} className="rounded-md border border-cyan-300 bg-cyan-50 px-2 py-1 text-[10px] font-medium text-cyan-700 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/50 dark:text-cyan-300 dark:hover:bg-cyan-800/50 transition-all">
+          <button type="button" onClick={() => { syncDraft(); setIsEditing(true); }} className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2">
             Edit analysis 
           </button>
         ) : (
           <div className="flex gap-2">
-            <button type="button" onClick={handleSave} className="rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-[10px] font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300  dark:hover:bg-emerald-800/50 transition-all">Save</button>
-            <button type="button" onClick={() => { syncDraft(); setIsEditing(false); }} className="rounded-md border border-slate-300 bg-slate-100 px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-600/50 transition-all">Cancel</button>
+            <button type="button" onClick={handleSave} className="rounded-full bg-fg px-3 py-1 text-xs font-medium text-bg hover:opacity-90">Save</button>
+            <button type="button" onClick={() => { syncDraft(); setIsEditing(false); }} className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2">Cancel</button>
           </div>
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-2">
+      <Card title="Overview">
+      <div className="grid grid-cols-2 gap-x-4 gap-y-3">
         <DetailRow label="Ticket ID" value={ticketId} />
         {isEditing ? (
-          <label className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-            <span className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Issue Scope</span>
-            <select value={draft.issueScope} onChange={(event) => updateDraft('issueScope', event.target.value)} className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900">
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-fg-muted">Issue Scope</span>
+            <select value={draft.issueScope} onChange={(event) => updateDraft('issueScope', event.target.value)} className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none focus:border-accent">
               <option value="application">Application</option>
               <option value="external">External</option>
             </select>
           </label>
         ) : <DetailRow label="Issue Scope" value={toTitleCase(issueScope)} />}
       </div>
+      </Card>
 
       {isEditing ? (
-        <div className="space-y-4">
-          <label className="block rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-            <span className="mb-2 block text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Route</span>
-            <select value={draft.route} onChange={(event) => updateDraft('route', event.target.value)} className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900">
+        <div className="space-y-3">
+          <label className="block rounded-xl border border-line bg-surface p-4 shadow-card">
+            <span className="mb-2 block text-xs font-medium text-fg-muted">Route</span>
+            <select value={draft.route} onChange={(event) => updateDraft('route', event.target.value)} className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none focus:border-accent">
               <option value="code_analysis">Code Analysis</option>
               <option value="jira_closure">Jira Closure</option>
             </select>
@@ -273,37 +276,37 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact }) {
       ) : (
         <>
           <TextBlock title="Reported Problem" value={reportedProblem} />
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-            <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Problem Context</div>
-            <div className="space-y-3 text-xs text-slate-700 dark:text-slate-200">
-              <div><span className="font-semibold">Affected area:</span> {formatText(affectedArea)}</div>
-              <div><span className="font-semibold">Business impact:</span> {formatText(businessImpact)}</div>
-              <div><span className="font-semibold">Actual output:</span> {formatText(actualOutput)}</div>
-              <div><span className="font-semibold">Expected output:</span> {formatText(expectedOutput)}</div>
+          <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
+            <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Problem Context</div>
+            <div className="space-y-4">
+              <Sub label="Affected area" value={affectedArea} />
+              <Sub label="Business impact" value={businessImpact} />
+              <Sub label="Actual output" value={actualOutput} />
+              <Sub label="Expected output" value={expectedOutput} />
             </div>
           </div>
           <ListBlock title="Observed Symptoms" items={observedSymptoms} />
-          <TextBlock title="Evidence & Observations" value={observations.length ? observations.join('\n\n') : 'Not specified'} />
+          <ListBlock title="Evidence & Observations" items={observations} />
           <ListBlock title="Missing Information" items={missingInformation} />
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-            <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Root Cause</div>
-            <div className="space-y-3 text-xs"><div><span className="font-semibold">Most likely root cause:</span> {formatText(likelyRootCause)}</div><div><span className="font-semibold">Confidence:</span> {formatText(rootConfidence)}</div><div><span className="font-semibold">Confidence explanation:</span> {formatText(rootConfidenceExplanation)}</div></div>
+          <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
+            <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Root Cause</div>
+            <div className="space-y-4"><Sub label="Most likely root cause" value={likelyRootCause} /><Sub label="Confidence" value={rootConfidence} /><Sub label="Confidence explanation" value={rootConfidenceExplanation} /></div>
           </div>
           <ListBlock title="Supporting Evidence" items={supportingEvidence} />
           <ListBlock title="Alternative Hypotheses" items={alternativeHypotheses} />
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60"><div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Solution Recommendation</div><div className="text-xs"><span className="font-semibold">Recommended fix:</span> {formatText(primaryRecommendation)}</div></div>
+          <div className="rounded-xl border border-line bg-surface p-4 shadow-card"><div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Solution Recommendation</div><Sub label="Recommended fix" value={primaryRecommendation} /></div>
           <ListBlock title="Alternative Actions" items={alternativeActions} />
           <ListBlock title="Risks" items={risks} />
 
           {/* Documentation insights and LLM usage remain read-only. */}
           <ListBlock title="Relevant Pages" items={relevantPages} />
           <ListBlock title="Key Findings" items={keyFindings} />
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-            <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Validation Strategy</div>
-            <div className="space-y-3 text-xs">
-              <div><span className="font-semibold">Validation steps:</span><div className="mt-1">{validationSteps.length ? <ul className="list-disc space-y-1 pl-5">{validationSteps.map((item, index) => <li key={`validation-${index}`}>{formatText(item)}</li>)}</ul> : <div>—</div>}</div></div>
-              <div><span className="font-semibold">Expected results:</span><div className="mt-1">{expectedResults.length ? <ul className="list-disc space-y-1 pl-5">{expectedResults.map((item, index) => <li key={`result-${index}`}>{formatText(item)}</li>)}</ul> : <div>—</div>}</div></div>
-              <div><span className="font-semibold">Regression checks:</span><div className="mt-1">{regressionChecks.length ? <ul className="list-disc space-y-1 pl-5">{regressionChecks.map((item, index) => <li key={`regression-${index}`}>{formatText(item)}</li>)}</ul> : <div>—</div>}</div></div>
+          <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
+            <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Validation Strategy</div>
+            <div className="space-y-4">
+              <Sub label="Validation steps" value={validationSteps} />
+              <Sub label="Expected results" value={expectedResults} />
+              <Sub label="Regression checks" value={regressionChecks} />
             </div>
           </div>
           <TextBlock title="Decision Reason" value={decisionReason} />

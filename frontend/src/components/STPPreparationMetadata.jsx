@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { Sub } from './PanelKit';
 import { API_BASE_URL } from '../config';
 
 const formatText = (value) => {
@@ -10,12 +11,7 @@ const formatText = (value) => {
   return String(value);
 };
 
-const DetailRow = ({ label, value }) => (
-  <div className="flex flex-col gap-1 rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-    <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">{label}</div>
-    <div className="text-xs break-words whitespace-pre-wrap text-slate-700 dark:text-slate-200">{formatText(value)}</div>
-  </div>
-);
+const DetailRow = ({ label, value }) => <Sub label={label} value={value} />;
 
 const normalizeOutputFile = (value) => {
   if (!value) return null;
@@ -58,17 +54,14 @@ export default function STPPreparationMetadata({ data }) {
   const workbookUrl = normalizeOutputFile(outputPath);
 
   return (
-    <div className="space-y-4 text-slate-700 dark:text-slate-200">
+    <div className="space-y-3 text-fg">
 
-      <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-        <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">STP Summary</div>
-        <div className="space-y-2 text-xs text-slate-700 dark:text-slate-200">
-          <div><span className="font-semibold text-slate-900 dark:text-slate-100">Title:</span> {formatText(title)}</div>
-          <div><span className="font-semibold text-slate-900 dark:text-slate-100">Objective:</span> {formatText(objective)}</div>
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-700 dark:bg-slate-900/60">
-            <span className="font-semibold text-slate-900 dark:text-slate-100">Workbook:</span>
-            <span className="truncate text-right text-[11px] text-slate-600 dark:text-slate-300">{outputFileName}</span>
-          </div>
+      <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
+        <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">STP Summary</div>
+        <div className="space-y-4">
+          <Sub label="Title" value={formatText(title)} />
+          <Sub label="Objective" value={formatText(objective)} />
+          <Sub label="Workbook" value={outputFileName} mono />
         </div>
 
         {workbookUrl && (
@@ -78,7 +71,7 @@ export default function STPPreparationMetadata({ data }) {
               target="_blank"
               rel="noreferrer"
               download
-              className="w-full rounded-lg border border-cyan-300 bg-cyan-50 px-2.5 py-2 text-center text-[11px] font-semibold text-cyan-700 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/40 dark:text-cyan-300 dark:hover:bg-cyan-900/60"
+              className="w-full rounded-full border border-line-strong bg-surface px-3 py-2 text-center text-xs font-semibold text-fg hover:bg-surface-2"
             >
               Download Workbook
             </a>
@@ -86,19 +79,19 @@ export default function STPPreparationMetadata({ data }) {
         )}
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-        <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">Test Case Overview</div>
+      <div className="rounded-xl border border-line bg-surface p-4 shadow-card">
+        <div className="-mx-4 mb-3 border-b border-line px-4 pb-3 text-sm font-semibold text-fg">Test Case Overview</div>
         {testCases.length > 0 ? (
-          <ul className="space-y-2 text-xs text-slate-700 dark:text-slate-200">
+          <ul className="space-y-3 text-sm text-fg">
             {testCases.slice(0, 6).map((item, index) => (
-              <li key={`${item.tc_no || 'tc'}-${index}`} className="rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-700 dark:bg-slate-900/60">
-                <div className="font-semibold text-slate-900 dark:text-slate-100">{item.tc_no || `TC-${index + 1}`}</div>
+              <li key={`${item.tc_no || 'tc'}-${index}`} className="border-t border-line pt-2.5 first:border-t-0 first:pt-0">
+                <div className="font-semibold text-fg">{item.tc_no || `TC-${index + 1}`}</div>
                 <div className="mt-1 whitespace-pre-wrap break-words">{formatText(item.description || item.expected_result || 'No description available.')}</div>
               </li>
             ))}
           </ul>
         ) : (
-          <div className="text-xs text-slate-500 dark:text-slate-400">No test cases available.</div>
+          <div className="text-xs text-fg-subtle">No test cases available.</div>
         )}
       </div>
 
