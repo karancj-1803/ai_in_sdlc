@@ -3,6 +3,16 @@
 This package executes approved STP preparation test cases inside the LangGraph workflow.
 It is not a standalone CLI. The workflow node is `run_stp_execution()` in `stp_execution.py`.
 
+## Setup
+
+```powershell
+pip install -r backend/requirements.txt
+python -m playwright install chromium
+```
+
+Set `STP_APPLICATION_URL` to the application under test (the locally served, patched build).
+The run navigates only within that host.
+
 ## Workflow input
 
 The node requires:
@@ -22,7 +32,6 @@ The node returns:
 - `completed_steps`
 - `pending_approval`
 - `approval_next`
-- `l3_approval_status`
 - `llm_usage`
 - `logs`
 - `error`
@@ -41,6 +50,36 @@ For each prepared test case:
 8. Generate `Test_Execution_Report.docx` and `execution_report.json`.
 
 Infrastructure or configuration failures terminate the workflow branch. Measured testcase failures complete execution and wait for L3 approval.
+
+## Plan contract (works for any application)
+
+The STP plan is the only interface between STP preparation and STP execution, so any web application is handled the same way.
+
+**Test case:** `tc_no`, `description`, `precondition`, `expected_result`, `execution_steps`, optional `requires_setup`.
+**Step:** `step` (intent), `expected`, optional `data`, `phase` (`setup` or `test`) and optional `actions`.
+A step without `actions`, or whose `actions` fail with `ERROR`, is planned by the LLM on the live page.
+
+**Actions:** `goto`, `click`, `dblclick`, `hover`, `fill`, `select_option`, `check`, `uncheck`, `press`, `wait_for_text`, `wait`,
+`assert_text_visible`, `assert_text_absent` (not visible to a user), `assert_url_contains`, `assert_title_contains`,
+`assert_element_visible`, `assert_value`, `assert_css`, `assert_dialog_shown`.
+Rules that apply to every app:
+- Assertions in a step run after its other actions, so check an intermediate state in its own step.
+- A selector must match exactly one element, so scope it to the row or item that holds a unique value the test created.
+- Native dialogs are accepted automatically (`STP_DIALOG_POLICY=dismiss` cancels them); verify with `assert_dialog_shown`.
+- Login is part of the plan: setup steps that use `${APP_USERNAME}` and `${APP_PASSWORD}`. It is never done implicitly.
+- Pages are waited on for load and network idle after navigation and after each interaction (`NETWORK_IDLE_TIMEOUT_MS`).
+
+**Outcomes:** `PASS`; `FAIL` (the app behaved differently from the expected result, never re-planned); `ERROR` (the step could
+not be carried out: missing or ambiguous element, a failed setup step, LLM unavailable); `SKIPPED` (after an earlier failure).
+
+`tests/test_stp_generic_apps.py` exercises this contract against three unrelated demo apps in `tests/fixtures/stp_apps/`.
+
+## Placeholders and selectors
+
+- Dates: `${TODAY}`, `${YESTERDAY}`, `${TOMORROW}`, `${TODAY_PLUS_N}`, `${TODAY_MINUS_N}` become `YYYY-MM-DD` (local date) at run time.
+- Secrets: only `${APP_USERNAME}` and `${APP_PASSWORD}` (plus names in `STP_ALLOWED_ENV`) are expanded.
+- Selectors must match exactly one element (`STP_STRICT_SELECTORS`, default true). A selector that matches several is an `ERROR` (`AMBIGUOUS_SELECTOR`) and is re-planned on the live page, instead of testing the first match.
+- Results: `FAIL` is a product result and is never re-planned; `ERROR` means the step could not be carried out.
 
 ## Layout
 

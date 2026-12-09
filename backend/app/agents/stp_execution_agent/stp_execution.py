@@ -11,6 +11,7 @@ from typing import Any, Callable, Dict, Optional
 from pydantic import BaseModel, Field
 
 from app.utils import normalize_llm_usage
+from app.env_config import env_path
 
 from .agent.config import Settings
 from .conversions import convert_stp_plan, get_application_url
@@ -30,6 +31,7 @@ class STPExecutionOutput(BaseModel):
     total_tests: int = 0
     passed_tests: int = 0
     failed_tests: int = 0
+    errored_tests: int = 0
     skipped_tests: int = 0
     test_results: list[Dict[str, Any]] = Field(default_factory=list)
     execution_duration_ms: int = 0
@@ -79,7 +81,7 @@ def run_stp_execution(
         for testcase in testcases:
             testcase.base_url = base_url
 
-        artifact_root = Path(__file__).resolve().parent / "artifacts"
+        artifact_root = env_path("STP_ARTIFACTS_DIR", Path(__file__).resolve().parent / "artifacts")
         run_dir = artifact_root / _safe_name(ticket_id) / datetime.datetime.now().strftime("run_%Y%m%d_%H%M%S")
         run_dir.mkdir(parents=True, exist_ok=True)
 
@@ -146,6 +148,7 @@ def run_stp_execution(
             total_tests=int(execution_result.get("total_tests", len(testcases))),
             passed_tests=int(execution_result.get("passed_tests", 0)),
             failed_tests=int(execution_result.get("failed_tests", 0)),
+            errored_tests=int(execution_result.get("errored_tests", 0)),
             skipped_tests=int(execution_result.get("skipped_tests", 0)),
             test_results=execution_result.get("test_results", []),
             execution_duration_ms=int(execution_result.get("execution_duration_ms", 0)),
@@ -162,7 +165,7 @@ def run_stp_execution(
             "stp_execution_report": report,
             "logs": [
                 f"[{timestamp}] [STP Execution Agent] Executed '{ticket_id}' against {base_url}.",
-                f"[{timestamp}] [STP Execution Agent] Overall status: {report['overall_status']} ({report['passed_tests']}/{report['total_tests']} passed).",
+                f"[{timestamp}] [STP Execution Agent] Overall status: {report['overall_status']} ({report['passed_tests']}/{report['total_tests']} passed, {report['failed_tests']} failed, {report['errored_tests']} errored).",
             ],
             "current_step": "stp_execution",
             "completed_steps": ["stp_execution"],
@@ -186,137 +189,3 @@ def run_stp_execution(
             "llm_usage": report["llm_usage"],
             "error": error,
         }
-
-if __name__ == '__main__':
-    ticket_id = 'DUM-32'
-    stp_plan = {
-    "summary": {
-      "title": "System Test Plan for Task Due Date Persistence and Overdue Highlighting",
-      "version": "1.0"
-    },
-    "metadata": {
-      "written_by": "Expert Software Test Engineer",
-      "written_date": "2023-10-25",
-      "objective": "Verify the fix for task due date persistence and overdue task highlighting based on ticket DUM-32",
-      "environment": "Staging",
-      "version": "1.0"
-    },
-    "test_cases": [
-      {
-        "tc_no": "TC001",
-        "precondition": "User is on the task creation form and a valid future due date is selected.",
-        "description": "Create a new task with a specific due date and verify it persists and displays correctly in the task list.",
-        "expected_result": "The new task is successfully created and displays the chosen due date in the task list.",
-        "brs": "",
-        "use_case": "",
-        "vps": "",
-        "xqt": "",
-        "passed": "",
-        "failed": "",
-        "regression": "",
-        "regression_tested": "",
-        "notes": "Positive scenario for task creation persistence",
-        "trs": "",
-        "rfc": ""
-      },
-      {
-        "tc_no": "TC002",
-        "precondition": "User is on the task creation form and a past due date is selected.",
-        "description": "Create an unfinished task with a past due date and verify it displays in red (overdue highlight).",
-        "expected_result": "The task is created, marked as incomplete, and its due date is highlighted in red.",
-        "brs": "",
-        "use_case": "",
-        "vps": "",
-        "xqt": "",
-        "passed": "",
-        "failed": "",
-        "regression": "",
-        "regression_tested": "",
-        "notes": "Validation scenario for overdue unfinished tasks",
-        "trs": "",
-        "rfc": ""
-      },
-      {
-        "tc_no": "TC003",
-        "precondition": "An existing task has a past due date.",
-        "description": "Verify that completed tasks past their due date are not highlighted in red.",
-        "expected_result": "Completed tasks with past due dates do not show red highlighting.",
-        "brs": "",
-        "use_case": "",
-        "vps": "",
-        "xqt": "",
-        "passed": "",
-        "failed": "",
-        "regression": "",
-        "regression_tested": "",
-        "notes": "Edge case / Validation scenario for completed overdue tasks",
-        "trs": "",
-        "rfc": ""
-      },
-      {
-        "tc_no": "TC004",
-        "precondition": "User is on the task creation form.",
-        "description": "Verify that tasks due today or in the future are not highlighted in red.",
-        "expected_result": "Tasks with today's date or future due dates render with normal styling (no red highlight).",
-        "brs": "",
-        "use_case": "",
-        "vps": "",
-        "xqt": "",
-        "passed": "",
-        "failed": "",
-        "regression": "",
-        "regression_tested": "",
-        "notes": "Negative scenario for current and future due dates",
-        "trs": "",
-        "rfc": ""
-      },
-      {
-        "tc_no": "TC005",
-        "precondition": "Existing tasks are present in the system.",
-        "description": "Check existing task list rendering to ensure no regressions occur with the UI updates.",
-        "expected_result": "Existing tasks render correctly with proper properties and styling.",
-        "brs": "",
-        "use_case": "",
-        "vps": "",
-        "xqt": "",
-        "passed": "",
-        "failed": "",
-        "regression": "Yes",
-        "regression_tested": "",
-        "notes": "Regression check for task list rendering",
-        "trs": "",
-        "rfc": ""
-      },
-      {
-        "tc_no": "TC006",
-        "precondition": "An existing task is available to be edited.",
-        "description": "Check task editing functionality to ensure due dates and properties can be modified successfully.",
-        "expected_result": "Task edits are saved and reflected accurately in the UI.",
-        "brs": "",
-        "use_case": "",
-        "vps": "",
-        "xqt": "",
-        "passed": "",
-        "failed": "",
-        "regression": "Yes",
-        "regression_tested": "",
-        "notes": "Regression check for task editing functionality",
-        "trs": "",
-        "rfc": ""
-      }
-    ],
-    "llm_usage": {
-      "provider": "google",
-      "model": "gemini-3.5-flash-lite",
-      "input_tokens": 774,
-      "output_tokens": 1123,
-      "total_tokens": 1897,
-      "usage_available": True,
-      "source": "provider",
-      "call_count": 1
-    },
-    "ticket_id": "DUM-32",
-    "output_path": "C:\\Users\\2000207829\\Downloads\\jira-agent-main\\jira-agent-main\\backend\\app\\agents\\Output\\System Test Plan for Task Due Date Persistence and Overdue Highlighting.xlsx",
-    "artifact_path": "C:\\Users\\2000207829\\Downloads\\jira-agent-main\\jira-agent-main\\backend\\app\\agents\\Output\\System Test Plan for Task Due Date Persistence and Overdue Highlighting.xlsx",
-    "source": "gemini"
-    }

@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import uuid
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 from langchain_text_splitters import (
     MarkdownHeaderTextSplitter,
@@ -16,10 +19,20 @@ logger = logging.getLogger(__name__)
 # Configuration
 # ==========================================================
 
-CHUNK_SIZE = 2000
-CHUNK_OVERLAP = 200
-SECTION_THRESHOLD = 4000
-MIN_CHUNK_LENGTH = 100
+load_dotenv()
+
+
+def _env_number(name, default, cast):
+    try:
+        return cast(os.getenv(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+CHUNK_SIZE = _env_number("HELP_CHUNK_SIZE", 2000, int)
+CHUNK_OVERLAP = _env_number("HELP_CHUNK_OVERLAP", 200, int)
+SECTION_THRESHOLD = _env_number("HELP_SECTION_THRESHOLD", 4000, int)
+MIN_CHUNK_LENGTH = _env_number("HELP_MIN_CHUNK_LENGTH", 100, int)
 
 # ==========================================================
 # Utilities

@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { API_BASE_URL } from '../config';
 
 const formatText = (value) => {
   if (value === null || value === undefined || value === '') return '—';
@@ -31,7 +32,7 @@ const normalizeOutputFile = (value) => {
   const fileName = normalized.split('/').filter(Boolean).pop();
 
   if (!fileName) return null;
-  return `http://127.0.0.1:8000/stp-output/${encodeURIComponent(fileName)}`;
+  return `${API_BASE_URL}/stp-output/${encodeURIComponent(fileName)}`;
 };
 
 export default function STPPreparationMetadata({ data }) {

@@ -13,6 +13,7 @@ from uuid import uuid4
 from app.graph.state import AgentState
 from app.graph.workflow import build_sdlc_graph, normalize_human_decision
 from app.utils import configure_terminal_logging, reset_ticket_log_file
+from app.env_config import env_path, env_str
 
 from app.agents.jira_analysis import run_jira_analysis
 from app.agents.code_development import CodingAgent, PatchProposal
@@ -58,7 +59,7 @@ app.mount(
     "/attachments", StaticFiles(directory=str(ATTACHMENTS_DIR)), name="attachments"
 )
 
-STP_OUTPUT_DIR = (Path(__file__).resolve().parent / "agents" / "Output").resolve()
+STP_OUTPUT_DIR = env_path("STP_OUTPUT_DIR", Path(__file__).resolve().parent / "agents" / "Output").resolve()
 STP_OUTPUT_DIR.mkdir(exist_ok=True, parents=True)
 app.mount(
     "/stp-output", StaticFiles(directory=str(STP_OUTPUT_DIR)), name="stp-output"
@@ -91,7 +92,7 @@ async def serve_stp_output(filename: str):
 @app.get("/stp-preview/{filename}")
 async def preview_stp_output(filename: str):
     target_path = _validated_stp_file(filename)
-    file_url = f"http://127.0.0.1:8000/stp-output/{target_path.name}"
+    file_url = f"{env_str('PUBLIC_BACKEND_URL', 'http://127.0.0.1:8000').rstrip('/')}/stp-output/{target_path.name}"
     viewer_url = f"https://view.officeapps.live.com/op/embed.aspx?src={file_url}"
     return HTMLResponse(
         f"""

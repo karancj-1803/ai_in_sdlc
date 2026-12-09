@@ -20,7 +20,7 @@ SUPPORTED_ACTIONS = {
     "goto", "click", "dblclick", "hover", "fill", "select_option", "check", "uncheck",
     "press", "wait_for_text", "wait", "assert_text_visible", "assert_text_absent",
     "assert_url_contains", "assert_title_contains", "assert_element_visible",
-    "assert_value", "assert_css",
+    "assert_value", "assert_css", "assert_dialog_shown",
 }
 
 
@@ -92,6 +92,7 @@ def convert_stp_plan(stp_plan: Optional[Dict[str, Any]]) -> tuple[str, List[Test
                         data=raw_step.get("data") if isinstance(raw_step.get("data"), dict) else {},
                         expected=str(raw_step.get("expected") or raw_step.get("expected_result") or "").strip(),
                         actions=actions,
+                        phase=str(raw_step.get("phase") or "").strip().lower(),
                     )
                 )
 

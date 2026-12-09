@@ -95,6 +95,7 @@ class STPPreparationWorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_stp_preparation(state)
 
+    @patch.dict("os.environ", {"STP_LLM_MAX_RETRIES": "3", "STP_LLM_RETRY_BACKOFF_SECONDS": "1", "STP_FALLBACK_MODEL": ""})
     @patch("app.agents.stp_preparation.time.sleep")
     @patch("app.agents.stp_preparation._get_client")
     def test_generate_stp_data_retries_transient_llm_failure(self, mock_get_client, mock_sleep):

@@ -96,11 +96,13 @@ li {
     text-align: center;
 }
 
-.overdue {
-    color: #b83b3b;
-}
-
+/* DUM-32 starts */
 .due-date {
     font-size: 14px;
     color: #6c757d;
 }
+
+.due-date.overdue {
+    color: #b83b3b;
+}
+/* DUM-32 ends */

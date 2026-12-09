@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
@@ -19,7 +22,12 @@ COLLECTION_NAME = "help_portal_knowledge_with_url"
 
 VECTOR_SIZE = 384
 
-EMBEDDINGS_FILE = "C:\\Users\\2000207829\\Downloads\\jira-agent-main\\jira-agent-main\\backend\\app\\help_portal\\output\\embedding_points.json"
+load_dotenv()
+
+EMBEDDINGS_FILE = (
+    os.getenv("HELP_PORTAL_EMBEDDINGS_FILE", "").strip()
+    or str(Path(__file__).resolve().parent / "output" / "embedding_points.json")
+)
 
 logging.basicConfig(
     level=logging.INFO,

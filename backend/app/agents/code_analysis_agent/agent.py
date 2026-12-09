@@ -24,11 +24,12 @@ from .repo_tools import RepoTools
 from .reviewer import review_findings
 from .style_notes import precedence_notes
 from .verify import check_fixes, merge_fixes, rejected_places
+from app.env_config import env_int
 
 log = logging.getLogger("code_analysis_agent")
 
 STATUSES = {"confirmed", "probable", "inconclusive", "no_code_change", "external_issue"}
-MAX_HISTORY_CHARS = 120_000
+MAX_HISTORY_CHARS = env_int("CODE_ANALYSIS_MAX_HISTORY_CHARS", 120_000, 1000)
 DROPPED = "[older result dropped to save space; call the tool again if you need it]"
 BUDGET_NOTE = ("Budget exhausted. Call submit_findings NOW, using only code you have read. "
                "Other tools will not run.")

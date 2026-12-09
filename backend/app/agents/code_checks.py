@@ -23,8 +23,9 @@ from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Dict, List, Tuple
+from app.env_config import env_int
 
-TOOL_TIMEOUT_SECONDS = 20
+TOOL_TIMEOUT_SECONDS = env_int("TOOL_TIMEOUT_SECONDS", 20, 1)
 PAIRS = {"{": "}", "[": "]", "(": ")"}
 CLOSERS = {closer: opener for opener, closer in PAIRS.items()}
 C_PARSERS = {"javascript", "typescript", "java", "csharp", "php", "css"}

@@ -8,6 +8,7 @@ import {
   useEdgesState
 } from '@xyflow/react';
 
+import { API_BASE_URL } from './config';
 import HeroLanding from './components/HeroLanding';
 import HeaderBar from './components/HeaderBar';
 import AgentNodeCard from './components/AgentNodeCard';
@@ -383,7 +384,7 @@ export default function App() {
     syncNodesWithState(startState, [startNode]);
 
     try {
-      const res = await fetch(`http://localhost:8000/api/v1/${cleanTicketId}`, {
+      const res = await fetch(`${API_BASE_URL}/api/v1/${cleanTicketId}`, {
         method: 'GET'
       });
       const data = await res.json();
@@ -532,7 +533,7 @@ export default function App() {
     try {
       const currentThreadId = threadId || ticketId;
 
-      const res = await fetch('http://localhost:8000/api/v1/approve', {
+      const res = await fetch(`${API_BASE_URL}/api/v1/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

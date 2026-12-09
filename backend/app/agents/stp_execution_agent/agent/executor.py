@@ -5,10 +5,16 @@ import logging
 import os
 import re
 import time
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from playwright.sync_api import TimeoutError as PWTimeout
 from playwright.sync_api import expect, sync_playwright
+
+from app.agents.stp_placeholders import (  # noqa: F401  (re-exported for callers and tests)
+    date_placeholder,
+    expand_dates,
+    has_secret_placeholder,
+)
 
 from .models import StepResult, TestResult
 
@@ -56,11 +62,57 @@ SNAPSHOT_JS = """
 """
 
 
+LOCATOR_ASSERTIONS = {"assert_element_visible", "assert_value", "assert_css"}
+DEFAULT_ALLOWED_ENV = ("APP_USERNAME", "APP_PASSWORD")
+
+
+def _case_goal(tc):
+    """What the whole test case is for, so a planned step is checked against the real goal."""
+    return f"{tc.title} | overall expected result: {getattr(tc, 'expected_result', '') or '(not specified)'}"
+
+
+def allowed_env_names():
+    """Only these variables may be expanded from a plan; the plan is LLM-generated from Jira text."""
+    names = set(DEFAULT_ALLOWED_ENV)
+    names.update(n.strip() for n in os.getenv("STP_ALLOWED_ENV", "").split(",") if n.strip())
+    return names
+
+
 def expand_env(value):
-    """Replace ${VAR} with environment values (secrets never go to the LLM)."""
+    """Replace ${VAR} with environment values (secrets never go to the LLM).
+
+    Built-in date placeholders (TODAY, YESTERDAY, TOMORROW, TODAY_PLUS_N, TODAY_MINUS_N) become
+    YYYY-MM-DD dates.
+
+    Names outside the allow-list are left unexpanded, so a plan cannot read arbitrary secrets
+    such as API tokens.
+    """
     if isinstance(value, str):
-        return re.sub(r"\$\{(\w+)\}", lambda m: os.getenv(m.group(1), m.group(0)), value)
+        allowed = allowed_env_names()
+
+        def replace(match):
+            name = match.group(1)
+            date = date_placeholder(name)
+            if date is not None:
+                return date
+            return os.getenv(name, match.group(0)) if name in allowed else match.group(0)
+
+        return re.sub(r"\$\{(\w+)\}", replace, value)
     return value
+
+
+def ensure_same_host(url, base_url):
+    """Plans may only navigate within the application under test."""
+    if not base_url:
+        return
+    base = urlparse(base_url)
+    target = urlparse(url)
+    if base.scheme == "file" or target.scheme == "file":
+        if base.scheme == target.scheme:
+            return
+    elif (target.scheme, target.netloc.lower()) == (base.scheme, base.netloc.lower()):
+        return
+    raise ValueError(f"BLOCKED_NAVIGATION: '{url}' is outside the application under test")
 
 
 class TestExecutor:
@@ -82,6 +134,8 @@ class TestExecutor:
                 )
                 context.set_default_timeout(self.cfg.step_timeout_ms)
                 page = context.new_page()
+                self._dialogs = []
+                page.on("dialog", self._on_dialog)
                 result = self._run_testcase(page, tc)
                 context.close()
                 results.append(result)
@@ -90,11 +144,20 @@ class TestExecutor:
             browser.close()
         return results
 
+    def _on_dialog(self, dialog):
+        """Native alert/confirm/prompt: remember what was shown, then accept (or dismiss per STP_DIALOG_POLICY)."""
+        self._dialogs.append(dialog.message)
+        if str(getattr(self.cfg, "dialog_policy", "accept")).lower() == "dismiss":
+            dialog.dismiss()
+        else:
+            dialog.accept()
+
     # ----------------------------------------------------------------- testcase
     def _run_testcase(self, page, tc):
         t0 = time.time()
         result = TestResult(testcase=tc)
-        history, failed = [], False
+        history, failed, failed_status = [], False, "FAIL"
+        self._dialogs = []
 
         for i, step in enumerate(tc.steps, 1):
             if failed:
@@ -102,13 +165,18 @@ class TestExecutor:
                 logger.info("%s step %d skipped because an earlier step failed", tc.id, i)
                 continue
             sr = self._run_step(page, tc, i, step, history)
+            if step.phase == "setup" and sr.status == "FAIL":
+                # The state this test needs was not reached, so nothing after it says anything about the product.
+                sr.status, sr.error = "ERROR", f"Setup step did not reach the expected state: {sr.error}"
             result.steps.append(sr)
-            history.append(f"Step {i} [{sr.status}]: {step.description}")
-            if sr.status == "FAIL":
+            done = "; ".join(sr.actions_run or [])[:300]
+            history.append(f"Step {i} [{sr.status}]: {step.description}" + (f" -> did: {done}" if done else ""))
+            if sr.status in ("FAIL", "ERROR"):
                 failed = True
-                result.error = f"Step {i} failed: {sr.error}"
+                failed_status = sr.status
+                result.error = f"Step {i} {'errored' if sr.status == 'ERROR' else 'failed'}: {sr.error}"
 
-        result.status = "FAIL" if failed else "PASS"
+        result.status = failed_status if failed else "PASS"
         result.duration_sec = time.time() - t0
         return result
 
@@ -117,14 +185,19 @@ class TestExecutor:
         t0 = time.time()
         sr = StepResult(index, step.description, step.expected)
         last_error = None
+        first_error = None
+        use_explicit = bool(step.actions)
+        attempts_allowed = self.cfg.max_retries + 1
 
         logger.info("%s step %d started | %s", tc.id, index, step.description)
-        for attempt in range(1, self.cfg.max_retries + 2):
+        attempt = 0
+        while attempt < attempts_allowed:
+            attempt += 1
             sr.attempts = attempt
             if attempt > 1:
                 logger.warning("%s step %d retry %d | %s", tc.id, index, attempt - 1, last_error)
             try:
-                if step.actions:  # hand-written actions: no LLM call
+                if use_explicit:  # actions supplied by the plan: no LLM call
                     normalized_actions = []
                     for action in step.actions:
                         if not isinstance(action, dict):
@@ -141,11 +214,12 @@ class TestExecutor:
                     )
                     if str(step.expected or "").strip() and not has_assertion:
                         if getattr(self.planner, "llm", None) is None:
-                            raise ValueError("INVALID_PLAN: Expected outcome was provided but the plan contains no assert_* action")
+                            raise ValueError("INVALID_PLAN: Expected outcome was provided but the plan contains no assert_* action; add an assert_* that checks the resulting state")
                         snapshot = self._snapshot(page)
                         plan = self.planner.plan(
                             step, snapshot, history, last_error,
                             call_context=f"{tc.id} step {index} attempt {attempt}",
+                            case_goal=_case_goal(tc),
                         )
                         sr.approach = plan.get("reasoning", "")
                     else:
@@ -160,6 +234,7 @@ class TestExecutor:
                     plan = self.planner.plan(
                         step, snapshot, history, last_error,
                         call_context=f"{tc.id} step {index} attempt {attempt}",
+                        case_goal=_case_goal(tc),
                     )
                 sr.approach = plan.get("reasoning", "")
                 sr.actions_run = []
@@ -182,7 +257,7 @@ class TestExecutor:
 
                 logger.info("%s step %d assertion phase started", tc.id, index)
                 if step.expected and not assertions:
-                    raise ValueError("Expected outcome was provided but the plan contains no assert_* action")
+                    raise ValueError("Expected outcome was provided but the plan contains no assert_* action; add an assert_* that checks the resulting state")
                 if assertions:
                     self._run_actions(page, assertions, snapshot, tc, index, sr)
                     logger.info("%s step %d assertion phase passed", tc.id, index)
@@ -192,10 +267,24 @@ class TestExecutor:
                 logger.info("%s step %d attempt %d passed", tc.id, index, attempt)
                 break
             except Exception as e:  # noqa: BLE001
-                last_error = f"{type(e).__name__}: {str(e).splitlines()[0][:300]}"
-                sr.status, sr.error = "FAIL", last_error
-                logger.error("%s step %d attempt %d failed | %s", tc.id, index, attempt, last_error)
-                if step.actions:  # nothing to re-plan
+                message = str(e).splitlines()[0][:300] if str(e) else ""
+                last_error = f"{type(e).__name__}: {message}"
+                sr.status, sr.error = self._classify(e), last_error
+                logger.error("%s step %d attempt %d %s | %s", tc.id, index, attempt, sr.status, last_error)
+                if "LLM_UNAVAILABLE" in last_error:
+                    if first_error:
+                        sr.error = f"{first_error} (planner fallback unavailable: {last_error})"
+                    break
+                if use_explicit:
+                    # A wrong or missing selector is a plan problem, so let the planner look at the live
+                    # page. A genuine assertion FAIL is a product result and is never re-planned.
+                    if sr.status == "ERROR" and self.cfg.planner_fallback and self.planner.llm is not None:
+                        first_error = last_error
+                        use_explicit = False
+                        sr.fallback_used = True
+                        attempts_allowed += 1
+                        logger.warning("%s step %d re-planning on the live page", tc.id, index)
+                        continue
                     break
 
         sr.screenshot = self._screenshot(page, tc.id, index, sr.status)
@@ -214,7 +303,11 @@ class TestExecutor:
                 "%s step %d action %d/%d started | %s",
                 tc.id, step_index, action_index, len(actions), action_name,
             )
-            action_result = self._perform(page, action, snapshot, tc.base_url)
+            try:
+                action_result = self._perform(page, action, snapshot, tc.base_url)
+            except Exception as exc:  # noqa: BLE001
+                exc.stp_action = action_name
+                raise
             result.actions_run.append(action_result)
             logger.info(
                 "%s step %d action %d/%d completed | %s",
@@ -222,6 +315,16 @@ class TestExecutor:
             )
 
     # ------------------------------------------------------------------ helpers
+    @staticmethod
+    def _classify(error):
+        """FAIL: the application did not behave as expected. ERROR: the step could not be carried out."""
+        if isinstance(error, AssertionError):
+            action = getattr(error, "stp_action", "")
+            if action in LOCATOR_ASSERTIONS and "not found" in str(error).lower():
+                return "ERROR"  # the selector matched nothing, which says nothing about the product
+            return "FAIL"
+        return "ERROR"
+
     def _snapshot(self, page):
         self._wait_for_page_ready(page, "before page snapshot")
         return page.evaluate(SNAPSHOT_JS)
@@ -245,12 +348,20 @@ class TestExecutor:
             return ""
         return path
 
-    @staticmethod
-    def _locator(page, a):
+    def _locator(self, page, a):
         if a.get("element_id") is not None:
             return page.locator(f'[data-agent-id="{int(a["element_id"])}"]').first
         if a.get("selector"):
-            return page.locator(a["selector"]).first
+            selector = expand_dates(a["selector"])
+            located = page.locator(selector)
+            if self.cfg.strict_selectors:
+                count = located.count()
+                if count > 1:
+                    raise ValueError(
+                        f"AMBIGUOUS_SELECTOR: '{selector}' matches {count} elements; narrow it to one "
+                        "element, for example by scoping it to the row that contains the item's title"
+                    )
+            return located.first
         raise ValueError(f"Action '{a.get('action')}' needs element_id or selector")
 
     @staticmethod
@@ -270,6 +381,7 @@ class TestExecutor:
             url = expand_env(a["url"])
             if base_url and not re.match(r"^[a-z]+:", url):
                 url = urljoin(base_url, url)
+            ensure_same_host(url, base_url)
             page.goto(url, wait_until="load", timeout=t)
             self._wait_for_page_ready(page, "after navigation")
             return f"Navigate to {url}"
@@ -289,7 +401,7 @@ class TestExecutor:
         if act == "fill":
             value = expand_env(a.get("value", ""))
             self._locator(page, a).fill(value)
-            shown = "********" if "${" in str(a.get("value", "")) else a.get("value", "")
+            shown = "********" if has_secret_placeholder(a.get("value", "")) else expand_dates(a.get("value", ""))
             return f"Fill '{self._label(snapshot, a)}' with '{shown}'"
 
         if act == "select_option":
@@ -313,27 +425,38 @@ class TestExecutor:
             return f"Press key {a['key']}"
 
         if act == "wait_for_text":
-            expect(page.get_by_text(a["text"]).first).to_be_visible(timeout=t)
+            expect(page.get_by_text(expand_dates(a["text"])).first).to_be_visible(timeout=t)
             return f"Wait for text '{a['text']}'"
 
         if act == "wait":
             page.wait_for_timeout(int(a.get("ms", 1000)))
             return f"Wait {a.get('ms', 1000)} ms"
 
+        if act == "assert_dialog_shown":
+            wanted = expand_dates(a["text"]).lower()
+            shown = getattr(self, "_dialogs", [])
+            if not any(wanted in message.lower() for message in shown):
+                raise AssertionError(f"Expected a dialog containing '{a['text']}'; dialogs shown: {shown or 'none'}")
+            return f"Verify a dialog containing '{a['text']}' was shown"
+
         if act == "assert_text_visible":
-            expect(page.get_by_text(a["text"]).first).to_be_visible(timeout=t)
+            expect(page.get_by_text(expand_dates(a["text"])).first).to_be_visible(timeout=t)
             return f"Verify text '{a['text']}' is visible"
 
         if act == "assert_text_absent":
-            expect(page.get_by_text(a["text"])).to_have_count(0, timeout=t)
+            # "absent" means not visible to a user: text kept in a hidden element does not count as present.
+            expect(page.get_by_text(expand_dates(a["text"])).locator("visible=true")).to_have_count(0, timeout=t)
             return f"Verify text '{a['text']}' is not present"
 
+        if act in ("assert_url_contains", "assert_title_contains") and not str(a.get("value") or "").strip():
+            raise ValueError(f"{act} needs a non-empty 'value'; assert on a real part of the {act.split('_')[1]} instead")
+
         if act == "assert_url_contains":
-            expect(page).to_have_url(re.compile(re.escape(a["value"])), timeout=t)
+            expect(page).to_have_url(re.compile(re.escape(expand_dates(a["value"]))), timeout=t)
             return f"Verify URL contains '{a['value']}'"
 
         if act == "assert_title_contains":
-            expect(page).to_have_title(re.compile(re.escape(a["value"]), re.I), timeout=t)
+            expect(page).to_have_title(re.compile(re.escape(expand_dates(a["value"])), re.I), timeout=t)
             return f"Verify page title contains '{a['value']}'"
 
         if act == "assert_element_visible":

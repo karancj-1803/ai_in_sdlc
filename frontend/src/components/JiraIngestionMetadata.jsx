@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { API_BASE_URL } from '../config';
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -95,7 +96,7 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact }) {
     return formatText(comment).trim();
   };
 
-  const baseURL = 'http://127.0.0.1:8000';
+  const baseURL = API_BASE_URL;
   const ticketId = payload['Ticket Id'] || payload.ticket_id || payload['ticket_id'] || 'N/A';
   const priority = payload.Priority || payload.priority || 'N/A';
   const summary = payload.Summary || payload.summary || 'N/A';

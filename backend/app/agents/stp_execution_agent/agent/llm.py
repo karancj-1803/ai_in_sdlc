@@ -13,6 +13,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Optional
 
+from app.agents.llm_retry import call_with_retry, is_transient_llm_error
+
 logger = logging.getLogger(__name__)
 
 
@@ -51,6 +53,10 @@ class LLMClient(ABC):
             "total_tokens": 0,
         }
 
+    def _call_model(self, system: str, prompt: str, model_override=None) -> Completion:
+        self._model_override = model_override  # the Gemini client uses it for the backup model
+        return self._complete(system, prompt)
+
     @abstractmethod
     def _complete(self, system: str, prompt: str) -> Completion:
         """Return the raw reply and provider-reported token usage."""
@@ -60,7 +66,7 @@ class LLMClient(ABC):
         request = system + prompt
         request_chars = len(request)
         request_bytes = len(request.encode("utf-8"))
-        for attempt in range(1, self.max_attempts + 1):
+        for attempt in range(1, self.max_attempts + 1):  # attempts here are for unreadable JSON only
             wait = self.min_interval_sec - (time.time() - self._last_call)
             if wait > 0:
                 time.sleep(wait)
@@ -73,7 +79,8 @@ class LLMClient(ABC):
             completion = None
             try:
                 self._last_call = time.time()
-                completion = self._complete(system, prompt)
+                # A busy provider is waited out (and a backup model tried) by the shared helper.
+                completion = call_with_retry(lambda model: self._call_model(system, prompt, model), "STP Execution Agent")
                 self._record_usage(completion)
                 logger.info(
                     "LLM call %d response | %s | input_tokens=%s | output_tokens=%s | total_tokens=%s",
@@ -86,12 +93,12 @@ class LLMClient(ABC):
             except Exception as e:  # noqa: BLE001
                 last_err = e
                 msg = str(e).lower()
-                transient = any(k in msg for k in ("429", "quota", "rate", "503", "overloaded", "unavailable", "timeout"))
+                transient = is_transient_llm_error(e)  # still busy after every retry: stop here
                 bad_json = isinstance(e, json.JSONDecodeError)
-                if not (transient or bad_json) or attempt == self.max_attempts:
+                if transient or not bad_json or attempt == self.max_attempts:
                     logger.error("LLM call %d failed | %s | %s", call_number, context, str(e)[:200])
                     break
-                delay = min(10 * attempt, 40) if transient else 1
+                delay = 1
                 logger.warning(
                     "LLM call %d failed | %s | %s; retrying in %ds",
                     call_number, context, str(e)[:150], delay,
@@ -132,7 +139,7 @@ class GeminiClient(LLMClient):
         from google.genai import types
 
         resp = self._client.models.generate_content(
-            model=self.model,
+            model=getattr(self, "_model_override", None) or self.model,
             contents=prompt,
             config=types.GenerateContentConfig(
                 system_instruction=system,

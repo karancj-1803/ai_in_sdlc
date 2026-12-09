@@ -12,6 +12,7 @@ class TestStep:
     data: dict = field(default_factory=dict)
     expected: str = ""
     actions: Optional[list] = None  # optional hand-written actions: skips the LLM for this step
+    phase: str = ""  # "setup" for steps that only prepare the state the test needs, else "test"
 
 
 @dataclass
@@ -30,8 +31,11 @@ class StepResult:
     index: int
     description: str
     expected: str
-    status: str = "PASS"  # PASS | FAIL | SKIPPED
+    # PASS | FAIL (the application did not behave as expected) |
+    # ERROR (the step could not be carried out: element not found, blocked navigation, bad plan) | SKIPPED
+    status: str = "PASS"
     approach: str = ""  # LLM reasoning
+    fallback_used: bool = False  # explicit actions failed with ERROR and the planner re-planned on the live page
     actions_run: list = field(default_factory=list)  # human readable action log
     error: str = ""
     screenshot: str = ""

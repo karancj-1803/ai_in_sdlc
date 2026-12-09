@@ -210,7 +210,7 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
               </div>
               <div className="text-slate-600 text-[11px] dark:text-slate-300">
                 {artifactData ? (
-                  `${artifactData.passed_tests ?? 0} of ${artifactData.total_tests ?? 0} test scenarios passed; ${artifactData.failed_tests ?? 0} failed; ${artifactData.skipped_tests ?? 0} skipped. Status: ${artifactData.overall_status ?? 'PENDING'}.`
+                  `${artifactData.passed_tests ?? 0} of ${artifactData.total_tests ?? 0} test scenarios passed; ${artifactData.failed_tests ?? 0} failed; ${artifactData.errored_tests ?? 0} errored; ${artifactData.skipped_tests ?? 0} skipped. Status: ${artifactData.overall_status ?? 'PENDING'}.`
                 ) : 'Execution has not produced an artifact yet.'}
               </div>
             </div>

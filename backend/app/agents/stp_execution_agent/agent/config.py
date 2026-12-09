@@ -35,11 +35,14 @@ class Settings:
     model: str = field(default_factory=lambda: os.getenv("LLM_MODEL") or os.getenv("GOOGLE_MODEL") or "")
     min_interval_sec: float = field(default_factory=lambda: float(os.getenv("LLM_MIN_INTERVAL_SEC", "6")))
     headless: bool = field(default_factory=lambda: _bool("HEADLESS", True))
+    dialog_policy: str = field(default_factory=lambda: os.getenv("STP_DIALOG_POLICY", "accept"))
     step_timeout_ms: int = field(default_factory=lambda: int(os.getenv("STEP_TIMEOUT_MS", "10000")))
     network_idle_timeout_ms: int = field(default_factory=lambda: int(os.getenv("NETWORK_IDLE_TIMEOUT_MS", "3000")))
     max_retries: int = field(default_factory=lambda: int(os.getenv("MAX_RETRIES_PER_STEP", "2")))
     viewport_width: int = field(default_factory=lambda: int(os.getenv("VIEWPORT_WIDTH", "1366")))
     viewport_height: int = field(default_factory=lambda: int(os.getenv("VIEWPORT_HEIGHT", "768")))
+    strict_selectors: bool = field(default_factory=lambda: _bool("STP_STRICT_SELECTORS", True))
+    planner_fallback: bool = field(default_factory=lambda: _bool("STP_ENABLE_PLANNER_FALLBACK", True))
     output_dir: str = "output"
 
     def __post_init__(self):

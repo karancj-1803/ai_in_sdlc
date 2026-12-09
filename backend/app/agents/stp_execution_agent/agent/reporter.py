@@ -9,8 +9,8 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
-COLORS = {"PASS": "C6EFCE", "FAIL": "FFC7CE", "SKIPPED": "E7E6E6"}
-TEXT_COLORS = {"PASS": RGBColor(0x00, 0x61, 0x00), "FAIL": RGBColor(0x9C, 0x00, 0x06), "SKIPPED": RGBColor(0x59, 0x59, 0x59)}
+COLORS = {"PASS": "C6EFCE", "FAIL": "FFC7CE", "ERROR": "FFEB9C", "SKIPPED": "E7E6E6"}
+TEXT_COLORS = {"PASS": RGBColor(0x00, 0x61, 0x00), "FAIL": RGBColor(0x9C, 0x00, 0x06), "ERROR": RGBColor(0x9C, 0x57, 0x00), "SKIPPED": RGBColor(0x59, 0x59, 0x59)}
 
 
 def _shade(cell, hex_color):
@@ -54,14 +54,15 @@ def build_report(results, out_path, suite_name, provider, model, started, finish
 
     total = len(results)
     passed = sum(r.status == "PASS" for r in results)
-    failed = total - passed
+    failed = sum(r.status == "FAIL" for r in results)
+    errored = sum(r.status == "ERROR" for r in results)
     _kv_table(
         doc,
         [
             ("Executed on", started.strftime("%d %b %Y, %H:%M:%S")),
             ("Total duration", f"{(finished - started).total_seconds():.1f} s"),
             ("LLM", f"{provider} / {model}"),
-            ("Testcases", f"{total}  (Passed: {passed}, Failed: {failed})"),
+            ("Testcases", f"{total}  (Passed: {passed}, Failed: {failed}, Errored: {errored})"),
         ],
     )
 
@@ -101,6 +102,8 @@ def build_report(results, out_path, suite_name, provider, model, started, finish
                 rows.append(("Approach (LLM)", s.approach))
             if s.actions_run:
                 rows.append(("Actions executed", "\n".join(f"{n}. {a}" for n, a in enumerate(s.actions_run, 1))))
+            if s.fallback_used:
+                rows.append(("Note", "Planned actions could not be carried out; re-planned on the live page."))
             if s.attempts > 1:
                 rows.append(("Attempts", str(s.attempts)))
             if s.error:
