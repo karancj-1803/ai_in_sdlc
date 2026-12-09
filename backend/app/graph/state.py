@@ -39,8 +39,6 @@ class AgentState(TypedDict, total=False):
     review_feedback: Optional[Dict[str, Any]]
     stp_plan: Optional[Dict[str, Any]]
     stp_execution_report: Optional[Dict[str, Any]]
-    l3_approval_status: Optional[str]  # "PENDING", "APPROVED", "REJECTED"
-    l3_feedback: Optional[str]
     jira_closure_status: Optional[Dict[str, Any]]
     llm_usage: Optional[Dict[str, Any]]
     run_llm_usage: Optional[Dict[str, Any]]

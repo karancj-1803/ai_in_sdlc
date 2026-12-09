@@ -2,11 +2,12 @@ import argparse
 import json
 import os
 import re
+import time
 from copy import copy
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 from dotenv import load_dotenv
 from google import genai
@@ -54,6 +55,7 @@ class TestCase:
     precondition: str
     description: str
     expected_result: str
+    execution_steps: list[Dict[str, Any]] = field(default_factory=list)
     brs: str = ""
     use_case: str = ""
     vps: str = ""
@@ -85,6 +87,7 @@ def load_input_data(file_path):
                 precondition=tc["precondition"],
                 description=tc["description"],
                 expected_result=tc["expected_result"],
+                execution_steps=tc.get("execution_steps", []),
             )
         )
 
@@ -268,6 +271,36 @@ def validate_stp_data(data: Any) -> dict[str, Any]:
                 f"Test case {index} is missing required string fields: {', '.join(missing)}."
             )
 
+        execution_steps = test_case.get("execution_steps")
+        if not isinstance(execution_steps, list) or not execution_steps:
+            raise ValueError(f"Test case {index} must include a non-empty 'execution_steps' list.")
+
+        test_case["passed"] = ""
+        test_case["failed"] = ""
+        for step_index, step in enumerate(execution_steps, start=1):
+            if not isinstance(step, dict):
+                raise ValueError(f"Test case {index} execution step {step_index} must be an object.")
+            if not str(step.get("step") or "").strip():
+                raise ValueError(f"Test case {index} execution step {step_index} is missing 'step'.")
+
+            raw_actions = step.get("actions")
+            if raw_actions is None:
+                continue
+            if not isinstance(raw_actions, list):
+                raise ValueError(f"Test case {index} execution step {step_index} 'actions' must be a list.")
+
+            normalized_actions = [normalize_stp_action(action) for action in raw_actions]
+            step["actions"] = normalized_actions
+
+            expected = str(step.get("expected") or "").strip()
+            if expected:
+                has_assertion = any(action["action"].startswith("assert_") for action in normalized_actions)
+                if not has_assertion:
+                    raise ValueError(
+                        f"Test case {index} execution step {step_index} has an expected outcome "
+                        "but no assertion action."
+                    )
+
     return data
 
 
@@ -290,6 +323,11 @@ Do not invent BRs, Use Cases, VPs, TRs or RFCs.
 If they are not provided in the requirement, leave them blank.
 
 Each test case must have a unique TC number.
+For every test case, generate an `execution_steps` list containing concrete browser instructions.
+Each execution step must include `step` and `expected`; include `data` for values/placeholders and `actions` when a deterministic Playwright action is known.
+Use only these action names: goto, click, dblclick, hover, fill, select_option, check, uncheck, press, wait_for_text, wait, assert_text_visible, assert_text_absent, assert_url_contains, assert_title_contains, assert_element_visible, assert_value, assert_css.
+Every step with a non-empty `expected` must contain at least one assertion action. Navigation steps must include an assertion action for a visible application element.
+For CSS assertions, use `assert_css` with `selector`, `property`, and `value`.
 
 IMPORTANT:
 Return exactly ONE JSON OBJECT.
@@ -320,6 +358,20 @@ The JSON must have exactly this structure:
             "precondition": "string",
             "description": "string",
             "expected_result": "string",
+            "execution_steps": [
+                {{
+                    "step": "string",
+                    "data": {{
+                    }},
+                    "expected": "string",
+                    "actions": [
+                        {{
+                            "action": "goto",
+                            "url": "relative-or-absolute-url"
+                        }}
+                    ]
+                }}
+            ],
             "brs": "",
             "use_case": "",
             "vps": "",
@@ -339,20 +391,39 @@ REQUIREMENT:
 {requirement}
 """
 
+    max_retries = _get_retry_setting("STP_LLM_MAX_RETRIES", 3)
+    backoff_seconds = _get_retry_setting("STP_LLM_RETRY_BACKOFF_SECONDS", 1)
+    max_backoff_seconds = _get_retry_setting("STP_LLM_MAX_RETRY_BACKOFF_SECONDS", 30)
+
     client = _get_client()
+    response = None
+    validated = None
     try:
-        response = client.models.generate_content(
-            model='gemini-3.5-flash-lite',
-            contents=prompt,
-            config={"response_mime_type": "application/json"},
-        )
-        data = json.loads(response.text)
+        for attempt in range(max_retries + 1):
+            try:
+                response = client.models.generate_content(
+                    model=model,
+                    contents=prompt,
+                    config={"response_mime_type": "application/json"},
+                )
+                data = json.loads(response.text)
+                validated = validate_stp_data(data)
+                break
+            except Exception as exc:
+                if attempt >= max_retries or not _is_retryable_stp_error(exc):
+                    raise
+
+                delay = min(backoff_seconds * (2 ** attempt), max_backoff_seconds)
+                print(
+                    f"[STP Preparation Agent] Gemini attempt {attempt + 1} failed; "
+                    f"retrying in {delay}s: {exc}"
+                )
+                time.sleep(delay)
     finally:
         client.close()
 
-    validated = validate_stp_data(data)
     if with_usage:
-        usage = normalize_llm_usage(response, provider="google", model=model or "gemini-3.6-flash")
+        usage = normalize_llm_usage(response, provider="google", model=model)
         return validated, usage
     return validated
 
@@ -669,3 +740,111 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
         log_agent_terminal("stp_preparation", "error", ticket_id, error=error_message)
         log_agent_file("stp_preparation", "error", ticket_id, error=error_message)
         raise ValueError(error_message) from exc
+
+
+def _get_retry_setting(name: str, default: int, minimum: int = 0) -> int:
+    try:
+        return max(minimum, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _is_retryable_stp_error(error: Exception) -> bool:
+    status_code = getattr(error, "status_code", None)
+    if status_code is None:
+        status_code = getattr(getattr(error, "response", None), "status_code", None)
+
+    if status_code is not None:
+        try:
+            code = int(status_code)
+            if code == 429 or 500 <= code <= 599:
+                return True
+        except (TypeError, ValueError):
+            pass
+
+    if isinstance(error, (json.JSONDecodeError, ValueError)):
+        return True
+
+    transient_names = (
+        "deadline",
+        "timeout",
+        "timed out",
+        "too many requests",
+        "rate limit",
+        "resource exhausted",
+        "service unavailable",
+        "gateway timeout",
+        "internal server error",
+        "bad gateway",
+        "connection",
+        "temporar",
+    )
+    message = str(error).lower()
+    error_name = type(error).__name__.lower()
+    return any(marker in message or marker in error_name for marker in transient_names)
+
+STP_ACTION_ALIASES = {
+    "assertVisible": "assert_element_visible",
+    "assertCss": "assert_css",
+    "assertTextVisible": "assert_text_visible",
+    "assertTextAbsent": "assert_text_absent",
+    "assertUrlContains": "assert_url_contains",
+    "assertTitleContains": "assert_title_contains",
+    "assertValue": "assert_value",
+}
+
+STP_ACTION_NAMES = {
+    "goto",
+    "click",
+    "dblclick",
+    "hover",
+    "fill",
+    "select_option",
+    "check",
+    "uncheck",
+    "press",
+    "wait_for_text",
+    "wait",
+    "assert_text_visible",
+    "assert_text_absent",
+    "assert_url_contains",
+    "assert_title_contains",
+    "assert_element_visible",
+    "assert_value",
+    "assert_css",
+}
+
+
+def normalize_stp_action(action: Any) -> dict[str, Any]:
+    if not isinstance(action, dict):
+        raise ValueError("STP execution action must be an object.")
+
+    normalized = dict(action)
+    action_name = str(normalized.get("action") or "").strip()
+    action_name = STP_ACTION_ALIASES.get(action_name, action_name)
+    normalized["action"] = action_name
+
+    if action_name not in STP_ACTION_NAMES:
+        raise ValueError(f"Unsupported STP execution action '{action_name}'.")
+
+    if action_name in {"fill", "select_option"}:
+        if "value" not in normalized:
+            raise ValueError(f"STP action '{action_name}' requires 'value'.")
+    elif action_name in {"assert_text_visible", "assert_text_absent", "wait_for_text"}:
+        if not str(normalized.get("text") or "").strip():
+            raise ValueError(f"STP action '{action_name}' requires 'text'.")
+    elif action_name in {"assert_url_contains", "assert_title_contains", "assert_value"}:
+        if "value" not in normalized:
+            raise ValueError(f"STP action '{action_name}' requires 'value'.")
+    elif action_name in {"assert_element_visible", "click", "dblclick", "hover", "check", "uncheck"}:
+        if not normalized.get("element_id") and not normalized.get("selector"):
+            raise ValueError(f"STP action '{action_name}' requires 'element_id' or 'selector'.")
+    elif action_name == "assert_css":
+        if not normalized.get("element_id") and not normalized.get("selector"):
+            raise ValueError("STP action 'assert_css' requires 'element_id' or 'selector'.")
+        if not str(normalized.get("property") or "").strip():
+            raise ValueError("STP action 'assert_css' requires 'property'.")
+        if "value" not in normalized:
+            raise ValueError("STP action 'assert_css' requires 'value'.")
+
+    return normalized

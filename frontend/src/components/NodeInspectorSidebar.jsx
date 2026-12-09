@@ -206,10 +206,12 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
           {nodeId === 'stp_execution' && (
             <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg space-y-1 text-xs transition-all duration-300 ease-out dark:bg-emerald-950/30 dark:border-emerald-900/60">
               <div className="text-emerald-700 font-semibold flex items-center gap-1.5 dark:text-emerald-300">
-                <CheckSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Automated STP Pass Rate
+                <CheckSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Automated STP Result
               </div>
               <div className="text-slate-600 text-[11px] dark:text-slate-300">
-                3 of 3 Test Scenarios Passed (100% Coverage). Ready for L3 UAT Sign-off.
+                {artifactData ? (
+                  `${artifactData.passed_tests ?? 0} of ${artifactData.total_tests ?? 0} test scenarios passed; ${artifactData.failed_tests ?? 0} failed; ${artifactData.skipped_tests ?? 0} skipped. Status: ${artifactData.overall_status ?? 'PENDING'}.`
+                ) : 'Execution has not produced an artifact yet.'}
               </div>
             </div>
           )}
