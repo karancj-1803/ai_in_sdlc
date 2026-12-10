@@ -2,9 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, ArrowDown, Workflow, Loader2 } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
 import LandingStory from './LandingStory';
+import HeroDemoFlow from './HeroDemoFlow';
 
 const TICKET_KEY =/^[A-Za-z][A-Za-z0-9_]*-\d+$/;
 const MAX_TICKET_LENGTH = 40;
+// How long a "that is not a ticket key" warning stays before the form's usual hint returns.
+const WARNING_MS = 5000;
 
 // Accepts a bare key or a pasted Jira link ("…/browse/PROJ-123"); returns the upper-cased key,
 // or null when the text is not a ticket key at all.
@@ -20,6 +23,14 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const inputRef = useRef(null);
+  const warningTimer = useRef(null);
+  useEffect(() => () => clearTimeout(warningTimer.current), []);
+  // A typing slip is a warning, not a failure: show it briefly, then put the usual hint back.
+  const showWarning = (message) => {
+    clearTimeout(warningTimer.current);
+    setError(message);
+    warningTimer.current = setTimeout(() => setError(''), WARNING_MS);
+  };
   // Ready to type on desktop; on touch devices focusing would raise the keyboard over the page.
   useEffect(() => {
     if (window.matchMedia('(pointer: fine)').matches) inputRef.current?.focus({ preventScroll: true });
@@ -40,12 +51,13 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
     if (busy) return;
     const key = toTicketKey(ticketId);
     if (!key) {
-      setError(ticketId.trim()
+      showWarning(ticketId.trim()
         ? 'That is not a Jira ticket key. Use a key like PROJ-123.'
         : 'Enter a Jira ticket key, like PROJ-123.');
       inputRef.current?.focus();
       return;
     }
+    clearTimeout(warningTimer.current);
     setError('');
     setBusy(true);
     // The app resolves once the backend has answered. On success this page is replaced;
@@ -60,7 +72,7 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
 
   return (
     <div data-seen={seen ? '' : undefined} className="dotted-ground flex h-screen w-screen flex-col overflow-y-auto bg-bg text-fg">
-      <header className="mx-auto mt-4 flex w-full max-w-6xl shrink-0 items-center justify-between px-4 sm:px-6">
+      <header className="mx-auto mt-4 flex w-full max-w-6xl min-[1280px]:max-w-7xl min-[1600px]:max-w-[96rem] min-[2200px]:max-w-[120rem] shrink-0 items-center justify-between px-4 sm:px-6">
         <div className="flex items-center gap-2.5">
           <span className="flex h-8 w-8 items-center justify-center rounded-full border border-line bg-surface text-fg" aria-hidden="true">
             <Workflow size={16} />
@@ -72,30 +84,31 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-24 sm:px-6">
-        <section aria-labelledby="hero-title" className="relative flex min-h-[calc(100vh-5.5rem)] flex-col items-center justify-center pb-24 text-center">
+      <main className="mx-auto w-full max-w-6xl min-[1280px]:max-w-7xl min-[1600px]:max-w-[96rem] min-[2200px]:max-w-[120rem] flex-1 px-4 pb-24 sm:px-6">
+        <section aria-labelledby="hero-title" className="relative grid min-h-[calc(100vh-5.5rem)] content-center items-center gap-12 pb-24 text-center md:grid-cols-[minmax(0,1fr)_clamp(240px,min(23vw,40vh),480px)] md:gap-16 min-[1600px]:gap-28 md:text-left">
+          <div>
           <h1
             id="hero-title"
             style={{ "--i": 0 }}
-            className="anim-rise mx-auto max-w-4xl text-[clamp(2.05rem,6.4vw,4.9rem)] font-semibold leading-[1.02] tracking-[-0.035em]"
+            className="anim-rise mx-auto max-w-4xl min-[1600px]:max-w-5xl text-[clamp(2.05rem,5.2vw,6.5rem)] font-semibold leading-[1.02] tracking-[-0.035em] md:mx-0"
           >
-            Ship the fix.<br />Approve every step.
+            AI does the work.<br />You hold the gate.
           </h1>
-          <p style={{ "--i": 1 }} className="anim-rise mx-auto mt-6 max-w-xl text-base leading-relaxed text-fg-muted sm:text-lg">
+          <p style={{ "--i": 1 }} className="anim-rise mx-auto mt-6 max-w-xl text-base leading-relaxed text-fg-muted sm:text-lg md:mx-0 min-[1600px]:max-w-2xl min-[1600px]:text-xl">
             Eight AI agents work a Jira ticket from ingestion to closure. You approve each
             step before the next one runs.
           </p>
 
-          <form onSubmit={handleSubmit} noValidate style={{ "--i": 2 }} className="anim-rise mx-auto mt-9 max-w-xl">
+          <form onSubmit={handleSubmit} noValidate style={{ "--i": 2 }} className="anim-rise mx-auto mt-9 max-w-xl md:mx-0 min-[1600px]:max-w-2xl">
             <label htmlFor="ticket-id" className="sr-only">Jira ticket ID</label>
-            <div className={`flex flex-col gap-2 rounded-3xl border bg-surface p-1.5 min-[480px]:flex-row min-[480px]:items-center min-[480px]:rounded-fullshadow-raised transition-[border-color,box-shadow] focus-within:shadow-[0_0_0_3px_var(--accent-soft)] ${error ? 'border-danger' : 'border-line-strong focus-within:border-accent'}`}>
+            <div className={`flex flex-col gap-2 rounded-3xl border bg-surface min-[480px]:flex-row min-[480px]:items-center shadow-raised transition-[border-color,box-shadow] focus-within:shadow-[0_0_0_3px_var(--accent-soft)] p-2 ${error ? 'border-danger' : 'border-line-strong focus-within:border-accent'}`}>
               <input
                 ref={inputRef}
                 id="ticket-id"
                 type="text"
                 value={ticketId}
                 onChange={(e) => { setTicketId(e.target.value); if (error) setError(''); }}
-                placeholder="PROJ-123"
+                placeholder="Enter the Ticket ID"
                 maxLength={200}
                 inputMode="text"
                 autoCapitalize="characters"
@@ -111,7 +124,7 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
                 type="submit"
                 disabled={busy}
                 aria-busy={busy}
-                className="inline-flex h-11 w-full shrink-0 items-center justify-center gap-2 rounded-full min-[480px]:w-auto bg-accent-solid px-5 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover active:translate-y-px disabled:cursor-wait disabled:opacity-80"
+                className="inline-flex h-11 w-full shrink-0 items-center justify-center gap-2 rounded-2xl min-[480px]:w-auto bg-accent-solid px-5 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover active:translate-y-px disabled:cursor-wait disabled:opacity-80"
               >
                 {busy ? 'Starting…' : 'Start run'}
                 {busy
@@ -127,6 +140,10 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
               </p>
             )}
           </form>
+          </div>
+          <div style={{ "--i": 3 }} className="anim-rise">
+            <HeroDemoFlow />
+          </div>
           <button
             type="button"
             onClick={() => document.getElementById('story-title')?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })}

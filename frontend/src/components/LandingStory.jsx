@@ -109,7 +109,7 @@ const LandingStory = ({ onStart }) => (
 
     <ol className="mt-16 space-y-20 sm:mt-24 sm:space-y-28 lg:space-y-36">
       {STORY.map(({ id, name, Panel, body, points, conditional }, index) => (
-        <li key={id} className="grid grid-cols-1 items-center gap-8 lg:grid-cols-2 lg:gap-16 [&>*]:min-w-0">
+        <li key={id} id={`agent-${id}`} tabIndex={-1} className="grid scroll-mt-8 grid-cols-1 items-center gap-8 outline-none lg:grid-cols-2 lg:gap-16 [&>*]:min-w-0">
           <div className={`mx-auto w-full max-w-lg text-left ${index % 2 ? 'lg:order-2' : ''}`}>
             <h3 className="flex flex-wrap items-center gap-x-3 gap-y-2 text-3xl font-semibold leading-tight tracking-[-0.02em] text-fg sm:text-4xl">
               {name}
