@@ -126,7 +126,7 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
       aria-label="Agent details"
       inert={!isVisible}
       onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented && !isEditingArtifact) onClose(); }}
-      className={`absolute inset-x-2 bottom-2 top-[32%] z-30 overflow-hidden xl:inset-x-auto xl:bottom-3 xl:right-3 xl:top-3 xl:w-96 ${isVisible ? 'pointer-events-auto' : 'pointer-events-none'}`}
+      className={`absolute inset-x-2 bottom-2 top-[32%] z-30 overflow-hidden rounded-2xl xl:inset-x-auto xl:bottom-3 xl:right-3 xl:top-3 xl:w-96 ${isVisible ? 'pointer-events-auto' : 'pointer-events-none'}`}
     >
       <div className={`flex h-full w-full transform-gpu flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-overlay transition-transform duration-300 ease-out ${isVisible ? 'translate-x-0 translate-y-0' : 'translate-y-[110%] xl:translate-y-0 xl:translate-x-[110%]'}`}>
         <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
@@ -158,8 +158,6 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
 
         <div key={nodeId} className="anim-fade flex-1 space-y-3 overflow-y-auto bg-bg p-3">
           <div>
-            <h3 className="uppercase mb-3 px-1 text-xs font-semibold text-fg-subtle">Agent output</h3>
-
             {stepError && (
               <div role="alert" className="mb-3 rounded-lg border border-danger/30 bg-danger-soft p-3 text-xs text-danger">
                 <div className="mb-1 font-semibold">{nodeData.label.replace(/ Agent$/, '')} could not finish</div>
@@ -229,7 +227,8 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
             </div>
           )}
 
-          {(llmUsage || (nodeId === 'jira_closure' && graphState?.run_llm_usage)) && (
+          {/* Jira ingestion only reads the ticket; it makes no model call, so it has no usage to show. */}
+          {nodeId !== 'jira_ingestion' && (llmUsage || (nodeId === 'jira_closure' && graphState?.run_llm_usage)) && (
             <LlmUsageSummary
               usage={
                 nodeId === 'jira_closure'

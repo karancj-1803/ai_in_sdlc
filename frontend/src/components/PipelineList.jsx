@@ -1,9 +1,10 @@
+import PauseBars from './PauseBars';
 import ElapsedTimer from './ElapsedTimer';
 import React, { useEffect, useRef } from 'react';
 import {
   Inbox, FileSearch, Code, GitPullRequest,
   ShieldCheck, ListChecks, PlayCircle, CheckCircle,
-  Check, Loader2, Hand, X, Minus, Lock, ChevronRight
+  Check, Loader2, X, Minus, Lock, ChevronRight
 } from 'lucide-react';
 
 const ICON_MAP = {
@@ -20,7 +21,7 @@ const ICON_MAP = {
 const STATUS = {
   COMPLETED: { text: 'Done', Badge: Check, tile: 'border-ok/60', badge: 'bg-ok text-surface', line: 'text-ok' },
   RUNNING: { text: 'Running', Badge: Loader2, spin: true, tile: 'border-run', badge: 'bg-run text-surface', line: 'text-run' },
-  PAUSED: { text: 'Needs approval', Badge: Hand, tile: 'border-accent-solid ring-4 ring-accent-solid/25', badge: 'bg-accent-solid text-on-accent', line: 'text-accent' },
+  PAUSED: { text: 'Needs approval', Badge: PauseBars, tile: 'border-accent-solid ring-4 ring-accent-solid/25', badge: 'bg-accent-solid text-on-accent', line: 'text-accent' },
   FAILED: { text: 'Failed', Badge: X, tile: 'border-danger', badge: 'bg-danger text-surface', line: 'text-danger' },
   SKIPPED: { text: 'Skipped', Badge: Minus, tile: 'border-dashed border-line-strong', badge: 'bg-fg-subtle text-surface', line: 'text-fg-subtle', dim: true },
   DISABLED: { text: 'Locked', Badge: Lock, tile: 'border-dashed border-line-strong', badge: 'bg-fg-subtle text-surface', line: 'text-fg-subtle', dim: true },

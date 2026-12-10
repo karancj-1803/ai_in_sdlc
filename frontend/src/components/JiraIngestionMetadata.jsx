@@ -3,6 +3,7 @@ import { Card, Sub } from './PanelKit';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { API_BASE_URL } from '../config';
+import AttachmentPreviewModal from './AttachmentPreviewModal';
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -197,14 +198,15 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact, onEditin
             </div>
           </div>
           {fileUrl && (
-            <a
-              href={fileUrl}
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
+              onClick={() => setExpandedAttachment({ ...attachment, fileUrl })}
+              aria-haspopup="dialog"
+              aria-label={`Preview ${attachment.filename}`}
               className="shrink-0 rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2"
             >
-              Open
-            </a>
+              Preview
+            </button>
           )}
         </div>
       </div>
@@ -233,7 +235,7 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact, onEditin
 
   return (
     <div className="space-y-3 text-fg">
-      <div className="sticky top-0 z-10 -mx-1 flex min-h-9 items-center justify-between gap-2 bg-bg px-1 py-1">
+      <div className={`-mx-1 flex min-h-9 items-center justify-between gap-2 px-1 py-1 `}>
         <span className="text-xs font-medium text-warn" role="status">{isEditing ? 'Unsaved edits. Save or cancel before approving.' : ''}</span>
         {!isEditing ? (
           <button
@@ -343,6 +345,9 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact, onEditin
       {attachments.length > 0 && (
         <Card title="Attachments">
           <div className="space-y-2">{attachments.map(renderAttachment)}</div>
+          {expandedAttachment && (
+            <AttachmentPreviewModal attachment={expandedAttachment} onClose={() => setExpandedAttachment(null)} />
+          )}
         </Card>
       )}
 

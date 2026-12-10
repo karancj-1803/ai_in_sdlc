@@ -23,7 +23,7 @@
   /* Coral = "a person needs to act here". Used for the approval moment and
      the primary action; everything else stays neutral. */
   --accent: #bd301a;          /* text, icons, focus on light grounds */
-  --accent-solid: #d93b1f;    /* filled pills; pair with --on-accent */
+  --accent-solid: #cf3519;    /* filled pills; pair with --on-accent (5.0:1 on white) */
   --accent-solid-hover: #c4321a;
   --on-accent: #ffffff;
   --accent-soft: #ffe8e2;

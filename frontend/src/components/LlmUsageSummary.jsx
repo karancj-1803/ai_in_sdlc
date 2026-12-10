@@ -11,8 +11,10 @@ export default function LlmUsageSummary({ usage, runUsage, isClosure = false }) 
   if (!usageValue) return null;
 
   const overall = isClosure ? (usageValue.overall || runUsage || usageValue) : usageValue;
+  // Jira ingestion makes no model call, so it never appears in the per-agent list.
   const byAgent = isClosure
-    ? (usageValue.by_agent || usageValue.byAgent || runUsage?.by_agent || runUsage?.byAgent || {})
+    ? Object.fromEntries(Object.entries(usageValue.by_agent || usageValue.byAgent || runUsage?.by_agent || runUsage?.byAgent || {})
+      .filter(([agentName]) => !/ingestion/i.test(agentName)))
     : {};
 
   const inputTokens = overall.input_tokens ?? overall.inputTokens ?? overall.prompt_tokens ?? overall.promptTokens ?? 0;

@@ -1,6 +1,7 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Card, Sub } from './PanelKit';
 import { API_BASE_URL } from '../config';
+import AttachmentPreviewModal from './AttachmentPreviewModal';
 
 const formatText = (value) => {
   if (value === null || value === undefined || value === '') return '—';
@@ -52,6 +53,11 @@ export default function STPPreparationMetadata({ data }) {
     return normalized || 'Workbook';
   }, [outputPath]);
   const workbookUrl = normalizeOutputFile(outputPath);
+  // Only generated .xlsx files can be read for the pop-up; anything else keeps just the download.
+  const sheetDataUrl = workbookUrl && /\.xlsx$/i.test(outputFileName)
+    ? `${API_BASE_URL}/stp-preview-data/${encodeURIComponent(outputFileName)}`
+    : null;
+  const [previewing, setPreviewing] = useState(false);
 
   return (
     <div className="space-y-3 text-fg">
@@ -65,6 +71,16 @@ export default function STPPreparationMetadata({ data }) {
 
         {workbookUrl && (
           <div className="mt-3 flex gap-2">
+            {sheetDataUrl && (
+              <button
+                type="button"
+                onClick={() => setPreviewing(true)}
+                aria-haspopup="dialog"
+                className="w-full rounded-full bg-fg px-3 py-2 text-center text-xs font-semibold text-bg hover:opacity-90"
+              >
+                Preview Workbook
+              </button>
+            )}
             <a
               href={workbookUrl}
               target="_blank"
@@ -75,6 +91,18 @@ export default function STPPreparationMetadata({ data }) {
               Download Workbook
             </a>
           </div>
+        )}
+        {previewing && sheetDataUrl && (
+          <AttachmentPreviewModal
+            attachment={{
+              filename: outputFileName,
+              fileType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              fileSize: '',
+              fileUrl: workbookUrl,
+              sheetDataUrl,
+            }}
+            onClose={() => setPreviewing(false)}
+          />
         )}
       </Card>
 

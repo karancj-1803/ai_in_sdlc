@@ -1,10 +1,11 @@
+import PauseBars from './PauseBars';
 import React, { memo } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import ElapsedTimer from './ElapsedTimer';
 import {
   Inbox, FileSearch, Code, GitPullRequest,
   ShieldCheck, ListChecks, PlayCircle, CheckCircle,
-  Check, Loader2, Hand, X, Minus, Lock
+  Check, Loader2, X, Minus, Lock
 } from 'lucide-react';
 
 const ICON_MAP = {
@@ -25,7 +26,7 @@ const SIDE = { left: Position.Left, right: Position.Right };
 const STATUS = {
   COMPLETED: { text: 'Done', Badge: Check, tile: 'border-ok/60', badge: 'bg-ok text-surface', line: 'text-ok' },
   RUNNING: { text: 'Running', Badge: Loader2, spin: true, tile: 'border-run anim-ring-run', badge: 'bg-run text-surface', line: 'text-run' },
-  PAUSED: { text: 'Needs approval', Badge: Hand, tile: 'border-accent-solid anim-ring-wait', badge: 'bg-accent-solid text-on-accent', line: 'text-accent' },
+  PAUSED: { text: 'Needs approval', Badge: PauseBars, tile: 'border-accent-solid anim-ring-wait', badge: 'bg-accent-solid text-on-accent', line: 'text-accent' },
   FAILED: { text: 'Failed', Badge: X, tile: 'border-danger', badge: 'bg-danger text-surface', line: 'text-danger' },
   SKIPPED: { text: 'Skipped', Badge: Minus, tile: 'border-dashed border-line-strong', badge: 'bg-fg-subtle text-surface', line: 'text-fg-subtle', dim: true },
   DISABLED: { text: 'Locked', Badge: Lock, tile: 'border-dashed border-line-strong', badge: 'bg-fg-subtle text-surface', line: 'text-fg-subtle', dim: true },
@@ -46,7 +47,7 @@ const AgentNodeCard = memo(({ data }) => {
       aria-label={`${data.label}: ${text}`}
       title={data.subtitle}
       style={{ '--i': ORDER[data.icon] ?? 0 }}
-      className={`anim-node relative flex w-56 items-center gap-3 rounded-2xl border-2 bg-surface p-2.5 pr-4 text-fg shadow-raised transition-[border-color,box-shadow] duration-200 hover:shadow-overlay ${tile}`}
+      className={`anim-node relative flex w-64 items-center gap-3 rounded-2xl border-2 bg-surface p-2.5 ${Badge ? 'pr-12' : 'pr-4'} text-fg shadow-raised transition-[border-color,box-shadow] duration-200 hover:shadow-overlay ${tile}`}
     >
       <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-surface-2">
         <IconComponent size={22} strokeWidth={1.7} aria-hidden="true" />
@@ -58,7 +59,7 @@ const AgentNodeCard = memo(({ data }) => {
       </div>
 
       {Badge && (
-        <span key={status} className={`anim-pop absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full border-2 border-bg ${badge}`}>
+        <span key={status} className={`anim-pop absolute inset-y-0 right-3 my-auto flex h-5 w-5 items-center justify-center rounded-full ${badge}`}>
           <Badge size={11} strokeWidth={3} className={spin ? 'animate-spin' : ''} aria-hidden="true" />
         </span>
       )}

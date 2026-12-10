@@ -1,5 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Card, Field, FieldGrid, Pill, Rows, Row, Stack, Empty } from './PanelKit';
+import { API_BASE_URL } from '../config';
+import AttachmentPreviewModal from './AttachmentPreviewModal';
 
 const RESULT_TONE = {
   PASS: ['ok', 'Pass'],
@@ -20,8 +22,21 @@ const formatDuration = (ms) => {
   return value < 1000 ? `${value} ms` : `${(value / 1000).toFixed(1)} s`;
 };
 
+const REPORT_FILE = 'Test_Execution_Report.docx';
+
+// The agent saves the report at <artifacts>/<ticket>/run_<timestamp>/Test_Execution_Report.docx and
+// reports that full path. The backend finds the file by ticket and run folder, never by a path.
+const reportRoute = (reportPath) => {
+  const parts = String(reportPath || '').split(/[\\/]/).filter(Boolean);
+  const [ticket, run, file] = parts.slice(-3);
+  if (!ticket || file !== REPORT_FILE || !/^run_\d{8}_\d{6}$/.test(run || '')) return null;
+  return `${API_BASE_URL}/stp-execution-report/${encodeURIComponent(ticket)}/${run}`;
+};
+
 export default function STPExecutionMetadata({ data }) {
   const report = data && typeof data === 'object' ? data : {};
+  const [previewing, setPreviewing] = useState(false);
+  const reportBase = reportRoute(report.report_path);
   const total = toNumber(report.total_tests);
   const passed = toNumber(report.passed_tests);
   const failed = toNumber(report.failed_tests);
@@ -60,6 +75,41 @@ export default function STPExecutionMetadata({ data }) {
           <Field label="Target" mono className="col-span-2">{report.base_url || '—'}</Field>
         </FieldGrid>
       </Card>
+
+      {reportBase && (
+        <Card title="Execution report">
+          <p className="break-all font-mono text-xs text-fg-muted">{REPORT_FILE}</p>
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => setPreviewing(true)}
+              aria-haspopup="dialog"
+              className="w-full rounded-full bg-fg px-3 py-2 text-center text-xs font-semibold text-bg hover:opacity-90"
+            >
+              Preview Report
+            </button>
+            <a
+              href={`${reportBase}/download`}
+              download
+              className="w-full rounded-full border border-line-strong bg-surface px-3 py-2 text-center text-xs font-semibold text-fg hover:bg-surface-2"
+            >
+              Download Report
+            </a>
+          </div>
+          {previewing && (
+            <AttachmentPreviewModal
+              attachment={{
+                filename: REPORT_FILE,
+                fileType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                fileSize: '',
+                fileUrl: `${reportBase}/download`,
+                documentDataUrl: `${reportBase}/preview`,
+              }}
+              onClose={() => setPreviewing(false)}
+            />
+          )}
+        </Card>
+      )}
 
       {errors.length > 0 && (
         <Card title="Errors">

@@ -1,48 +1,68 @@
-import React, { useEffect, useState } from 'react';
-import {
-  ArrowRight, Check, Workflow,
-  Inbox, FileSearch, Code, GitPullRequest, ShieldCheck, ListChecks, PlayCircle, CheckCircle
-} from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowRight, ArrowDown, Workflow, Loader2 } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
+import LandingStory from './LandingStory';
 
-// The eight agents in run order. Code development and review only run when
-// code analysis decides the ticket needs a code change.
-const STEPS = [
-  { name: 'Jira ingestion', Icon: Inbox },
-  { name: 'Jira analysis', Icon: FileSearch },
-  { name: 'Code analysis', Icon: Code },
-  { name: 'Code development', Icon: GitPullRequest, conditional: true },
-  { name: 'Code review', Icon: ShieldCheck, conditional: true },
-  { name: 'STP preparation', Icon: ListChecks },
-  { name: 'STP execution', Icon: PlayCircle },
-  { name: 'Jira closure', Icon: CheckCircle }
-];
+const TICKET_KEY =/^[A-Za-z][A-Za-z0-9_]*-\d+$/;
+const MAX_TICKET_LENGTH = 40;
 
-const Gate = ({ delay = 0 }) => (
-  <div className="relative mt-8 hidden h-px w-8 shrink-0 bg-line-strong sm:block sm:w-10" aria-hidden="true">
-    <span style={{ animationDelay: `${delay}ms` }} className="anim-pop absolute left-1/2 top-1/2 flex h-[18px] w-[18px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-accent-solid text-on-accent">
-      <Check size={11} strokeWidth={3} />
-    </span>
-  </div>
-);
+// Accepts a bare key or a pasted Jira link ("…/browse/PROJ-123"); returns the upper-cased key,
+// or null when the text is not a ticket key at all.
+const toTicketKey = (raw) => {
+  const text = (raw || '').trim();
+  const fromLink = text.match(/\/browse\/([A-Za-z][A-Za-z0-9_]*-\d+)/);
+  const candidate = fromLink ? fromLink[1] : text;
+  return candidate.length <= MAX_TICKET_LENGTH && TICKET_KEY.test(candidate) ? candidate.toUpperCase() : null;
+};
 
 const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
   const [ticketId, setTicketId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const inputRef = useRef(null);
+  // Ready to type on desktop; on touch devices focusing would raise the keyboard over the page.
+  useEffect(() => {
+    if (window.matchMedia('(pointer: fine)').matches) inputRef.current?.focus({ preventScroll: true });
+  }, []);
+  const focusField = () => {
+    const input = inputRef.current;
+    if (!input) return;
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    input.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
+    input.focus({ preventScroll: true });
+  };
   const [seen] = useState(() => sessionStorage.getItem('hero-seen') === '1');
   useEffect(() => { sessionStorage.setItem('hero-seen', '1'); }, []);
   const hitlMode = 'STEP_BY_STEP';
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!ticketId.trim()) return;
-    onStartWorkflow(ticketId.trim(), hitlMode);
+    if (busy) return;
+    const key = toTicketKey(ticketId);
+    if (!key) {
+      setError(ticketId.trim()
+        ? 'That is not a Jira ticket key. Use a key like PROJ-123.'
+        : 'Enter a Jira ticket key, like PROJ-123.');
+      inputRef.current?.focus();
+      return;
+    }
+    setError('');
+    setBusy(true);
+    // The app resolves once the backend has answered. On success this page is replaced;
+    // on failure it stays, with what the reviewer typed, so they can correct it.
+    const result = await onStartWorkflow(key, hitlMode);
+    if (result && result.ok === false) {
+      setBusy(false);
+      setError(result.message);
+      inputRef.current?.focus();
+    }
   };
 
   return (
     <div data-seen={seen ? '' : undefined} className="dotted-ground flex h-screen w-screen flex-col overflow-y-auto bg-bg text-fg">
-      <header className="sticky top-3 z-10 mx-auto mt-3 flex w-[min(68rem,calc(100%-1.5rem))] shrink-0 items-center justify-between rounded-full border border-line bg-surface px-3 py-2 shadow-raised">
+      <header className="mx-auto mt-4 flex w-full max-w-6xl shrink-0 items-center justify-between px-4 sm:px-6">
         <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent-solid text-on-accent" aria-hidden="true">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full border border-line bg-surface text-fg" aria-hidden="true">
             <Workflow size={16} />
           </span>
           <span className="uppercase text-xs font-semibold">AI SDLC Orchestrator</span>
@@ -52,8 +72,8 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-16 pt-14 sm:px-6 sm:pt-20">
-        <section aria-labelledby="hero-title" className="text-center">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-24 sm:px-6">
+        <section aria-labelledby="hero-title" className="relative flex min-h-[calc(100vh-5.5rem)] flex-col items-center justify-center pb-24 text-center">
           <h1
             id="hero-title"
             style={{ "--i": 0 }}
@@ -62,72 +82,62 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
             Ship the fix.<br />Approve every step.
           </h1>
           <p style={{ "--i": 1 }} className="anim-rise mx-auto mt-6 max-w-xl text-base leading-relaxed text-fg-muted sm:text-lg">
-            Eight AI agents take a Jira ticket from analysis to a tested patch. Each one stops
-            and waits for you before the next begins.
+            Eight AI agents work a Jira ticket from ingestion to closure. You approve each
+            step before the next one runs.
           </p>
 
-          <form onSubmit={handleSubmit} style={{ "--i": 2 }} className="anim-rise mx-auto mt-9 max-w-xl">
+          <form onSubmit={handleSubmit} noValidate style={{ "--i": 2 }} className="anim-rise mx-auto mt-9 max-w-xl">
             <label htmlFor="ticket-id" className="sr-only">Jira ticket ID</label>
-            <div className="flex items-center gap-2 rounded-full border border-line-strong bg-surface p-1.5 shadow-raised transition-[border-color,box-shadow] focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--accent-soft)]">
+            <div className={`flex flex-col gap-2 rounded-3xl border bg-surface p-1.5 min-[480px]:flex-row min-[480px]:items-center min-[480px]:rounded-fullshadow-raised transition-[border-color,box-shadow] focus-within:shadow-[0_0_0_3px_var(--accent-soft)] ${error ? 'border-danger' : 'border-line-strong focus-within:border-accent'}`}>
               <input
+                ref={inputRef}
                 id="ticket-id"
                 type="text"
                 value={ticketId}
-                onChange={(e) => setTicketId(e.target.value.toUpperCase())}
-                placeholder="Jira ticket, e.g. PROJ-123"
-                required
+                onChange={(e) => { setTicketId(e.target.value); if (error) setError(''); }}
+                placeholder="PROJ-123"
+                maxLength={200}
+                inputMode="text"
+                autoCapitalize="characters"
                 autoComplete="off"
                 spellCheck="false"
-                className="bare-field h-11 min-w-0 flex-1 bg-transparent pl-5 pr-2 font-mono text-base font-medium text-fg outline-none placeholder:font-sans placeholder:font-normal placeholder:text-fg-subtle"
+                disabled={busy}
+                aria-invalid={error ? 'true' : undefined}
+                aria-describedby={error ? 'ticket-error' : 'ticket-hint'}
+                style={{ textTransform: 'uppercase' }}
+                className="bare-field h-11 min-w-0 flex-1 bg-transparent pl-5 pr-2 font-mono text-base font-medium text-fg outline-none placeholder:font-sans placeholder:font-normal placeholder:normal-case placeholder:text-fg-subtle disabled:opacity-70"
               />
               <button
                 type="submit"
-                className="inline-flex h-11 shrink-0 items-center gap-2 rounded-full bg-accent-solid px-5 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover active:translate-y-px"
+                disabled={busy}
+                aria-busy={busy}
+                className="inline-flex h-11 w-full shrink-0 items-center justify-center gap-2 rounded-full min-[480px]:w-auto bg-accent-solid px-5 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover active:translate-y-px disabled:cursor-wait disabled:opacity-80"
               >
-                Start pipeline
-                <ArrowRight size={14} aria-hidden="true" />
+                {busy ? 'Starting…' : 'Start run'}
+                {busy
+                  ? <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  : <ArrowRight size={14} aria-hidden="true" />}
               </button>
             </div>
+            {error ? (
+              <p id="ticket-error" role="alert" className="mt-3 min-h-[2.5rem] px-2 text-sm text-danger">{error}</p>
+            ) : (
+              <p id="ticket-hint" className="mt-3 min-h-[2.5rem] px-2 text-sm text-fg-muted">
+                Paste a ticket key or Jira link. Starting only reads the ticket; nothing in Jira changes.
+              </p>
+            )}
           </form>
+          <button
+            type="button"
+            onClick={() => document.getElementById('story-title')?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })}
+            className="absolute bottom-4 left-1/2 inline-flex -translate-x-1/2 flex-col items-center gap-1 rounded-full px-4 py-2 text-sm text-fg-muted transition-colors hover:text-fg"
+          >
+            Scroll to see how the eight agents work
+            <ArrowDown size={16} aria-hidden="true" className="motion-safe:animate-bounce" />
+          </button>
         </section>
 
-        <section
-          aria-labelledby="stage-title"
-          style={{ "--i": 5 }}
-          className="mt-14 overflow-hidden anim-rise rounded-3xl border border-line bg-surface p-5 shadow-raised sm:mt-20 sm:p-7"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 id="stage-title" className="uppercase text-xs font-semibold text-fg">
-              What happens to your ticket
-            </h2>
-            <ul className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-              <li className="uppercase inline-flex items-center gap-2 rounded-full bg-surface-2 px-3 py-1">
-                <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-accent-solid text-on-accent" aria-hidden="true"><Check size={9} strokeWidth={3} /></span>
-                You approve
-              </li>
-              <li className="uppercase inline-flex items-center gap-2 rounded-full bg-surface-2 px-3 py-1">
-                <span className="h-3.5 w-3.5 rounded-md border border-dashed border-fg-subtle" aria-hidden="true" />
-                Only if code changes
-              </li>
-            </ul>
-          </div>
-
-          <ol className="mt-8 grid grid-cols-2 gap-x-3 gap-y-7 sm:flex sm:items-start sm:gap-0 sm:overflow-x-auto sm:pb-3">
-            {STEPS.map(({ name, Icon, conditional }, index) => (
-              <React.Fragment key={name}>
-                <li style={{ "--i": 6 + index }} className="anim-rise flex w-full flex-col sm:w-[5.5rem] sm:shrink-0 items-center gap-3 text-center">
-                  <span
-                    className={`flex h-16 w-16 items-center justify-center rounded-2xl text-fg transition-transform duration-200 hover:-translate-y-1 ${conditional ? 'border border-dashed border-line-strong bg-transparent' : 'border border-line bg-surface-2'}`}
-                  >
-                    <Icon size={24} strokeWidth={1.75} aria-hidden="true" />
-                  </span>
-                  <span className="uppercase text-xs leading-snug text-fg-muted">{name}</span>
-                </li>
-                {index < STEPS.length - 1 && <Gate delay={120 + index * 30} />}
-              </React.Fragment>
-            ))}
-          </ol>
-        </section>
+        <LandingStory onStart={focusField} />
       </main>
     </div>
   );

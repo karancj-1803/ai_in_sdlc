@@ -1,5 +1,5 @@
 import React from 'react';
-import { RotateCw, ArrowLeft, Hand, AlertTriangle } from 'lucide-react';
+import { RotateCw, ArrowLeft, Pause, AlertTriangle } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
 import CopyButton from './CopyButton';
 
@@ -62,7 +62,7 @@ const HeaderBar = ({
             onClick={onSelectAwaiting}
             className="inline-flex h-8 items-center gap-2 rounded-full bg-accent-solid px-3.5 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover"
           >
-            <Hand size={14} aria-hidden="true" />
+            <Pause size={14} fill="currentColor" aria-hidden="true" />
             Approve: {awaitingLabel.replace(/ Agent$/, '')}
           </button>
         )}
@@ -109,7 +109,7 @@ const HeaderBar = ({
           onClick={onSelectAwaiting}
           className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-full bg-accent-solid px-3 text-sm font-semibold text-on-accent"
         >
-          <Hand size={14} aria-hidden="true" />
+          <Pause size={14} fill="currentColor" aria-hidden="true" />
           <span className="truncate">Approve: {approveName}</span>
         </button>
       )}

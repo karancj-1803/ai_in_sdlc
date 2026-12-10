@@ -44,6 +44,11 @@ class STPExecutionOutput(BaseModel):
     errors: list[str] = Field(default_factory=list)
 
 
+def artifacts_root() -> Path:
+    """Where each run's report and screenshots are kept: <root>/<ticket>/run_<timestamp>/."""
+    return env_path("STP_ARTIFACTS_DIR", Path(__file__).resolve().parent / "artifacts")
+
+
 def _safe_name(value: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value)).strip("._")
     return safe or "UNKNOWN"
@@ -81,7 +86,7 @@ def run_stp_execution(
         for testcase in testcases:
             testcase.base_url = base_url
 
-        artifact_root = env_path("STP_ARTIFACTS_DIR", Path(__file__).resolve().parent / "artifacts")
+        artifact_root = artifacts_root()
         run_dir = artifact_root / _safe_name(ticket_id) / datetime.datetime.now().strftime("run_%Y%m%d_%H%M%S")
         run_dir.mkdir(parents=True, exist_ok=True)
 

@@ -486,17 +486,26 @@ export default function App() {
 
     const startMatch = INITIAL_NODES.find((n) => n.id === startNode);
 
-    setTicketId(cleanTicketId);
-    setHasStarted(true);
-    setIsWorkflowRunning(true);
-    setCurrentRunningNode(startNode);
-    setNodes(INITIAL_NODES);
-    setSelectedNode(startMatch || null);
-    setGraphState(startState);
-    syncNodesWithState(startState, [startNode]);
+    // From the landing page the screen only changes once the backend answers, so a failure
+    // can be shown beside the field the reviewer typed in, with their input still there.
+    // A restart from the canvas keeps the immediate "running" state.
+    const fromLanding = !hasStarted;
+    const enterRun = () => {
+      setTicketId(cleanTicketId);
+      setHasStarted(true);
+      setCurrentRunningNode(startNode);
+      setNodes(INITIAL_NODES);
+      setSelectedNode(startMatch || null);
+      setGraphState(startState);
+      syncNodesWithState(startState, [startNode]);
+    };
+    if (!fromLanding) {
+      enterRun();
+      setIsWorkflowRunning(true);
+    }
 
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/${cleanTicketId}`, {
+      const res = await fetch(`${API_BASE_URL}/api/v1/${encodeURIComponent(cleanTicketId)}`, {
         method: 'GET'
       });
       const data = await res.json();
@@ -518,12 +527,16 @@ export default function App() {
 
       if (hasWorkflowFailure(data)) {
         console.error('Workflow returned a Jira failure state:', data?.error || data);
+        if (fromLanding) {
+          return { ok: false, message: `Ticket ${cleanTicketId} could not be found or is not accessible. Check the ID and try again.` };
+        }
         showFriendlyError('ticket_not_found');
         setGraphState(finalizedData);
         syncNodesWithState(finalizedData, finalizedData.next_nodes || []);
-        return;
+        return undefined;
       }
 
+      if (fromLanding) enterRun();
       setGraphState(finalizedData);
       syncNodesWithState(finalizedData, finalizedData.next_nodes || []);
 
@@ -534,9 +547,14 @@ export default function App() {
           setCurrentRunningNode(finalizedData.current_step);
         }
       }
+      return { ok: true };
     } catch (err) {
       console.error('Failed to trigger workflow:', err);
+      if (fromLanding) {
+        return { ok: false, message: describeError(err) || 'The workflow could not be started. Check the ticket ID and try again.' };
+      }
       showFriendlyError('start', describeError(err));
+      return undefined;
     } finally {
       setCurrentRunningNode(null);
       setIsWorkflowRunning(false);

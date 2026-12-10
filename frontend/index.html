@@ -5,6 +5,17 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AI SDLC Orchestrator</title>
+    <script>
+      // Set the theme class before first paint so a returning dark-theme user never sees a light flash.
+      // Mirrors the initial-theme rule in App.jsx: saved choice, else the system setting (dark by default).
+      (function () {
+        try {
+          var saved = localStorage.getItem('theme');
+          var light = saved ? saved === 'light' : window.matchMedia('(prefers-color-scheme: light)').matches;
+          document.documentElement.classList.toggle('dark', !light);
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

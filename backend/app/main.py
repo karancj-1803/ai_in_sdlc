@@ -1,8 +1,9 @@
 import os
+import re
 from pathlib import Path
 from typing import Dict, List, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -14,6 +15,9 @@ from app.graph.state import AgentState
 from app.graph.workflow import build_sdlc_graph, normalize_human_decision
 from app.utils import configure_terminal_logging, reset_ticket_log_file
 from app.env_config import env_path, env_str
+from app.workbook_preview import read_workbook
+from app.report_preview import docx_blocks, docx_image
+from app.agents.stp_execution_agent.stp_execution import artifacts_root
 
 from app.agents.jira_analysis import run_jira_analysis
 from app.agents.code_development import CodingAgent, PatchProposal
@@ -87,6 +91,68 @@ async def serve_stp_output(filename: str):
         filename=target_path.name,
         headers={"Content-Disposition": f'attachment; filename="{target_path.name}"'},
     )
+
+
+@app.get("/stp-preview-data/{filename}")
+def stp_workbook_data(filename: str):
+    """The workbook's sheets as rows, for the in-app preview pop-up."""
+    target_path = _validated_stp_file(filename)
+    try:
+        return read_workbook(target_path)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="This workbook could not be read.") from exc
+
+
+EXECUTION_REPORT_FILE = "Test_Execution_Report.docx"
+_REPORT_TICKET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_REPORT_RUN = re.compile(r"^run_\d{8}_\d{6}$")
+
+
+def _validated_execution_report(ticket_id: str, run_id: str) -> Path:
+    """The report for one STP execution run, found by ticket and run folder name, never by a path."""
+    if not _REPORT_TICKET.match(ticket_id) or not _REPORT_RUN.match(run_id):
+        raise HTTPException(status_code=400, detail="Not a valid execution report location.")
+
+    root = artifacts_root().resolve()
+    target_path = (root / ticket_id / run_id / EXECUTION_REPORT_FILE).resolve()
+    if root not in target_path.parents or not target_path.is_file():
+        raise HTTPException(status_code=404, detail="Execution report not found.")
+
+    return target_path
+
+
+@app.get("/stp-execution-report/{ticket_id}/{run_id}/download")
+def download_execution_report(ticket_id: str, run_id: str):
+    target_path = _validated_execution_report(ticket_id, run_id)
+    return FileResponse(
+        path=str(target_path),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        filename=f"{ticket_id}_{run_id}_{EXECUTION_REPORT_FILE}",
+    )
+
+
+@app.get("/stp-execution-report/{ticket_id}/{run_id}/preview")
+def preview_execution_report(ticket_id: str, run_id: str):
+    """The report's text and tables as blocks, for the in-app preview pop-up."""
+    target_path = _validated_execution_report(ticket_id, run_id)
+    try:
+        return docx_blocks(target_path)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="This report could not be read.") from exc
+
+
+@app.get("/stp-execution-report/{ticket_id}/{run_id}/image/{index}")
+def execution_report_image(ticket_id: str, run_id: str, index: int):
+    """One screenshot from the report; a finished run's report never changes, so browsers may keep it."""
+    target_path = _validated_execution_report(ticket_id, run_id)
+    try:
+        found = docx_image(target_path, index) if index >= 0 else None
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="This report could not be read.") from exc
+    if found is None:
+        raise HTTPException(status_code=404, detail="Screenshot not found.")
+    content, content_type = found
+    return Response(content=content, media_type=content_type, headers={"Cache-Control": "public, max-age=3600"})
 
 
 @app.get("/stp-preview/{filename}")

@@ -6,7 +6,7 @@ export default function TaskForm({ onAdd }) {
 
   function submit(event) {
     event.preventDefault()
-    onAdd(title, dueDate) // DUM-32 fix
+    onAdd(title, null) 
     setTitle('')
     setDueDate('')
   }

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Card, Sub } from './PanelKit';
+import ThemedSelect from './ThemedSelect';
 
 const formatText = (value) => {
   if (value === null || value === undefined || value === '') return '—';
@@ -29,58 +30,69 @@ const textToList = (value) => value.split('\n').map((item) => item.trim()).filte
 
 const DetailRow = ({ label, value }) => <Sub label={label} value={value} />;
 
-const Section = Card;
-
-const TextBlock = ({ title, value }) => (
-  <Section title={title}>
-    <p className="whitespace-pre-wrap text-sm leading-relaxed text-fg">{formatText(value)}</p>
-  </Section>
+// A main section is a Card (titled header row). Inside it, each subsection has a small muted
+// heading and its content below in body text, so heading and content never look alike.
+const Section = ({ title, children }) => (
+  <Card title={title}>
+    <div className="divide-y divide-line">{children}</div>
+  </Card>
 );
 
-const ListBlock = ({ title, items }) => {
+const Subsection = ({ title, children }) => (
+  <div className="py-4 first:pt-0 last:pb-0">
+    <h5 className="text-xs font-semibold uppercase tracking-wider text-fg-muted">{title}</h5>
+    <div className="mt-2 text-sm leading-relaxed text-fg">{children}</div>
+  </div>
+);
+
+const TextValue = ({ value }) => {
+  const text = formatText(value);
+  return text === '—'
+    ? <p className="text-fg-subtle">Not provided</p>
+    : <p className="whitespace-pre-wrap break-words">{text}</p>;
+};
+
+const ListValue = ({ items }) => {
   const list = normalizeList(items);
+  if (!list.length) return <p className="text-fg-subtle">None</p>;
   return (
-    <Section title={title}>
-      {list.length > 0 ? (
-        <ul className="space-y-2 text-sm text-fg">
-          {list.map((item, index) => (
-            <li key={`${title}-${index}`} className="flex gap-2.5 break-words whitespace-pre-wrap leading-relaxed">
-              <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-line-strong" aria-hidden="true" />
-              <span>{formatText(item)}</span>
-            </li>
-          ))}
-        </ul>
-      ) : <p className="text-sm text-fg-subtle">—</p>}
-    </Section>
+    <ul className="space-y-2">
+      {list.map((item, index) => (
+        <li key={index} className="flex gap-2.5 break-words whitespace-pre-wrap">
+          <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-line-strong" aria-hidden="true" />
+          <span>{formatText(item)}</span>
+        </li>
+      ))}
+    </ul>
   );
 };
 
-// Collapsible group for the supporting evidence: the decision summary stays open at the
-// top, and the reviewer opens only what they need to check.
-const Group = ({ title, count, children }) => (
-  <details className="group rounded-xl border border-line bg-surface shadow-card">
-    <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm font-semibold text-fg hover:bg-surface-2 [&::-webkit-details-marker]:hidden">
-      <span>{title}</span>
-      <span className="flex items-center gap-2 text-xs font-medium text-fg-subtle">
-        {count > 0 && <span className="tabular-nums">{count}</span>}
-        <span aria-hidden="true" className="transition-transform group-open:rotate-90">›</span>
-      </span>
-    </summary>
-    <div className="space-y-3 border-t border-line bg-bg p-3">{children}</div>
-  </details>
-);
+const fieldClass = 'w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm leading-relaxed text-fg outline-none transition-colors placeholder:text-fg-subtle hover:border-fg-subtle focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]';
 
-const EditTextBlock = ({ title, value, onChange, rows = 4 }) => (
+// Short values get a single-line input; longer prose and lists get an area that grows with its text.
+const EditTextBlock = ({ title, value, onChange, single = false }) => (
   <label className="block">
-    <span className="mb-2 block text-xs font-medium text-fg-muted">{title}</span>
-    <textarea
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-      rows={rows}
-      className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none focus:border-accent"
-    />
+    <span className="mb-1.5 block text-xs font-semibold text-fg-muted">{title}</span>
+    {single ? (
+      <input type="text" value={value} onChange={(event) => onChange(event.target.value)} className={`${fieldClass} h-10`} />
+    ) : (
+      <textarea
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+       
+        className={`${fieldClass} field-sizing-content min-h-[2.5rem] resize-none`}
+      />
+    )}
   </label>
 );
+
+const CONFIDENCE_LEVELS = ['High', 'Medium', 'Low'];
+const matchLevel = (current) => CONFIDENCE_LEVELS.find((l) => l.toLowerCase() === String(current || '').toLowerCase()) || current || 'Medium';
+const confidenceOptions = (current) => {
+  const level = matchLevel(current);
+  const levels = CONFIDENCE_LEVELS.includes(level) ? CONFIDENCE_LEVELS : [...CONFIDENCE_LEVELS, level];
+  return levels.map((item) => ({ value: item, label: item }));
+};
 
 export default function JiraAnalysisMetadata({ data, onUpdateArtifact, onEditingChange }) {
   const payload = data && typeof data === 'object'
@@ -236,7 +248,7 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact, onEditing
 
   return (
     <div className="space-y-3 text-fg">
-      <div className="sticky top-0 z-10 -mx-1 flex min-h-9 items-center justify-between gap-2 bg-bg px-1 py-1">
+      <div className={`-mx-1 flex min-h-9 items-center justify-between gap-2 px-1 py-1 `}>
         <span className="text-xs font-medium text-warn" role="status">{isEditing ? 'Unsaved edits. Save or cancel before approving.' : ''}</span>
         {!isEditing ? (
           <button type="button" onClick={() => { syncDraft(); setIsEditing(true); }} className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2">
@@ -255,13 +267,12 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact, onEditing
       <div className="grid grid-cols-2 gap-x-4 gap-y-3">
         <DetailRow label="Ticket ID" value={ticketId} />
         {isEditing ? (
-          <label className="block">
-            <span className="mb-1 block text-xs font-medium text-fg-muted">Issue Scope</span>
-            <select value={draft.issueScope} onChange={(event) => updateDraft('issueScope', event.target.value)} className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none focus:border-accent">
-              <option value="application">Application</option>
-              <option value="external">External</option>
-            </select>
-          </label>
+          <ThemedSelect
+            label="Issue scope"
+            value={draft.issueScope}
+            onChange={(next) => updateDraft('issueScope', next)}
+            options={[{ value: 'application', label: 'Application' }, { value: 'external', label: 'External' }]}
+          />
         ) : <DetailRow label="Issue scope" value={toTitleCase(issueScope)} />}
       </div>
       </Card>
@@ -269,24 +280,28 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact, onEditing
 
       {isEditing ? (
         <div className="space-y-3">
-          <label className="block rounded-xl border border-line bg-surface p-4 shadow-card">
-            <span className="mb-2 block text-xs font-medium text-fg-muted">Route</span>
-            <select value={draft.route} onChange={(event) => updateDraft('route', event.target.value)} className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none focus:border-accent">
-              <option value="code_analysis">Code Analysis</option>
-              <option value="jira_closure">Jira Closure</option>
-            </select>
-          </label>
+          <ThemedSelect
+            label="Route"
+            value={draft.route}
+            onChange={(next) => updateDraft('route', next)}
+            options={[{ value: 'code_analysis', label: 'Code analysis' }, { value: 'jira_closure', label: 'Jira closure' }]}
+          />
           <EditTextBlock title="Decision reason" value={draft.decisionReason} onChange={(value) => updateDraft('decisionReason', value)} />
           <EditTextBlock title="Reported problem" value={draft.reportedProblem} onChange={(value) => updateDraft('reportedProblem', value)} />
-          <EditTextBlock title="Affected area" value={draft.affectedArea} onChange={(value) => updateDraft('affectedArea', value)} />
+          <EditTextBlock single title="Affected area" value={draft.affectedArea} onChange={(value) => updateDraft('affectedArea', value)} />
           <EditTextBlock title="Business impact" value={draft.businessImpact} onChange={(value) => updateDraft('businessImpact', value)} />
-          <EditTextBlock title="Actual output" value={draft.actualOutput} onChange={(value) => updateDraft('actualOutput', value)} />
-          <EditTextBlock title="Expected output" value={draft.expectedOutput} onChange={(value) => updateDraft('expectedOutput', value)} />
+          <EditTextBlock single title="Actual output" value={draft.actualOutput} onChange={(value) => updateDraft('actualOutput', value)} />
+          <EditTextBlock single title="Expected output" value={draft.expectedOutput} onChange={(value) => updateDraft('expectedOutput', value)} />
           <EditTextBlock title="Observed symptoms (one per line)" value={draft.observedSymptoms} onChange={(value) => updateDraft('observedSymptoms', value)} />
           <EditTextBlock title="Evidence & observations (one per line)" value={draft.observations} onChange={(value) => updateDraft('observations', value)} />
           <EditTextBlock title="Missing information (one per line)" value={draft.missingInformation} onChange={(value) => updateDraft('missingInformation', value)} />
           <EditTextBlock title="Likely root cause" value={draft.likelyRootCause} onChange={(value) => updateDraft('likelyRootCause', value)} />
-          <EditTextBlock title="Confidence level" value={draft.rootConfidence} onChange={(value) => updateDraft('rootConfidence', value)} rows={2} />
+          <ThemedSelect
+            label="Confidence level"
+            value={matchLevel(draft.rootConfidence)}
+            onChange={(next) => updateDraft('rootConfidence', next)}
+            options={confidenceOptions(draft.rootConfidence)}
+          />
           <EditTextBlock title="Confidence explanation" value={draft.rootConfidenceExplanation} onChange={(value) => updateDraft('rootConfidenceExplanation', value)} />
           <EditTextBlock title="Supporting evidence (one per line)" value={draft.supportingEvidence} onChange={(value) => updateDraft('supportingEvidence', value)} />
           <EditTextBlock title="Alternative hypotheses (one per line)" value={draft.alternativeHypotheses} onChange={(value) => updateDraft('alternativeHypotheses', value)} />
@@ -296,62 +311,59 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact, onEditing
           <EditTextBlock title="Validation steps (one per line)" value={draft.validationSteps} onChange={(value) => updateDraft('validationSteps', value)} />
           <EditTextBlock title="Expected results (one per line)" value={draft.expectedResults} onChange={(value) => updateDraft('expectedResults', value)} />
           <EditTextBlock title="Regression checks (one per line)" value={draft.regressionChecks} onChange={(value) => updateDraft('regressionChecks', value)} />
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={handleSave} className="rounded-full bg-fg px-4 py-1.5 text-sm font-medium text-bg hover:opacity-90">Save</button>
+            <button type="button" onClick={() => { syncDraft(); setIsEditing(false); }} className="rounded-full border border-line-strong bg-surface px-4 py-1.5 text-sm font-medium text-fg hover:bg-surface-2">Cancel</button>
+          </div>
         </div>
       ) : (
         <>
-          <Card title="For your decision">
-            <div className="space-y-4">
-              <Sub label="Next step if approved" value={route === 'jira_closure' ? 'Skip code work and go to Jira Closure' : 'Continue to Code Analysis'} />
-              <Sub label="Recommended fix" value={primaryRecommendation} />
-              <Sub label="Most likely root cause" value={likelyRootCause} />
-              <div className="grid grid-cols-2 gap-x-4">
-                <Sub label="Confidence" value={rootConfidence} />
-                <Sub label="Issue scope" value={toTitleCase(issueScope)} />
-              </div>
-              <Sub label="Risks" value={risks} />
-              <Sub label="Why this route" value={decisionReason} />
-            </div>
-          </Card>
+          <Section title="Decision">
+            <Subsection title="Next step if approved">
+              <TextValue value={route === 'jira_closure' ? 'Skip code work and go to Jira Closure' : 'Continue to Code Analysis'} />
+            </Subsection>
+            <Subsection title="Recommended fix"><TextValue value={primaryRecommendation} /></Subsection>
+            <Subsection title="Most likely root cause"><TextValue value={likelyRootCause} /></Subsection>
+            <Subsection title="Confidence"><TextValue value={rootConfidence} /></Subsection>
+            <Subsection title="Issue scope"><TextValue value={toTitleCase(issueScope)} /></Subsection>
+            <Subsection title="Why this route"><TextValue value={decisionReason} /></Subsection>
+            <Subsection title="Risks"><ListValue items={risks} /></Subsection>
+          </Section>
 
-          <Group title="Problem" count={0}>
-            <TextBlock title="Reported problem" value={reportedProblem} />
-            <Card title="Problem context">
-              <div className="space-y-4">
-                <Sub label="Affected area" value={affectedArea} />
-                <Sub label="Business impact" value={businessImpact} />
-                <Sub label="Actual output" value={actualOutput} />
-                <Sub label="Expected output" value={expectedOutput} />
-              </div>
-            </Card>
-          </Group>
-          <Group title="Evidence" count={observedSymptoms.length + observations.length + missingInformation.length}>
-            <ListBlock title="Observed symptoms" items={observedSymptoms} />
-            <ListBlock title="Evidence & observations" items={observations} />
-            <ListBlock title="Missing information" items={missingInformation} />
-          </Group>
-          <Group title="Root cause detail" count={supportingEvidence.length + alternativeHypotheses.length}>
-            <Card title="Confidence">
-              <Sub label="Confidence explanation" value={rootConfidenceExplanation} />
-            </Card>
-            <ListBlock title="Supporting evidence" items={supportingEvidence} />
-            <ListBlock title="Alternative hypotheses" items={alternativeHypotheses} />
-          </Group>
-          <Group title="Alternative actions" count={alternativeActions.length}>
-            <ListBlock title="Alternative actions" items={alternativeActions} />
-          </Group>
-          <Group title="Verification plan" count={validationSteps.length + expectedResults.length + regressionChecks.length}>
-            <Card title="Validation strategy">
-              <div className="space-y-4">
-                <Sub label="Validation steps" value={validationSteps} />
-                <Sub label="Expected results" value={expectedResults} />
-                <Sub label="Regression checks" value={regressionChecks} />
-              </div>
-            </Card>
-          </Group>
-          <Group title="Documentation" count={relevantPages.length + keyFindings.length}>
-            <ListBlock title="Relevant pages" items={relevantPages} />
-            <ListBlock title="Key findings" items={keyFindings} />
-          </Group>
+          <Section title="Problem">
+            <Subsection title="Reported problem"><TextValue value={reportedProblem} /></Subsection>
+            <Subsection title="Affected area"><TextValue value={affectedArea} /></Subsection>
+            <Subsection title="Business impact"><TextValue value={businessImpact} /></Subsection>
+            <Subsection title="Actual output"><TextValue value={actualOutput} /></Subsection>
+            <Subsection title="Expected output"><TextValue value={expectedOutput} /></Subsection>
+          </Section>
+
+          <Section title="Evidence">
+            <Subsection title="Observed symptoms"><ListValue items={observedSymptoms} /></Subsection>
+            <Subsection title="Evidence and observations"><ListValue items={observations} /></Subsection>
+            <Subsection title="Missing information"><ListValue items={missingInformation} /></Subsection>
+          </Section>
+
+          <Section title="Root cause">
+            <Subsection title="Confidence explanation"><TextValue value={rootConfidenceExplanation} /></Subsection>
+            <Subsection title="Supporting evidence"><ListValue items={supportingEvidence} /></Subsection>
+            <Subsection title="Alternative hypotheses"><ListValue items={alternativeHypotheses} /></Subsection>
+          </Section>
+
+          <Section title="Other options">
+            <Subsection title="Alternative actions"><ListValue items={alternativeActions} /></Subsection>
+          </Section>
+
+          <Section title="Verification plan">
+            <Subsection title="Validation steps"><ListValue items={validationSteps} /></Subsection>
+            <Subsection title="Expected results"><ListValue items={expectedResults} /></Subsection>
+            <Subsection title="Regression checks"><ListValue items={regressionChecks} /></Subsection>
+          </Section>
+
+          <Section title="Documentation">
+            <Subsection title="Relevant pages"><ListValue items={relevantPages} /></Subsection>
+            <Subsection title="Key findings"><ListValue items={keyFindings} /></Subsection>
+          </Section>
         </>
       )}
     </div>
