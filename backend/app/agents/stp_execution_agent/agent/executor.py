@@ -260,6 +260,7 @@ class TestExecutor:
         last_error = None
         first_error = None
         use_explicit = bool(step.actions)
+        failed_assertions = []  # what the previous attempt tried to verify, so a re-plan cannot quietly verify less
         already_ran = False  # the page-changing actions of this step ran; a retry may only re-check, never repeat them
         ran_plan = []
         attempts_allowed = self.cfg.max_retries + 1
@@ -268,6 +269,7 @@ class TestExecutor:
         attempt = 0
         while attempt < attempts_allowed:
             attempt += 1
+            current_plan = None
             sr.attempts = attempt
             if attempt > 1:
                 logger.warning("%s step %d retry %d | %s", tc.id, index, attempt - 1, last_error)
@@ -305,6 +307,7 @@ class TestExecutor:
                             call_context=f"{tc.id} step {index} attempt {attempt}",
                             case_goal=_case_goal(tc),
                             actions_already_ran=already_ran,
+                            failed_assertions=failed_assertions,
                         )
                         sr.approach = plan.get("reasoning", "")
                     else:
@@ -321,8 +324,10 @@ class TestExecutor:
                         call_context=f"{tc.id} step {index} attempt {attempt}",
                         case_goal=_case_goal(tc),
                         actions_already_ran=already_ran,
+                        failed_assertions=failed_assertions,
                     )
                 sr.approach = plan.get("reasoning", "")
+                current_plan = plan
                 if not already_ran:
                     sr.actions_run = []
                 execution_actions = [
@@ -365,7 +370,15 @@ class TestExecutor:
                 message = str(e).splitlines()[0][:300] if str(e) else ""
                 last_error = f"{type(e).__name__}: {message}"
                 sr.status, sr.error = self._classify(e), last_error
+                failed_assertions = [
+                    a for a in (current_plan or {}).get("actions", [])
+                    if str(a.get("action") or "").startswith("assert_")
+                ] or failed_assertions
                 logger.error("%s step %d attempt %d %s | %s", tc.id, index, attempt, sr.status, last_error)
+                if sr.status == "FAIL":
+                    # The application behaved differently from the expected result. That is the finding: re-planning
+                    # would only let the model loosen the assertion until it passes.
+                    break
                 if "LLM_UNAVAILABLE" in last_error:
                     if first_error:
                         sr.error = f"{first_error} (planner fallback unavailable: {last_error})"

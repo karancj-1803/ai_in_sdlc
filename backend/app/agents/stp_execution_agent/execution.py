@@ -193,7 +193,7 @@ def execute_stp_suite(
         suite_name,
         settings.provider,
         settings.model,
-        started.replace(tzinfo=None),
+        started.astimezone().replace(tzinfo=None),  # local time, like the finish time below
         datetime.datetime.now(),
         gate=gate,
         ticket_id=ticket_id,

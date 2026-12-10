@@ -32,7 +32,7 @@ class FakePlanner:
     def __init__(self, plans):
         self.plans, self.calls = list(plans), []
 
-    def plan(self, step, snapshot, history, last_error=None, call_context="", case_goal="", actions_already_ran=False):
+    def plan(self, step, snapshot, history, last_error=None, call_context="", case_goal="", actions_already_ran=False, failed_assertions=None):
         self.calls.append((last_error, actions_already_ran))
         return self.plans.pop(0)
 

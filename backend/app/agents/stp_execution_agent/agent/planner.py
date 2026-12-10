@@ -139,7 +139,7 @@ class Planner:
     def __init__(self, llm):
         self.llm = llm
 
-    def plan(self, step, snapshot, history, last_error=None, call_context="test step", case_goal="", actions_already_ran=False):
+    def plan(self, step, snapshot, history, last_error=None, call_context="test step", case_goal="", actions_already_ran=False, failed_assertions=None):
         prompt = [
             f"TEST CASE: {case_goal}" if case_goal else "TEST CASE: (not specified)",
             f"STEP: {step.description}",
@@ -160,6 +160,13 @@ class Planner:
             prompt += ["", "PREVIOUS STEPS IN THIS TESTCASE:"] + [f"- {h}" for h in history[-6:]]
         if last_error:
             prompt += ["", f"THE PREVIOUS ATTEMPT FAILED WITH: {last_error}", "Choose a different approach."]
+            if failed_assertions:
+                prompt += [
+                    "THE ASSERTIONS THAT COULD NOT BE CHECKED WERE: " + json.dumps(failed_assertions),
+                    "Your new assertions must verify the SAME fact (the same class or state, text or value) with a "
+                    "corrected selector or element. Never replace them with a check that only proves some element "
+                    "exists or is visible; that would pass even when the behaviour is wrong.",
+                ]
             if "AssertionError" in str(last_error) or actions_already_ran:
                 prompt += [
                     "The actions of the previous attempt ALREADY RAN on this page and their effects are still there.",
