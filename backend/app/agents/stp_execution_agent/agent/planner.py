@@ -62,7 +62,20 @@ Rules:
 - Assert on short, distinctive text that really appears in the page, not on whole sentences.
 - If a previous attempt failed, you are given the error. Choose a DIFFERENT approach
   (another element, selector, a wait, or a different assertion text).
+- Never join several selectors with a comma: a union matches many elements and is rejected as ambiguous. Use ONE selector
+  per assertion, scoped to the record (for example `li:has-text('<unique title>') .<real class from TEXT ELEMENTS>`).
+- For a colour or highlight, compare the TEXT ELEMENTS: the element of the target record must show the class or computed
+  colour that the OTHER records with the same state show. Use that exact class or rgb(...) value from the list, never a guess.
 - Keep it minimal: 1-4 actions. Output JSON only."""
+
+
+def _format_texts(texts):
+    """Visible text elements with their real classes and computed colour, so styles are asserted from facts."""
+    lines = []
+    for t in texts or []:
+        cls = "." + ".".join(t["cls"].split()) if t.get("cls") else ""
+        lines.append(f'{t["tag"]}{cls} in {t.get("parent") or "?"} text="{t["text"]}" color={t["color"]}')
+    return "\n".join(lines) if lines else "(none)"
 
 
 def _format_elements(elements):
@@ -106,11 +119,27 @@ def weak_assertion_reason(step, plan):
     return ""
 
 
+# A narrower list than STATE_WORDS, for steps whose actions came from the plan: only an outcome about how something
+# LOOKS must not be left proven by "the title text exists".
+STYLE_WORDS = re.compile(
+    r"\b(red|green|blue|orange|yellow|grey|gray|colou?r|highlight\w*|styl\w*|bold|italic|strike\w*|underline\w*)\b",
+    re.I,
+)
+
+
+def weak_style_assertion(step, actions):
+    """True when EXPECTED is about styling but the supplied assertions never look at a class, style or value."""
+    if not STYLE_WORDS.search(str(getattr(step, "expected", "") or "")):
+        return False
+    asserts = [str(a.get("action") or "") for a in actions if str(a.get("action") or "").startswith("assert_")]
+    return bool(asserts) and not any(a in STATE_ASSERTIONS for a in asserts)
+
+
 class Planner:
     def __init__(self, llm):
         self.llm = llm
 
-    def plan(self, step, snapshot, history, last_error=None, call_context="test step", case_goal=""):
+    def plan(self, step, snapshot, history, last_error=None, call_context="test step", case_goal="", actions_already_ran=False):
         prompt = [
             f"TEST CASE: {case_goal}" if case_goal else "TEST CASE: (not specified)",
             f"STEP: {step.description}",
@@ -123,12 +152,15 @@ class Planner:
             _format_elements(snapshot["elements"]),
             "",
             f"VISIBLE PAGE TEXT (truncated): {snapshot['text']}",
+            "",
+            "TEXT ELEMENTS (tag.class in parent, text, computed colour; use these REAL class names and colours):",
+            _format_texts(snapshot.get("texts")),
         ]
         if history:
             prompt += ["", "PREVIOUS STEPS IN THIS TESTCASE:"] + [f"- {h}" for h in history[-6:]]
         if last_error:
             prompt += ["", f"THE PREVIOUS ATTEMPT FAILED WITH: {last_error}", "Choose a different approach."]
-            if "AssertionError" in str(last_error):
+            if "AssertionError" in str(last_error) or actions_already_ran:
                 prompt += [
                     "The actions of the previous attempt ALREADY RAN on this page and their effects are still there.",
                     "Do NOT repeat clicks, typing or submits (that would create the record twice). Return ONLY assert_* "

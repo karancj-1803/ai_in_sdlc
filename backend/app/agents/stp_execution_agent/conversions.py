@@ -24,6 +24,10 @@ SUPPORTED_ACTIONS = {
 }
 
 
+PRIORITIES = ("critical", "high", "medium", "low")
+TRACE_FIELDS = ("brs", "use_case", "vps", "trs", "rfc")
+
+
 def normalize_stp_actions(actions: Any) -> Optional[List[Dict[str, Any]]]:
     if actions is None:
         return None
@@ -99,6 +103,15 @@ def convert_stp_plan(stp_plan: Optional[Dict[str, Any]]) -> tuple[str, List[Test
         if not steps:
             steps = [TestStep(description=description, expected=expected)]
 
+        priority = str(raw.get("priority") or "medium").strip().lower()
+        if priority not in PRIORITIES:
+            priority = "medium"
+        trace = {
+            key: str(raw.get(key)).strip()
+            for key in TRACE_FIELDS
+            if str(raw.get(key) or "").strip()
+        }
+
         testcases.append(
             TestCase(
                 id=tc_id,
@@ -106,6 +119,8 @@ def convert_stp_plan(stp_plan: Optional[Dict[str, Any]]) -> tuple[str, List[Test
                 preconditions=precondition,
                 expected_result=expected,
                 steps=steps,
+                priority=priority,
+                trace=trace,
             )
         )
 

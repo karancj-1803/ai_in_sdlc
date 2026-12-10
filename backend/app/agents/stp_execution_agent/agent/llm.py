@@ -104,6 +104,10 @@ class LLMClient(ABC):
                     call_number, context, str(e)[:150], delay,
                 )
                 time.sleep(delay)
+        if last_err is not None and is_transient_llm_error(last_err):
+            raise LLMProviderUnavailable(
+                f"LLM call failed after retries (provider quota exhausted or still busy; run stopped): {last_err}"
+            )
         raise RuntimeError(f"LLM call failed after retries: {last_err}")
 
     def _record_usage(self, completion: Completion):
@@ -115,6 +119,10 @@ class LLMClient(ABC):
             count = getattr(completion, key)
             if count is not None:
                 usage[key] += count
+
+
+class LLMProviderUnavailable(RuntimeError):
+    """The provider is out of quota or stayed busy through every retry. Running more cases cannot help, so the run stops."""
 
 
 def _format_count(count):

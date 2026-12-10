@@ -15,7 +15,7 @@ from app.env_config import env_path
 
 from .agent.config import Settings
 from .conversions import convert_stp_plan, get_application_url
-from .execution import _atomic_json, execute_stp_suite
+from .execution import _atomic_json, execute_stp_suite, merge_rerun
 
 try:
     from app.graph.state import AgentState
@@ -42,6 +42,8 @@ class STPExecutionOutput(BaseModel):
     screenshots: list[str] = Field(default_factory=list)
     llm_usage: Dict[str, Any] = Field(default_factory=dict)
     errors: list[str] = Field(default_factory=list)
+    exit_criteria: Dict[str, Any] = Field(default_factory=dict)
+    rerun_case_ids: list[str] = Field(default_factory=list)
 
 
 def _safe_name(value: str) -> str:
@@ -81,6 +83,18 @@ def run_stp_execution(
         for testcase in testcases:
             testcase.base_url = base_url
 
+        # Retest: with state["stp_rerun_failed"] set, only the cases that did not pass last time run again.
+        plan_order = [testcase.id for testcase in testcases]
+        kept_results: list = []
+        previous = state.get("stp_execution_report") if state.get("stp_rerun_failed") else None
+        if isinstance(previous, dict) and previous.get("test_results"):
+            passed_ids = {r["id"] for r in previous["test_results"] if r.get("status") == "PASS"}
+            to_run = [testcase for testcase in testcases if testcase.id not in passed_ids]
+            if to_run and len(to_run) < len(testcases):
+                kept_results = [r for r in previous["test_results"] if r["id"] in passed_ids and r["id"] in plan_order]
+                testcases = to_run
+        rerun_ids = [testcase.id for testcase in testcases] if kept_results else []
+
         artifact_root = env_path("STP_ARTIFACTS_DIR", Path(__file__).resolve().parent / "artifacts")
         run_dir = artifact_root / _safe_name(ticket_id) / datetime.datetime.now().strftime("run_%Y%m%d_%H%M%S")
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -95,11 +109,15 @@ def run_stp_execution(
                     "preconditions": testcase.preconditions,
                     "expected_result": testcase.expected_result,
                     "base_url": base_url,
+                    "priority": testcase.priority,
+                    "trace": testcase.trace,
                     "steps": [
                         {
                             "step": step.description,
+                            "phase": step.phase,
                             "data": step.data,
                             "expected": step.expected,
+                            "actions": step.actions,
                         }
                         for step in testcase.steps
                     ],
@@ -119,7 +137,10 @@ def run_stp_execution(
                 base_url=base_url,
                 settings=settings,
                 run_dir=run_dir,
+                ticket_id=ticket_id,
             )
+            if kept_results:
+                execution_result = merge_rerun(kept_results, execution_result, plan_order, settings.min_pass_rate)
         else:
             if hasattr(executor, "execute"):
                 execution_result = executor.execute(
@@ -159,6 +180,8 @@ def run_stp_execution(
             screenshots=list(execution_result.get("screenshots", [])),
             llm_usage=execution_result.get("llm_usage") or normalize_llm_usage(),
             errors=list(execution_result.get("errors", [])),
+            exit_criteria=execution_result.get("exit_criteria") or {},
+            rerun_case_ids=rerun_ids,
         ).model_dump()
 
         return {

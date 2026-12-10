@@ -24,6 +24,8 @@ class TestCase:
     expected_result: str = ""
     base_url: str = ""
     tags: list = field(default_factory=list)
+    priority: str = "medium"  # critical | high | medium | low
+    trace: dict = field(default_factory=dict)  # requirement references (brs, use_case, vps, trs, rfc, ...)
 
 
 @dataclass
@@ -41,6 +43,7 @@ class StepResult:
     screenshot: str = ""
     attempts: int = 1
     duration_sec: float = 0.0
+    plan_actions: list = field(default_factory=list)  # the raw actions that were finally executed (for audit)
 
 
 @dataclass
