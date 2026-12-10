@@ -26,6 +26,9 @@ Multi-language support:
 Multi-file review:
 - A prompt may contain changedRegions, where every item represents one changed file.
 - Review every changed file individually.
+- For multi-file input, return fileVerdicts containing exactly one entry for every changedRegions file.
+- In each fileVerdicts entry, use the exact file path and provide issueAddressed, rootCauseResolved, changeStatus, confidence, and summary.
+- For single-file input, omit fileVerdicts and return the existing aggregate verdict shape.
 - Use evidence from all files to analyze cross-file behavior only when the source-to-sink or control-flow evidence is visible.
 - Report findings with the exact affected file and line where possible.
 - Do not merge findings between unrelated files.

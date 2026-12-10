@@ -315,6 +315,17 @@ class ReviewReport(BaseModel):
     changed_regions: list[FileReviewResult] = Field(default_factory=list, alias="changedRegions")
 
 
+class LLMFileVerdict(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    file: str
+    issue_addressed: bool = Field(alias="issueAddressed")
+    root_cause_resolved: bool = Field(alias="rootCauseResolved")
+    change_status: Literal["CORRECT", "INCORRECT", "PARTIAL", "UNASSESSABLE"] = Field(alias="changeStatus")
+    confidence: int = Field(default=0, ge=0, le=100)
+    summary: str = ""
+
+
 class LLMReviewResult(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
@@ -324,3 +335,4 @@ class LLMReviewResult(BaseModel):
     confidence: int = Field(ge=0, le=100)
     summary: str = ""
     findings: list[dict] = Field(default_factory=list)
+    file_verdicts: list[LLMFileVerdict] = Field(default_factory=list, alias="fileVerdicts")

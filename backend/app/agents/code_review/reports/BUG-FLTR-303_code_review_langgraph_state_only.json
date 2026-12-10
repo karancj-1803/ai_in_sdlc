@@ -1,17 +1,17 @@
 {
   "review_feedback": {
     "ticketId": "BUG-FLTR-303",
-    "overallResult": "PASS",
+    "overallResult": "INSUFFICIENT_INPUT",
     "confidence": {
-      "score": 100,
+      "score": 30,
       "reasoning": [
-        "The developed code correctly fixes the booking export workflow vulnerabilities by removing client-controlled customer IDs from query strings, implementing secure tenant session checks and prepared statements in PHP, adding strict path canonicalization checks in C#, and replacing dynamic SQL with parameterized queries in the SQL stored procedure."
+        "Review incomplete: Gemini server busy."
       ]
     },
-    "summary": "The developed code correctly fixes the booking export workflow vulnerabilities by removing client-controlled customer IDs from query strings, implementing secure tenant session checks and prepared statements in PHP, adding strict path canonicalization checks in C#, and replacing dynamic SQL with parameterized queries in the SQL stored procedure.",
+    "summary": "Insufficient input: at least one changed file was not confidently assessable.",
     "ticketAlignment": {
-      "issueAddressed": true,
-      "rootCauseResolved": true,
+      "issueAddressed": false,
+      "rootCauseResolved": false,
       "acceptanceCriteriaProvided": false
     },
     "changedRegion": {
@@ -20,61 +20,37 @@
       "function": "exportBookings",
       "lineStart": 18,
       "lineEnd": 34,
-      "changeStatus": "CORRECT"
+      "changeStatus": "UNASSESSABLE"
     },
     "standardsAnalysis": {
       "profile": "classic-asp-team",
       "blockingFindings": 0,
       "findings": []
     },
-    "reviewFindings": [
-      {
-        "severity": "MEDIUM",
-        "category": "general",
-        "title": "LLM correctness and security analysis",
-        "description": "The developed code correctly fixes the booking export workflow vulnerabilities by removing client-controlled customer IDs from query strings, implementing secure tenant session checks and prepared statements in PHP, adding strict path canonicalization checks in C#, and replacing dynamic SQL with parameterized queries in the SQL stored procedure.",
-        "file": "src/pages/BookingManagement.jsx",
-        "line": 18,
-        "recommendation": "Review the LLM summary and deterministic findings before merge.",
-        "source": "llm",
-        "confidence": 1.0
-      }
-    ],
+    "reviewFindings": [],
     "llmUsage": {
       "provider": "gemini",
       "model": "gemini-3.5-flash-lite",
-      "promptTokens": 4474,
-      "completionTokens": 107,
-      "totalTokens": 4581,
-      "usageAvailable": true,
-      "source": "provider"
+      "promptTokens": 4365,
+      "completionTokens": 0,
+      "totalTokens": 0,
+      "usageAvailable": false,
+      "source": "estimated"
     },
-    "llmProviderError": "",
+    "llmProviderError": "Gemini server busy",
     "llmAnalysis": {
       "provider": "gemini",
       "model": "gemini-3.5-flash-lite",
-      "executed": true,
-      "summary": "The developed code correctly fixes the booking export workflow vulnerabilities by removing client-controlled customer IDs from query strings, implementing secure tenant session checks and prepared statements in PHP, adding strict path canonicalization checks in C#, and replacing dynamic SQL with parameterized queries in the SQL stored procedure.",
-      "confidence": 100,
+      "executed": false,
+      "summary": "",
+      "confidence": 0,
       "reasoning": [
-        "The developed code correctly fixes the booking export workflow vulnerabilities by removing client-controlled customer IDs from query strings, implementing secure tenant session checks and prepared statements in PHP, adding strict path canonicalization checks in C#, and replacing dynamic SQL with parameterized queries in the SQL stored procedure."
+        "Review incomplete: Gemini server busy."
       ],
-      "findings": [
-        {
-          "severity": "MEDIUM",
-          "category": "general",
-          "title": "LLM correctness and security analysis",
-          "description": "The developed code correctly fixes the booking export workflow vulnerabilities by removing client-controlled customer IDs from query strings, implementing secure tenant session checks and prepared statements in PHP, adding strict path canonicalization checks in C#, and replacing dynamic SQL with parameterized queries in the SQL stored procedure.",
-          "file": "src/pages/BookingManagement.jsx",
-          "line": 18,
-          "recommendation": "Review the LLM summary and deterministic findings before merge.",
-          "source": "llm",
-          "confidence": 1.0
-        }
-      ]
+      "findings": []
     },
-    "readyForMerge": true,
-    "finalDecisionReason": "Pass: the modified code addresses the ticket issue and no blocking findings remain.",
+    "readyForMerge": false,
+    "finalDecisionReason": "Insufficient input: at least one changed file was not confidently assessable.",
     "changedRegions": [
       {
         "file": "src/pages/BookingManagement.jsx",
@@ -82,22 +58,10 @@
         "function": "exportBookings",
         "lineStart": 18,
         "lineEnd": 34,
-        "overallResult": "PASS_WITH_COMMENTS",
-        "changeStatus": "CORRECT",
+        "overallResult": "INSUFFICIENT_INPUT",
+        "changeStatus": "UNASSESSABLE",
         "blockingFindings": 0,
-        "findings": [
-          {
-            "severity": "MEDIUM",
-            "category": "general",
-            "title": "LLM correctness and security analysis",
-            "description": "The developed code correctly fixes the booking export workflow vulnerabilities by removing client-controlled customer IDs from query strings, implementing secure tenant session checks and prepared statements in PHP, adding strict path canonicalization checks in C#, and replacing dynamic SQL with parameterized queries in the SQL stored procedure.",
-            "file": "src/pages/BookingManagement.jsx",
-            "line": 18,
-            "recommendation": "Review the LLM summary and deterministic findings before merge.",
-            "source": "llm",
-            "confidence": 1.0
-          }
-        ]
+        "findings": []
       },
       {
         "file": "src/services/bookingApi.js",
@@ -105,8 +69,8 @@
         "function": "exportBookings",
         "lineStart": 6,
         "lineEnd": 18,
-        "overallResult": "PASS",
-        "changeStatus": "CORRECT",
+        "overallResult": "INSUFFICIENT_INPUT",
+        "changeStatus": "UNASSESSABLE",
         "blockingFindings": 0,
         "findings": []
       },
@@ -116,8 +80,8 @@
         "function": "exportBookings",
         "lineStart": 12,
         "lineEnd": 24,
-        "overallResult": "PASS",
-        "changeStatus": "CORRECT",
+        "overallResult": "INSUFFICIENT_INPUT",
+        "changeStatus": "UNASSESSABLE",
         "blockingFindings": 0,
         "findings": []
       },
@@ -127,8 +91,8 @@
         "function": "Export",
         "lineStart": 18,
         "lineEnd": 34,
-        "overallResult": "PASS",
-        "changeStatus": "CORRECT",
+        "overallResult": "INSUFFICIENT_INPUT",
+        "changeStatus": "UNASSESSABLE",
         "blockingFindings": 0,
         "findings": []
       },
@@ -138,29 +102,39 @@
         "function": "export_customer_bookings",
         "lineStart": 7,
         "lineEnd": 22,
-        "overallResult": "PASS",
-        "changeStatus": "CORRECT",
+        "overallResult": "INSUFFICIENT_INPUT",
+        "changeStatus": "UNASSESSABLE",
         "blockingFindings": 0,
         "findings": []
       }
     ],
-    "is_passed": true,
-    "recommendation": "Pass: the modified code addresses the ticket issue and no blocking findings remain."
+    "llm_usage": {
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
+      "input_tokens": 4365,
+      "output_tokens": 0,
+      "total_tokens": 4365,
+      "usage_available": false,
+      "source": "estimated",
+      "call_count": 1
+    },
+    "is_passed": false,
+    "recommendation": "Insufficient input: at least one changed file was not confidently assessable."
   },
   "step_outputs": {
     "code_review": {
       "ticketId": "BUG-FLTR-303",
-      "overallResult": "PASS",
+      "overallResult": "INSUFFICIENT_INPUT",
       "confidence": {
-        "score": 100,
+        "score": 30,
         "reasoning": [
-          "The developed code correctly fixes the booking export workflow vulnerabilities by removing client-controlled customer IDs from query strings, implementing secure tenant session checks and prepared statements in PHP, adding strict path canonicalization checks in C#, and replacing dynamic SQL with parameterized queries in the SQL stored procedure."
+          "Review incomplete: Gemini server busy."
         ]
       },
-      "summary": "The developed code correctly fixes the booking export workflow vulnerabilities by removing client-controlled customer IDs from query strings, implementing secure tenant session checks and prepared statements in PHP, adding strict path canonicalization checks in C#, and replacing dynamic SQL with parameterized queries in the SQL stored procedure.",
+      "summary": "Insufficient input: at least one changed file was not confidently assessable.",
       "ticketAlignment": {
-        "issueAddressed": true,
-        "rootCauseResolved": true,
+        "issueAddressed": false,
+        "rootCauseResolved": false,
         "acceptanceCriteriaProvided": false
       },
       "changedRegion": {
@@ -169,61 +143,37 @@
         "function": "exportBookings",
         "lineStart": 18,
         "lineEnd": 34,
-        "changeStatus": "CORRECT"
+        "changeStatus": "UNASSESSABLE"
       },
       "standardsAnalysis": {
         "profile": "classic-asp-team",
         "blockingFindings": 0,
         "findings": []
       },
-      "reviewFindings": [
-        {
-          "severity": "MEDIUM",
-          "category": "general",
-          "title": "LLM correctness and security analysis",
-          "description": "The developed code correctly fixes the booking export workflow vulnerabilities by removing client-controlled customer IDs from query strings, implementing secure tenant session checks and prepared statements in PHP, adding strict path canonicalization checks in C#, and replacing dynamic SQL with parameterized queries in the SQL stored procedure.",
-          "file": "src/pages/BookingManagement.jsx",
-          "line": 18,
-          "recommendation": "Review the LLM summary and deterministic findings before merge.",
-          "source": "llm",
-          "confidence": 1.0
-        }
-      ],
+      "reviewFindings": [],
       "llmUsage": {
         "provider": "gemini",
         "model": "gemini-3.5-flash-lite",
-        "promptTokens": 4474,
-        "completionTokens": 107,
-        "totalTokens": 4581,
-        "usageAvailable": true,
-        "source": "provider"
+        "promptTokens": 4365,
+        "completionTokens": 0,
+        "totalTokens": 0,
+        "usageAvailable": false,
+        "source": "estimated"
       },
-      "llmProviderError": "",
+      "llmProviderError": "Gemini server busy",
       "llmAnalysis": {
         "provider": "gemini",
         "model": "gemini-3.5-flash-lite",
-        "executed": true,
-        "summary": "The developed code correctly fixes the booking export workflow vulnerabilities by removing client-controlled customer IDs from query strings, implementing secure tenant session checks and prepared statements in PHP, adding strict path canonicalization checks in C#, and replacing dynamic SQL with parameterized queries in the SQL stored procedure.",
-        "confidence": 100,
+        "executed": false,
+        "summary": "",
+        "confidence": 0,
         "reasoning": [
-          "The developed code correctly fixes the booking export workflow vulnerabilities by removing client-controlled customer IDs from query strings, implementing secure tenant session checks and prepared statements in PHP, adding strict path canonicalization checks in C#, and replacing dynamic SQL with parameterized queries in the SQL stored procedure."
+          "Review incomplete: Gemini server busy."
         ],
-        "findings": [
-          {
-            "severity": "MEDIUM",
-            "category": "general",
-            "title": "LLM correctness and security analysis",
-            "description": "The developed code correctly fixes the booking export workflow vulnerabilities by removing client-controlled customer IDs from query strings, implementing secure tenant session checks and prepared statements in PHP, adding strict path canonicalization checks in C#, and replacing dynamic SQL with parameterized queries in the SQL stored procedure.",
-            "file": "src/pages/BookingManagement.jsx",
-            "line": 18,
-            "recommendation": "Review the LLM summary and deterministic findings before merge.",
-            "source": "llm",
-            "confidence": 1.0
-          }
-        ]
+        "findings": []
       },
-      "readyForMerge": true,
-      "finalDecisionReason": "Pass: the modified code addresses the ticket issue and no blocking findings remain.",
+      "readyForMerge": false,
+      "finalDecisionReason": "Insufficient input: at least one changed file was not confidently assessable.",
       "changedRegions": [
         {
           "file": "src/pages/BookingManagement.jsx",
@@ -231,22 +181,10 @@
           "function": "exportBookings",
           "lineStart": 18,
           "lineEnd": 34,
-          "overallResult": "PASS_WITH_COMMENTS",
-          "changeStatus": "CORRECT",
+          "overallResult": "INSUFFICIENT_INPUT",
+          "changeStatus": "UNASSESSABLE",
           "blockingFindings": 0,
-          "findings": [
-            {
-              "severity": "MEDIUM",
-              "category": "general",
-              "title": "LLM correctness and security analysis",
-              "description": "The developed code correctly fixes the booking export workflow vulnerabilities by removing client-controlled customer IDs from query strings, implementing secure tenant session checks and prepared statements in PHP, adding strict path canonicalization checks in C#, and replacing dynamic SQL with parameterized queries in the SQL stored procedure.",
-              "file": "src/pages/BookingManagement.jsx",
-              "line": 18,
-              "recommendation": "Review the LLM summary and deterministic findings before merge.",
-              "source": "llm",
-              "confidence": 1.0
-            }
-          ]
+          "findings": []
         },
         {
           "file": "src/services/bookingApi.js",
@@ -254,8 +192,8 @@
           "function": "exportBookings",
           "lineStart": 6,
           "lineEnd": 18,
-          "overallResult": "PASS",
-          "changeStatus": "CORRECT",
+          "overallResult": "INSUFFICIENT_INPUT",
+          "changeStatus": "UNASSESSABLE",
           "blockingFindings": 0,
           "findings": []
         },
@@ -265,8 +203,8 @@
           "function": "exportBookings",
           "lineStart": 12,
           "lineEnd": 24,
-          "overallResult": "PASS",
-          "changeStatus": "CORRECT",
+          "overallResult": "INSUFFICIENT_INPUT",
+          "changeStatus": "UNASSESSABLE",
           "blockingFindings": 0,
           "findings": []
         },
@@ -276,8 +214,8 @@
           "function": "Export",
           "lineStart": 18,
           "lineEnd": 34,
-          "overallResult": "PASS",
-          "changeStatus": "CORRECT",
+          "overallResult": "INSUFFICIENT_INPUT",
+          "changeStatus": "UNASSESSABLE",
           "blockingFindings": 0,
           "findings": []
         },
@@ -287,19 +225,29 @@
           "function": "export_customer_bookings",
           "lineStart": 7,
           "lineEnd": 22,
-          "overallResult": "PASS",
-          "changeStatus": "CORRECT",
+          "overallResult": "INSUFFICIENT_INPUT",
+          "changeStatus": "UNASSESSABLE",
           "blockingFindings": 0,
           "findings": []
         }
       ],
-      "is_passed": true,
-      "recommendation": "Pass: the modified code addresses the ticket issue and no blocking findings remain."
+      "llm_usage": {
+        "provider": "gemini",
+        "model": "gemini-3.5-flash-lite",
+        "input_tokens": 4365,
+        "output_tokens": 0,
+        "total_tokens": 4365,
+        "usage_available": false,
+        "source": "estimated",
+        "call_count": 1
+      },
+      "is_passed": false,
+      "recommendation": "Insufficient input: at least one changed file was not confidently assessable."
     }
   },
   "logs": [
-    "[12:54:34] [Code Review Agent] Running deterministic and semantic review for ticket 'BUG-FLTR-303'.",
-    "[12:54:34] [Code Review Agent] Code review completed. Status: PASSED. Result: PASS."
+    "[15:15:07] [Code Review Agent] Running deterministic and semantic review for ticket 'BUG-FLTR-303'.",
+    "[15:15:07] [Code Review Agent] Code review completed. Status: NOT_PASSED. Result: INSUFFICIENT_INPUT."
   ],
   "completed_steps": [
     "code_review"

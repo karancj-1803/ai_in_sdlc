@@ -92,17 +92,37 @@ class CodeReviewOrchestrator:
         )
 
         first = reports[0]
+        overall = highest.overall_result
+        change_status = "CORRECT"
+        issue_addressed = all(report.ticket_alignment.issue_addressed for report in reports)
+        root_cause_resolved = all(report.ticket_alignment.root_cause_resolved for report in reports)
+        reason = highest.final_decision_reason
+
+        if any(item.overall_result == "FAIL" for item in reports):
+            overall = "FAIL"
+            change_status = "INCORRECT"
+            issue_addressed = any(item.issue_addressed for item in llm_findings) if llm_findings else issue_addressed
+            root_cause_resolved = all(item.root_cause_resolved for item in llm_findings) if llm_findings else root_cause_resolved
+            reason = "Fail: at least one changed file was INCORRECT or contains a critical finding."
+        elif any(item.overall_result == "INSUFFICIENT_INPUT" for item in reports):
+            overall = "INSUFFICIENT_INPUT"
+            change_status = "UNASSESSABLE"
+            reason = "Insufficient input: at least one changed file was not confidently assessable."
+        elif any(item.overall_result == "PASS_WITH_COMMENTS" for item in reports) and overall == "PASS":
+            overall = "PASS_WITH_COMMENTS"
+            reason = "Pass with comments: at least one changed file has comments or partial implementation."
+
         return ReviewReport(
             ticket_id=review_input.ticket.id,
-            overall_result=highest.overall_result,
+            overall_result=overall,
             confidence=Confidence(
                 score=round(sum(confidence_scores) / len(confidence_scores)),
                 reasoning=[summary for summary in llm_summaries[:4]] or reasons[:4],
             ),
             summary="\n".join(llm_summaries) if llm_summaries else highest.final_decision_reason,
             ticket_alignment=TicketAlignment(
-                issue_addressed=all(report.ticket_alignment.issue_addressed for report in reports),
-                root_cause_resolved=all(report.ticket_alignment.root_cause_resolved for report in reports),
+                issue_addressed=issue_addressed,
+                root_cause_resolved=root_cause_resolved,
                 acceptance_criteria_provided=False,
             ),
             changed_region=first.changed_region,
@@ -386,6 +406,11 @@ class CodeReviewOrchestrator:
         ready = overall in {"PASS", "PASS_WITH_COMMENTS"}
 
         file_results: list[FileReviewResult] = []
+        verdict_by_file = {
+            verdict.file.strip(): verdict
+            for verdict in (llm_result.file_verdicts if llm_result else [])
+            if verdict.file.strip()
+        }
         for region in regions:
             region_static = [
                 finding for finding in static_findings
@@ -402,9 +427,27 @@ class CodeReviewOrchestrator:
             ]
             blocking_region = len(critical_region)
 
+            verdict = verdict_by_file.get(region.file.strip())
             if critical_region:
                 file_overall = "FAIL"
                 file_change_status = "INCORRECT"
+            elif llm_result is None:
+                file_overall = "INSUFFICIENT_INPUT"
+                file_change_status = "UNASSESSABLE"
+            elif verdict:
+                file_change_status = verdict.change_status
+                if verdict.change_status == "INCORRECT":
+                    file_overall = "FAIL"
+                elif verdict.change_status in {"PARTIAL", "UNASSESSABLE"}:
+                    file_overall = "PASS_WITH_COMMENTS" if verdict.change_status == "PARTIAL" else "INSUFFICIENT_INPUT"
+                    if verdict.change_status == "UNASSESSABLE":
+                        file_change_status = "UNASSESSABLE"
+                elif region_findings:
+                    file_overall = "PASS_WITH_COMMENTS"
+                    file_change_status = "CORRECT"
+                else:
+                    file_overall = "PASS"
+                    file_change_status = "CORRECT"
             elif region_findings:
                 file_overall = "PASS_WITH_COMMENTS"
                 file_change_status = "CORRECT"
@@ -423,6 +466,20 @@ class CodeReviewOrchestrator:
                 blockingFindings=blocking_region,
                 findings=region_findings,
             ))
+
+        if any(item.overall_result == "FAIL" for item in file_results):
+            overall = "FAIL"
+            change_status = "INCORRECT"
+            issue_addressed = any(item.issue_addressed for item in llm_result.file_verdicts) if llm_result and llm_result.file_verdicts else issue_addressed
+            root_cause_resolved = all(item.root_cause_resolved for item in llm_result.file_verdicts) if llm_result and llm_result.file_verdicts else root_cause_resolved
+            reason = "Fail: at least one changed file was INCORRECT or contains a critical finding."
+        elif any(item.overall_result == "INSUFFICIENT_INPUT" for item in file_results):
+            overall = "INSUFFICIENT_INPUT"
+            change_status = "UNASSESSABLE"
+            reason = "Insufficient input: at least one changed file was not confidently assessable."
+        elif any(item.overall_result == "PASS_WITH_COMMENTS" for item in file_results) and overall == "PASS":
+            overall = "PASS_WITH_COMMENTS"
+            reason = "Pass with comments: at least one changed file has comments or partial implementation."
 
         ready = overall in {"PASS", "PASS_WITH_COMMENTS"}
         return ReviewReport(
