@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Card, Sub } from './PanelKit';
 import CopyButton from './CopyButton';
 
@@ -87,7 +87,92 @@ const FileDiff = ({ path, diff, defaultOpen }) => {
   );
 };
 
-export default function CodeDevelopmentMetadata({ data }) {
+// Lets the reviewer rewrite the replacement code of each proposed change. old_code is shown but
+// cannot change, so an edit can never point the patch at different text. The backend checks the
+// result again and refuses an edit whose change no longer fits the file.
+const PatchEditor = ({ patches, files, savedEdits, onSave, onEditingChange }) => {
+  const [isEditing, setIsEditing] = useState(false);
+  const [draft, setDraft] = useState({});
+
+  useEffect(() => {
+    onEditingChange?.(isEditing);
+    return () => onEditingChange?.(false);
+  }, [isEditing, onEditingChange]);
+
+  const original = (i, j) => patches[i]?.patch?.changes?.[j]?.new_code ?? '';
+  const saved = (i, j) => {
+    const edit = (savedEdits || []).find((e) => e.file_path === files[i]);
+    return edit?.changes.find((c) => c.index === j)?.new_code;
+  };
+  const current = (i, j) => draft[`${i}:${j}`] ?? saved(i, j) ?? original(i, j);
+
+  const startEditing = () => { setDraft({}); setIsEditing(true); };
+  const save = () => {
+    const edits = [];
+    patches.forEach((entry, i) => {
+      const changes = [];
+      (entry?.patch?.changes || []).forEach((_, j) => {
+        const value = current(i, j);
+        if (value !== original(i, j)) changes.push({ index: j, new_code: value });
+      });
+      if (changes.length) edits.push({ file_path: files[i], changes });
+    });
+    onSave(edits);
+    setIsEditing(false);
+  };
+  const hasEmpty = patches.some((entry, i) => (entry?.patch?.changes || []).some((_, j) => !current(i, j).trim()));
+  const editedCount = (savedEdits || []).reduce((n, e) => n + e.changes.length, 0);
+
+  return (
+    <Section
+      title="Edit patch"
+      action={!isEditing ? (
+        <button type="button" onClick={startEditing} className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2">
+          {editedCount ? 'Edit again' : 'Edit patch'}
+        </button>
+      ) : null}
+    >
+      {!isEditing ? (
+        <p className="text-xs leading-5 text-fg-muted" role="status">
+          {editedCount
+            ? `${editedCount} edited ${editedCount === 1 ? 'change' : 'changes'} will be checked and applied when you approve. The diff below refreshes after that.`
+            : 'Change the replacement code before it is written to the files. Your edits are checked against the file when you approve.'}
+        </p>
+      ) : (
+        <div className="space-y-4">
+          <p className="text-xs font-medium text-warn" role="status">Unsaved edits. Save or cancel before approving.</p>
+          {patches.map((entry, i) => (entry?.patch?.changes || []).map((change, j) => (
+            <div key={`${i}:${j}`} className="space-y-2 border-t border-line pt-3 first:border-t-0 first:pt-0">
+              <div className="break-all font-mono text-xs font-semibold text-fg">{files[i]} <span className="font-normal text-fg-subtle">change {j + 1}</span></div>
+              <div>
+                <div className="mb-1 text-xs text-fg-subtle">Current code (cannot be changed)</div>
+                <pre className="max-h-40 overflow-auto rounded border border-danger/30 bg-danger-soft p-2 font-mono text-xs leading-relaxed text-fg">{change.old_code}</pre>
+              </div>
+              <div>
+                <label htmlFor={`patch-${i}-${j}`} className="mb-1 block text-xs text-fg-subtle">Replacement code</label>
+                <textarea
+                  id={`patch-${i}-${j}`}
+                  value={current(i, j)}
+                  onChange={(event) => setDraft((prev) => ({ ...prev, [`${i}:${j}`]: event.target.value }))}
+                  rows={Math.min(14, Math.max(4, current(i, j).split(String.fromCharCode(10)).length + 1))}
+                  spellCheck={false}
+                  className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 font-mono text-xs leading-relaxed text-fg outline-none focus:border-accent"
+                />
+              </div>
+            </div>
+          )))}
+          {hasEmpty && <p className="text-xs text-danger" role="alert">A change cannot have empty replacement code.</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setIsEditing(false)} className="rounded-full border border-line-strong bg-surface px-4 py-1.5 text-sm font-medium text-fg hover:bg-surface-2">Cancel</button>
+            <button type="button" onClick={save} disabled={hasEmpty} className="rounded-full bg-accent-solid px-4 py-1.5 text-sm font-semibold text-on-accent hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">Save edits</button>
+          </div>
+        </div>
+      )}
+    </Section>
+  );
+};
+
+export default function CodeDevelopmentMetadata({ data, canEdit = false, edits = null, onEditsChange, onEditingChange }) {
   const payload = data && typeof data === 'object'
     ? (data.code_development || data.code_patch || data)
     : {};
@@ -100,6 +185,10 @@ export default function CodeDevelopmentMetadata({ data }) {
   const structuralValidation = payload.structural_validation && typeof payload.structural_validation === 'object'
     ? payload.structural_validation
     : {};
+
+  // Edits are matched to files by the path shown in the diffs, never by the server's own path.
+  const patchEntries = Array.isArray(payload.patches) ? payload.patches : [];
+  const displayFiles = patchedFiles.map((item) => (typeof item === 'object' ? item.file_path : null));
 
   const diffs = useMemo(() => patchedFiles
     .map((item) => typeof item === 'object' ? item : { file_path: null, diff: String(item) })
@@ -119,11 +208,16 @@ export default function CodeDevelopmentMetadata({ data }) {
         </div>
       </Section>
 
+      {canEdit && onEditsChange && patchEntries.length > 0 && patchEntries.length === displayFiles.length && (
+        <PatchEditor patches={patchEntries} files={displayFiles} savedEdits={edits} onSave={onEditsChange} onEditingChange={onEditingChange} />
+      )}
+
       <Section title="Validation">
         <div className="grid grid-cols-2 gap-2">
           <Detail label="Match count" value={validation.match_count ?? '—'} />
           <Detail label="Status" value={payload.status || 'Generated'} />
           <Detail label="Patch source" value={{
+            edited: 'Edited by you',
             model: 'Model-written patch',
             analysis_fixes_fallback: 'Checked fix from analysis (the model could not write a valid patch)',
             mixed: 'Model-written, with the checked fix from analysis for some files',

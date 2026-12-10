@@ -626,6 +626,9 @@ export default function App() {
     const confirmationText = modifiedData?.confirmation || null;
     const jiraIngestionEdits = modifiedData?.jira_ingestion_edits || null;
     const jiraAnalysisEdits = modifiedData?.jira_analysis_edits || null;
+    const codeAnalysisGuidance = modifiedData?.code_analysis_guidance || null;
+    const codeDevelopmentEdits = modifiedData?.code_development_edits || null;
+    const stpNewTestCases = modifiedData?.stp_new_test_cases || null;
     const normalizedDecision = 'approved';
     const isFinalClosureApproval = nodeId === 'jira_closure';
 
@@ -672,7 +675,10 @@ export default function App() {
           decision: normalizedDecision,
           approval_text: confirmationText,
           jira_ingestion_edits: jiraIngestionEdits,
-          jira_analysis_edits: jiraAnalysisEdits
+          jira_analysis_edits: jiraAnalysisEdits,
+          code_analysis_guidance: codeAnalysisGuidance,
+          code_development_edits: codeDevelopmentEdits,
+          stp_new_test_cases: stpNewTestCases
         })
       });
 

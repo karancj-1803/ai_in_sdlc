@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Card, Sub } from './PanelKit';
 import { API_BASE_URL } from '../config';
 import AttachmentPreviewModal from './AttachmentPreviewModal';
@@ -32,7 +32,91 @@ const normalizeOutputFile = (value) => {
   return `${API_BASE_URL}/stp-output/${encodeURIComponent(fileName)}`;
 };
 
-export default function STPPreparationMetadata({ data }) {
+const EMPTY_CASE = { description: '', precondition: '', steps: '', expected_result: '', priority: 'medium' };
+const FIELD = 'w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none placeholder:text-fg-subtle focus:border-accent';
+
+// Test cases the reviewer adds by hand. They are sent when the step is approved: the backend numbers
+// them, adds them to the plan and rebuilds the workbook, so STP execution runs them too.
+const AddTestCase = ({ cases, onChange, onEditingChange }) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [form, setForm] = useState(EMPTY_CASE);
+
+  useEffect(() => {
+    onEditingChange?.(isOpen);
+    return () => onEditingChange?.(false);
+  }, [isOpen, onEditingChange]);
+
+  const set = (key) => (event) => setForm((prev) => ({ ...prev, [key]: event.target.value }));
+  const steps = form.steps.split(String.fromCharCode(10)).map((line) => line.trim()).filter(Boolean);
+  const isComplete = form.description.trim() && form.expected_result.trim() && steps.length > 0;
+
+  const add = () => {
+    onChange([...cases, { ...form, description: form.description.trim(), expected_result: form.expected_result.trim(), precondition: form.precondition.trim(), steps }]);
+    setForm(EMPTY_CASE);
+    setIsOpen(false);
+  };
+
+  return (
+    <Card
+      title="Add a test case"
+      action={!isOpen ? (
+        <button type="button" onClick={() => setIsOpen(true)} className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2">
+          Add test case
+        </button>
+      ) : null}
+    >
+      {cases.length > 0 && (
+        <ul className="mb-3 space-y-2" aria-label="Test cases to add">
+          {cases.map((item, index) => (
+            <li key={index} className="flex items-start justify-between gap-3 border-t border-line pt-2 text-sm first:border-t-0 first:pt-0">
+              <span className="min-w-0 break-words text-fg">{item.description} <span className="text-xs text-fg-subtle">· {item.steps.length} {item.steps.length === 1 ? 'step' : 'steps'} · {item.priority}</span></span>
+              <button type="button" onClick={() => onChange(cases.filter((_, i) => i !== index))} className="shrink-0 text-xs font-medium text-danger hover:underline" aria-label={`Remove test case ${item.description}`}>Remove</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!isOpen ? (
+        <p className="text-xs leading-5 text-fg-muted" role="status">
+          {cases.length
+            ? `${cases.length} new ${cases.length === 1 ? 'test case' : 'test cases'} will be added to the plan and workbook when you approve.`
+            : 'Cover a case the plan missed. It is added to the plan and workbook when you approve, and STP execution runs it with the others.'}
+        </p>
+      ) : (
+        <div className="space-y-3">
+          <p className="text-xs font-medium text-warn" role="status">Unsaved test case. Add it or cancel before approving.</p>
+          <div>
+            <label htmlFor="tc-description" className="mb-1 block text-xs font-semibold text-fg-muted">What does it test?</label>
+            <textarea id="tc-description" rows={2} value={form.description} onChange={set('description')} className={FIELD} placeholder="Login is refused when the password is wrong" />
+          </div>
+          <div>
+            <label htmlFor="tc-precondition" className="mb-1 block text-xs font-semibold text-fg-muted">Precondition (optional)</label>
+            <input id="tc-precondition" value={form.precondition} onChange={set('precondition')} className={FIELD} placeholder="A registered user exists" />
+          </div>
+          <div>
+            <label htmlFor="tc-steps" className="mb-1 block text-xs font-semibold text-fg-muted">Steps (one per line)</label>
+            <textarea id="tc-steps" rows={4} value={form.steps} onChange={set('steps')} className={FIELD} placeholder="Open the login page, then enter a wrong password, then click Sign in" />
+          </div>
+          <div>
+            <label htmlFor="tc-expected" className="mb-1 block text-xs font-semibold text-fg-muted">Expected result</label>
+            <textarea id="tc-expected" rows={2} value={form.expected_result} onChange={set('expected_result')} className={FIELD} placeholder="An error message is shown and the user stays signed out" />
+          </div>
+          <div>
+            <label htmlFor="tc-priority" className="mb-1 block text-xs font-semibold text-fg-muted">Priority</label>
+            <select id="tc-priority" value={form.priority} onChange={set('priority')} className={FIELD}>
+              {['critical', 'high', 'medium', 'low'].map((level) => <option key={level} value={level}>{level[0].toUpperCase() + level.slice(1)}</option>)}
+            </select>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => { setForm(EMPTY_CASE); setIsOpen(false); }} className="rounded-full border border-line-strong bg-surface px-4 py-1.5 text-sm font-medium text-fg hover:bg-surface-2">Cancel</button>
+            <button type="button" onClick={add} disabled={!isComplete} className="rounded-full bg-accent-solid px-4 py-1.5 text-sm font-semibold text-on-accent hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">Add to plan</button>
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+};
+
+export default function STPPreparationMetadata({ data, canEdit = false, newCases = [], onNewCasesChange, onEditingChange }) {
   const payload = data && typeof data === 'object'
     ? (data.stp_plan || data)
     : {};
@@ -106,12 +190,16 @@ export default function STPPreparationMetadata({ data }) {
         )}
       </Card>
 
+      {canEdit && onNewCasesChange && (
+        <AddTestCase cases={newCases} onChange={onNewCasesChange} onEditingChange={onEditingChange} />
+      )}
+
       <Card title="Test case overview">
         {testCases.length > 0 ? (
           <ul className="space-y-3 text-sm text-fg">
             {testCases.slice(0, 6).map((item, index) => (
               <li key={`${item.tc_no || 'tc'}-${index}`} className="border-t border-line pt-2.5 first:border-t-0 first:pt-0">
-                <div className="font-semibold text-fg">{item.tc_no || `TC-${index + 1}`}</div>
+                <div className="font-semibold text-fg">{item.tc_no || `TC-${index + 1}`}{item.source === 'user' && <span className="ml-2 text-xs font-medium text-accent">Added by you</span>}</div>
                 <div className="mt-1 whitespace-pre-wrap break-words">{formatText(item.description || item.expected_result || 'No description available.')}</div>
               </li>
             ))}

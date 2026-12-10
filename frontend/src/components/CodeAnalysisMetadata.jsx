@@ -20,7 +20,9 @@ const Section = Card;
 
 const Detail = ({ label, value }) => <Sub label={label} value={value} />;
 
-export default function CodeAnalysisMetadata({ data }) {
+const GUIDANCE_LIMIT = 4000;
+
+export default function CodeAnalysisMetadata({ data, canEdit = false, guidance = '', onGuidanceChange }) {
   const payload = data && typeof data === 'object'
     ? (data.code_analysis_report || data.code_analysis || data.analysis_report || data)
     : {};
@@ -47,6 +49,27 @@ export default function CodeAnalysisMetadata({ data }) {
           <div className="mt-1">Approving this step ends the run. Start the ticket again once the cause is fixed.</div>
         </div>
       )}
+
+      {canEdit && payload.investigation_status !== 'analysis_failed' && onGuidanceChange ? (
+        <Section title="Extra input for code development">
+          <label htmlFor="analysis-guidance" className="block text-xs leading-5 text-fg-muted">
+            Add notes the Code Development agent should follow, such as another file to check or a constraint to respect. They are sent when you approve.
+          </label>
+          <textarea
+            id="analysis-guidance"
+            value={guidance}
+            onChange={(event) => onGuidanceChange(event.target.value.slice(0, GUIDANCE_LIMIT))}
+            rows={4}
+            placeholder="For example: also check how the login page validates the date"
+            className="mt-2 w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none placeholder:text-fg-subtle focus:border-accent"
+          />
+          <div className="mt-1 text-right text-xs tabular-nums text-fg-subtle">{guidance.length}/{GUIDANCE_LIMIT}</div>
+        </Section>
+      ) : payload.user_guidance ? (
+        <Section title="Extra input for code development">
+          <div className="whitespace-pre-wrap break-words text-sm text-fg">{payload.user_guidance}</div>
+        </Section>
+      ) : null}
 
       <Section title="Investigation summary">
         <div className="grid grid-cols-2 gap-2">

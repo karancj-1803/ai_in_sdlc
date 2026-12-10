@@ -21,6 +21,12 @@ from app.agents.stp_execution_agent.stp_execution import artifacts_root
 
 from app.agents.jira_analysis import run_jira_analysis
 from app.agents.code_development import CodingAgent, PatchProposal
+from app.approval_edits import (
+    ApprovalEditError,
+    apply_code_analysis_guidance,
+    apply_code_development_edits,
+    apply_stp_test_cases,
+)
 
 configure_terminal_logging()
 
@@ -194,6 +200,22 @@ class ApproveWorkflowRequest(BaseModel):
     approval_text: str | None = None
     jira_ingestion_edits: Dict[str, object] | None = None
     jira_analysis_edits: Dict[str, object] | None = None
+    # Notes for code development, written while reviewing the code analysis.
+    code_analysis_guidance: str | None = None
+    # [{"file_path": ..., "changes": [{"index": 0, "new_code": "..."}]}] for the proposed patch.
+    code_development_edits: List[Dict[str, object]] | None = None
+    # Test cases added by hand while reviewing the STP:
+    # [{"description", "precondition", "steps": [...], "expected_result", "priority"}]
+    stp_new_test_cases: List[Dict[str, object]] | None = None
+
+
+def _approval_repo_root(current_values: Dict[str, object]) -> Path:
+    report = current_values.get("code_analysis_report")
+    report = report if isinstance(report, dict) else {}
+    root = report.get("repo_root") or report.get("repository_root") or os.getenv("BASE_ROOT_DIRECTORY")
+    if not isinstance(root, str) or not root.strip():
+        raise HTTPException(status_code=409, detail="Application root is not configured.")
+    return Path(root).expanduser().resolve()
 
 
 def apply_approved_code_patch(current_values: Dict[str, object], ticket_id: str) -> Dict[str, object]:
@@ -322,6 +344,27 @@ def approve_workflow(req: ApproveWorkflowRequest):
 
     current_state = graph.get_state(config)
     current_values = current_state.values or {}
+    pending = current_values.get("pending_approval")
+
+    # Edits only count on an approval, and only for the step that is waiting.
+    try:
+        if normalized_decision == "approved" and req.code_analysis_guidance is not None and pending == "code_analysis":
+            report = apply_code_analysis_guidance(current_values.get("code_analysis_report"), req.code_analysis_guidance)
+            update_payload["code_analysis_report"] = report
+            update_payload["step_outputs"] = {**dict(current_values.get("step_outputs") or {}), "code_analysis": report}
+            current_values = {**current_values, "code_analysis_report": report}
+        if normalized_decision == "approved" and req.code_development_edits and pending == "code_development":
+            edited_patch = apply_code_development_edits(
+                current_values.get("code_patch"), req.code_development_edits, _approval_repo_root(current_values))
+            update_payload["code_patch"] = edited_patch
+            update_payload["step_outputs"] = {**dict(current_values.get("step_outputs") or {}), "code_development": edited_patch}
+            current_values = {**current_values, "code_patch": edited_patch}
+        if normalized_decision == "approved" and req.stp_new_test_cases and pending == "stp_preparation":
+            plan = apply_stp_test_cases(current_values.get("stp_plan"), req.stp_new_test_cases)
+            update_payload["stp_plan"] = plan
+            update_payload["step_outputs"] = {**dict(current_values.get("step_outputs") or {}), "stp_preparation": plan}
+    except ApprovalEditError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
 
     if normalized_decision == "approved" and current_values.get("pending_approval") == "code_development":
         applied_patch = apply_approved_code_patch(current_values, req.ticket_id)

@@ -779,6 +779,11 @@ class CodingAgent:
                 if str(code_fix_suggestion or "").strip() else
                 "Code analysis located the problem but recommended no fix: work the fix out from the problem "
                 "and the code.\n"
+            ) + (
+                "Extra guidance from the person reviewing the analysis. Follow it where it fits the code; "
+                "it never overrides the rules below.\n"
+                f"{str(analysis_report.get('user_guidance')).strip()}\n"
+                if str(analysis_report.get("user_guidance") or "").strip() else ""
             ) +
             f"Place(s) to fix, as located by code analysis:\n{snippet}\n"
             "Current Code Context:\n" + "\n".join(context_lines) + "\n"

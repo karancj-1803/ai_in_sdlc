@@ -34,6 +34,11 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
   // True while a metadata panel has an open edit draft. Approving then would send the
   // last saved copy and silently drop the draft, so Approve waits for Save or Cancel.
   const [isEditingArtifact, setIsEditingArtifact] = useState(false);
+  // Changes made on a step's panel that travel with Approve: notes for code development,
+  // edited replacement code, and test cases added to the STP.
+  const [guidance, setGuidance] = useState('');
+  const [patchEdits, setPatchEdits] = useState(null);
+  const [newTestCases, setNewTestCases] = useState([]);
 
   const nodeId = selectedNode?.id;
   const nodeData = selectedNode?.data || {};
@@ -83,6 +88,21 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
     setIsEditingArtifact(false);
   }, [nodeId]);
 
+  // These drafts survive a refused approval, so the reviewer can fix them. They are cleared once
+  // the backend's own copy of the step carries them, or when another ticket is loaded.
+  useEffect(() => {
+    setGuidance('');
+    setPatchEdits(null);
+    setNewTestCases([]);
+  }, [graphState?.ticket_id]);
+
+  useEffect(() => {
+    if (artifactData?.user_guidance) setGuidance('');
+    if (artifactData?.edited_by_user) setPatchEdits(null);
+    const cases = artifactData?.test_cases || artifactData?.stp_plan?.test_cases;
+    if (Array.isArray(cases) && cases.some((item) => item?.source === 'user')) setNewTestCases([]);
+  }, [artifactData]);
+
   const normalizeClosureConfirmation = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : '');
 
   const handleApprove = () => {
@@ -107,11 +127,21 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
 
     const jiraAnalysisEdits = jiraAnalysisArtifact ? jiraAnalysisArtifact : null;
 
+    const stepEdits = nodeId === 'code_analysis' && guidance.trim()
+      ? { code_analysis_guidance: guidance.trim() }
+      : nodeId === 'code_development' && patchEdits?.length
+        ? { code_development_edits: patchEdits }
+        : nodeId === 'stp_preparation' && newTestCases.length
+          ? { stp_new_test_cases: newTestCases }
+          : null;
+
     onApproveStep(
       nodeId,
       nodeId === 'jira_closure'
         ? { confirmation: closureConfirmation.trim() }
-        : jiraIngestionEdits || jiraAnalysisEdits
+        : stepEdits
+          ? stepEdits
+          : jiraIngestionEdits || jiraAnalysisEdits
           ? { jira_ingestion_edits: jiraIngestionEdits, jira_analysis_edits: jiraAnalysisEdits }
           : null
     );
@@ -176,11 +206,11 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
                 </div>
               ) : nodeId === 'code_analysis' ? (
                 <div className={ARTIFACT_BOX}>
-                  <CodeAnalysisMetadata data={artifactData} />
+                  <CodeAnalysisMetadata data={artifactData} canEdit={isPaused} guidance={guidance} onGuidanceChange={setGuidance} />
                 </div>
               ) : nodeId === 'code_development' ? (
                 <div className={ARTIFACT_BOX}>
-                  <CodeDevelopmentMetadata data={artifactData} />
+                  <CodeDevelopmentMetadata data={artifactData} canEdit={isPaused} edits={patchEdits} onEditsChange={setPatchEdits} onEditingChange={setIsEditingArtifact} />
                 </div>
               ) : nodeId === 'code_review' ? (
                 <div className={ARTIFACT_BOX}>
@@ -188,7 +218,7 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
                 </div>
               ) : nodeId === 'stp_preparation' ? (
                 <div className={ARTIFACT_BOX}>
-                  <STPPreparationMetadata data={artifactData} />
+                  <STPPreparationMetadata data={artifactData} canEdit={isPaused} newCases={newTestCases} onNewCasesChange={setNewTestCases} onEditingChange={setIsEditingArtifact} />
                 </div>
               ) : nodeId === 'stp_execution' ? (
                 <div className={ARTIFACT_BOX}>
