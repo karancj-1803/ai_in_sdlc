@@ -12,12 +12,12 @@ import os
 import math
 import posixpath
 from collections import Counter, defaultdict
-from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 
 from .indexer import read_text_file, tokenize
+from .language_registry import SKIP_DIRS, TEXT_EXTENSIONS
 
 load_dotenv()
 
@@ -29,6 +29,7 @@ OPTIONAL_ARTIFACTS = (
     "repository_manifest", "analysis_symbols", "reference_index",
     "entry_point_index", "database_index", "api_index",
     "control_flow_index", "data_flow_index", "semantic_chunks", "build_metadata",
+    "qualified_symbols", "import_index", "framework_index", "unresolved_calls",
 )
 STOP = {
     "the", "and", "for", "with", "that", "this", "when", "from", "have", "not", "are", "was",
@@ -121,33 +122,26 @@ class RepoIndex:
             results.append({"kind": "file", "id": self._files[idx], "file": self._files[idx],
                             "score": round(score, 2)})
 
-        # Symbol and chunk matches provide exact-symbol and semantic-style fallback
-        # coverage without indexing unsupported repository languages.
-        query_lower = str(query).lower()
-        for sid, meta in self.analysis_symbols.items():
-            text = f"{meta.get('name', '')} {meta.get('kind', '')}".lower()
-            if any(term in text for term in q):
-                results.append({"kind": "symbol", "id": sid, "file": meta["file"],
-                                "start_line": meta["start_line"], "end_line": meta["end_line"],
-                                "score": round(sum(1 for term in q if term in text) * 1.5, 2)})
-        chunk_hits: List[Dict[str, Any]] = []
-        for chunk in (self.semantic_chunks or []):
-            text = str(chunk.get("text", ""))[:4000].lower()
-            lexical = sum(1 for term in q if term in text)
-            similarity = SequenceMatcher(None, query_lower[:500], text[:500]).ratio()
-            score = lexical * 1.2 + similarity * 4.0
-            if score > 1.0:
-                chunk_hits.append({"kind": "chunk", "id": chunk["id"], "file": chunk["file"],
-                                   "start_line": chunk["start_line"], "end_line": chunk["end_line"],
-                                   "score": round(score, 2)})
-        results.extend(sorted(chunk_hits, key=lambda h: -h["score"] )[:6])
+        results.sort(key=lambda h: -h["score"])
 
-        unique: Dict[tuple, Dict[str, Any]] = {}
+        query_terms = set(str(query).lower().replace("_", " ").split())
+        framework = getattr(self, "framework_index", {})
+        imports = getattr(self, "import_index", {})
         for hit in results:
-            key = (hit["kind"], hit["id"])
-            if key not in unique or hit["score"] > unique[key]["score"]:
-                unique[key] = hit
-        return sorted(unique.values(), key=lambda h: -h["score"] )[:30]
+            hit_file = hit.get("file", "")
+            hit_id = str(hit.get("id", "")).lower()
+            hit_name = posixpath.basename(hit_file).lower()
+            if any(term and (term == hit_name or term in hit_id) for term in query_terms):
+                hit["score"] = round(hit["score"] + 2.0, 2)
+            if hit_file in imports:
+                if any(term in " ".join(imports[hit_file]).lower() for term in query_terms):
+                    hit["score"] = round(hit["score"] + 1.5, 2)
+            if hit_file in framework:
+                entries = " ".join(framework[hit_file].get("entries", [])).lower()
+                if any(term in entries for term in query_terms):
+                    hit["score"] = round(hit["score"] + 1.0, 2)
+
+        return sorted(results, key=lambda h: -h["score"] )[:30]
 
     # ---- lookups -----------------------------------------------------------
     def resolve_file(self, path: str) -> Optional[str]:
@@ -162,6 +156,16 @@ class RepoIndex:
         if ref in self.function_index:
             return [ref]
         lowered = ref.lower()
+        qualified = getattr(self, "qualified_symbols", {})
+        if lowered in qualified:
+            fid = qualified[lowered].get("id")
+            return [fid] if fid in self.function_index else []
+        qualified_matches = [
+            meta["id"] for key, meta in qualified.items()
+            if key.endswith("::" + lowered) or meta.get("qualified_name", "").lower().endswith("::" + lowered)
+        ]
+        if len(qualified_matches) == 1:
+            return qualified_matches
         exact = [f for f in self.function_index if f.lower() == lowered]
         if exact:
             return exact
@@ -208,12 +212,12 @@ class RepoIndex:
         project_name = os.getenv("PROJECT_NAME")
         manifest = self.repository_manifest if isinstance(self.repository_manifest, dict) else {}
         changed = False
-        allowed = {".asp", ".inc", ".js", ".xml"}
+        allowed = TEXT_EXTENSIONS
         current_files = set()
         for path in self.repo_root.rglob("*"):
             if not path.is_file() or path.suffix.lower() not in allowed:
                 continue
-            if set(path.relative_to(self.repo_root).parts) & {".git", "node_modules", "bin", "obj", ".svn", "__pycache__"}:
+            if set(path.relative_to(self.repo_root).parts) & SKIP_DIRS:
                 continue
             rel = path.relative_to(self.repo_root).as_posix()
             current_files.add(rel)
@@ -226,7 +230,7 @@ class RepoIndex:
         if not changed:
             return False
 
-        RepositoryIndexer(self.repo_root).save(artifact_folder, project_name)
+        RepositoryIndexer(self.repo_root).save(artifact_folder)
         refreshed = RepoIndex.load(artifact_folder, self.repo_root)
         for name in REQUIRED_ARTIFACTS:
             setattr(self, name, getattr(refreshed, name))

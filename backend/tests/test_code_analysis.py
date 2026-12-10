@@ -8,6 +8,12 @@ from app.agents.code_analysis_agent.code_analysis import (
     _artifact_folder,
     run_code_analysis,
 )
+from fake_llm import Scripted, call
+
+
+def NoEvidenceLLM():
+    """Answers at once without citing any code, so no real model is called."""
+    return Scripted(call("submit_findings", status="inconclusive", root_cause="", confidence=0))
 
 
 class CodeAnalysisContractTests(unittest.TestCase):
@@ -39,7 +45,7 @@ class CodeAnalysisContractTests(unittest.TestCase):
                 "ticket_id": "T-1",
                 "jira_raw_data": {"Summary": "SLAC overflow", "Ticket Id": "T-1"},
                 "analysis_report": {},
-            })
+            }, NoEvidenceLLM())
 
             report = result["code_analysis_report"]
             self.assertEqual(report["investigation_status"], "inconclusive")
@@ -69,7 +75,7 @@ class CodeAnalysisContractTests(unittest.TestCase):
                 "ticket_id": "T-LIVE",
                 "jira_raw_data": {"Summary": "No matching source", "Ticket Id": "T-LIVE"},
                 "analysis_report": {},
-            })
+            }, NoEvidenceLLM())
 
             report = result["code_analysis_report"]
             self.assertIsNotNone(report)
@@ -84,8 +90,25 @@ class CodeAnalysisContractTests(unittest.TestCase):
 
             folder = _artifact_folder()
             self.assertTrue(folder.name.endswith("_artifacts"))
+            self.assertEqual(folder.parent.name, "artifacts")
 
-    def test_explicit_artifact_folder_override_wins(self):
+    def test_legacy_container_resolves_to_populated_project_folder(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_root = Path(temp_dir) / "DemoProject"
+            project_root.mkdir()
+            container = Path(temp_dir) / "artifacts"
+            legacy = container / "DemoProject_artifacts"
+            legacy.mkdir(parents=True)
+            for name in ("function_index", "file_index", "symbol_index", "dependency_index"):
+                (legacy / f"{name}.json").write_text("{}", encoding="utf-8")
+
+            os.environ["BASE_ROOT_DIRECTORY"] = str(project_root)
+            os.environ["CODE_ANALYSIS_ARTIFACTS_FOLDER"] = str(container)
+            os.environ.pop("PROJECT_NAME", None)
+
+            self.assertEqual(_artifact_folder(), legacy.resolve())
+
+    def test_explicit_artifact_folder_holds_a_project_subfolder(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             project_root = Path(temp_dir) / "ProjectA"
             project_root.mkdir()
@@ -93,7 +116,9 @@ class CodeAnalysisContractTests(unittest.TestCase):
             os.environ["BASE_ROOT_DIRECTORY"] = str(project_root)
             os.environ["CODE_ANALYSIS_ARTIFACTS_FOLDER"] = str(explicit)
 
-            self.assertEqual(_artifact_folder(), explicit.resolve())
+            os.environ.pop("PROJECT_NAME", None)
+
+            self.assertEqual(_artifact_folder(), (explicit / "ProjectA_artifacts").resolve())
 
 
 if __name__ == "__main__":

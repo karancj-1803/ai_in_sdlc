@@ -3,7 +3,8 @@
 Same output contract as the original (CodeAnalysisOutput and the returned state
 keys), but the report now comes from the verified investigation loop.
 Env: BASE_ROOT_DIRECTORY, CODE_ANALYSIS_ARTIFACTS_FOLDER,
-     CODE_ANALYSIS_MAX_STEPS (default 8), CODE_ANALYSIS_PROPOSE_FIX (default true)
+     CODE_ANALYSIS_MAX_TURNS (default 30), CODE_ANALYSIS_MAX_TOKENS (default 300000),
+     CODE_ANALYSIS_PROPOSE_FIX (default true)
 """
 
 from __future__ import annotations
@@ -18,8 +19,10 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from .agent import investigate
+from .artifact_manager import ensure_artifacts
 from .llm import get_provider
 from .repo_index import RepoIndex
+from app.utils import normalize_llm_usage
 
 try:  # inside the real project
     from app.graph.state import AgentState  # type: ignore
@@ -28,7 +31,13 @@ except Exception:  # standalone / tests
 
 log = logging.getLogger("code_analysis_agent")
 
+DEFAULT_ARTIFACTS_ROOT = Path(__file__).resolve().parent / "artifacts"
+ATTACHMENTS_ROOT = Path(__file__).resolve().parents[2] / "attachments"
+TEXT_ATTACHMENTS = {".txt", ".log", ".json", ".csv", ".xml", ".md"}
+MAX_ATTACHMENTS, MAX_ATTACHMENT_CHARS, MAX_COMMENT_CHARS = 5, 3000, 4000
+
 INVESTIGATION_STATUSES = {
+    "analysis_failed",
     "confirmed",
     "probable",
     "inconclusive",
@@ -97,6 +106,18 @@ class SingleProblemFile(BaseModel):
     code_fix_suggestion: str = ""
 
 
+class FixItem(BaseModel):
+    """One checked edit: old_code was found exactly once at these lines in the file on disk."""
+    file: str
+    start_line: int
+    end_line: int
+    old_code: str
+    new_code: str
+    why: str = ""
+    syntax: str = "not checked"
+    warnings: List[str] = Field(default_factory=list)
+
+
 class CodeAnalysisOutput(BaseModel):
     ticket_id: str
     problem_summary: str = ""
@@ -115,10 +136,15 @@ class CodeAnalysisOutput(BaseModel):
     alternative_fix_strategies: List[str] = Field(default_factory=list)
     potential_risks: List[str] = Field(default_factory=list)
     single_problem_file: SingleProblemFile = Field(default_factory=SingleProblemFile)
+    fixes: List[FixItem] = Field(default_factory=list)
+    # {file, start_line, end_line, why, new_code, problem}: places whose edit failed the check.
+    rejected_fixes: List[Dict[str, Any]] = Field(default_factory=list)
+    review: Dict[str, Any] = Field(default_factory=lambda: {"verdict": "not_reviewed", "reasons": []})
     confidence: float = 0.0
     decision_reason: str = ""
     recommended_route: str = "stp_preparation"
     llm_provider: str = ""
+    llm_usage: Dict[str, Any] = Field(default_factory=dict)
 
     # Backward-compatible fields used by the existing workflow contract.
     target_files: List[str] = Field(default_factory=list)
@@ -168,11 +194,11 @@ def _project_name(workspace_root: Path) -> str:
 
 
 def _artifact_folder(state: Optional[Dict[str, Any]] = None) -> Path:
-    configured = os.getenv("CODE_ANALYSIS_ARTIFACTS_FOLDER")
-    workspace_root = _workspace_root(state)
-    project_name = _project_name(workspace_root)
-
-    return (Path(configured) / f"{project_name}_artifacts").resolve()
+    configured = (os.getenv("CODE_ANALYSIS_ARTIFACTS_FOLDER") or "").strip()
+    project_name = _project_name(_workspace_root(state))
+    root = Path(configured) if configured else DEFAULT_ARTIFACTS_ROOT
+    # Always a per-project subfolder: the indexer replaces its whole output folder.
+    return (root / f"{project_name}_artifacts").resolve()
 
 
 def _first(raw: Dict[str, Any], names: List[str]) -> str:
@@ -212,6 +238,120 @@ def _seed_keywords(
         return []
 
 
+def _as_dict(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_text_list(value: Any) -> List[str]:
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    return []
+
+
+def _format_jira_analysis_context(analysis: Dict[str, Any]) -> str:
+    """Convert Jira analysis findings into labeled context for code investigation."""
+    if not analysis:
+        return ""
+
+    issue = _as_dict(analysis.get("issue_summary"))
+    evidence = _as_dict(analysis.get("evidence_analysis"))
+    docs = _as_dict(analysis.get("documentation_insights"))
+    root_cause = _as_dict(analysis.get("root_cause_analysis"))
+    confidence = _as_dict(root_cause.get("confidence"))
+    recommended = _as_dict(analysis.get("recommended_action"))
+    verification = _as_dict(analysis.get("verification_plan"))
+    decision = _as_dict(analysis.get("jira_decision"))
+
+    sections: List[tuple[str, Any]] = [
+        ("Reported problem", issue.get("reported_problem")),
+        ("Affected area", issue.get("affected_area")),
+        ("Business impact", issue.get("business_impact")),
+        ("Actual output", issue.get("actual_output")),
+        ("Expected output", issue.get("expected_output")),
+        ("Symptoms", _as_text_list(evidence.get("symptoms"))),
+        ("Errors", _as_text_list(evidence.get("errors"))),
+        ("Observations", _as_text_list(evidence.get("observations"))),
+        ("Missing information", _as_text_list(evidence.get("missing_information"))),
+        ("Likely root cause (hypothesis)", root_cause.get("likely_root_cause")),
+        ("Supporting evidence", _as_text_list(root_cause.get("supporting_evidence"))),
+        ("Alternative hypotheses", _as_text_list(root_cause.get("alternative_hypotheses"))),
+        ("Root-cause confidence", f"{confidence.get('confidence_level', '')}: {confidence.get('explanation', '')}".strip(" :")),
+        ("Primary recommendation", recommended.get("primary_recommendation")),
+        ("Alternative actions", _as_text_list(recommended.get("alternative_actions"))),
+        ("Risks", _as_text_list(recommended.get("risks"))),
+        ("Validation steps", _as_text_list(verification.get("validation_steps"))),
+        ("Expected results", _as_text_list(verification.get("expected_results"))),
+        ("Regression checks", _as_text_list(verification.get("regression_checks"))),
+        ("Relevant documents", _as_text_list(docs.get("relevant_documents"))),
+        ("Relevant pages", _as_text_list(docs.get("relevant_pages"))),
+        ("Relevant sections", _as_text_list(docs.get("relevant_sections"))),
+        ("Documentation findings", _as_text_list(docs.get("key_findings"))),
+        ("Jira route decision", f"{decision.get('issue_scope', '')} / {decision.get('route', '')}: {decision.get('decision_reason', '')}".strip(" /:")),
+    ]
+
+    lines = ["JIRA ANALYSIS CONTEXT"]
+    for label, value in sections:
+        if isinstance(value, list):
+            items = [str(item).strip() for item in value if str(item).strip()]
+            if items:
+                lines.append(f"{label}: " + " | ".join(items))
+        elif isinstance(value, str) and value.strip():
+            lines.append(f"{label}: {value.strip()}")
+    return "\n".join(lines)
+
+
+def _attachment_text(download_url: str) -> str:
+    """Text of a downloaded attachment, only from inside the attachments folder."""
+    if not download_url.startswith("/attachments/"):
+        return ""
+    root = ATTACHMENTS_ROOT.resolve()
+    path = (root / download_url[len("/attachments/"):]).resolve()
+    if root not in path.parents or path.suffix.lower() not in TEXT_ATTACHMENTS:
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")[:MAX_ATTACHMENT_CHARS]
+    except OSError:
+        return ""
+
+
+def _ticket_activity(jira: Dict[str, Any]) -> str:
+    """Comments and attachments as labeled text. Author names are left out."""
+    lines: List[str] = []
+    comments = [str(c.get("comment") or "").strip()
+                for c in jira.get("Comments") or [] if isinstance(c, dict)]
+    joined = "\n- ".join(c for c in comments if c)
+    if joined:  # keep the newest when too long
+        lines.append("JIRA COMMENTS\n- " + joined[-MAX_COMMENT_CHARS:])
+    for item in (jira.get("Attachment") or [])[:MAX_ATTACHMENTS]:
+        if not isinstance(item, dict):
+            continue
+        lines.append(f"ATTACHMENT: {item.get('filename') or 'unnamed'}")
+        text = _attachment_text(str(item.get("download_url") or ""))
+        if text:
+            lines.append(text)
+    return "\n".join(lines)
+
+
+def _handoff_evidence(index: RepoIndex, primary: Dict[str, Any], evidence: List[Dict[str, Any]],
+                      root_cause: str) -> List[Dict[str, Any]]:
+    """Evidence with the primary location first, so every consumer reads the same place."""
+    if not primary:
+        return evidence
+    file, start, end = primary["file"], primary["start_line"], primary["end_line"]
+    same = [e for e in evidence
+            if e["file"] == file and e["start_line"] <= end and start <= e["end_line"]]
+    first = {
+        **primary,
+        "snippet": "\n".join(index.lines(file)[start - 1:min(end, start + 24)]),
+        "explanation": same[0]["explanation"] if same else root_cause,
+    }
+    rest = [e for e in evidence
+            if (e["file"], e["start_line"], e["end_line"]) != (file, start, end)]
+    return [first] + rest
+
+
 def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
     jira = state.get("jira_raw_data") or {}
     jira = jira if isinstance(jira, dict) else {}
@@ -238,46 +378,32 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
             "error_messages",
         ],
     )
-    extra = "\n".join(
-        str(v)
-        for v in (
-            issue.get("actual_output"),
-            issue.get("expected_output"),
-            issue.get("affected_area"),
-        )
-        if v
-    )
+    jira_context = _format_jira_analysis_context(analysis)
+    extra = "\n".join(part for part in (jira_context, _ticket_activity(jira)) if part)
     provider = get_provider()
 
     try:
-        index = RepoIndex.load(_artifact_folder(state), _workspace_root(state))
-        index.refresh_if_needed(_artifact_folder(state))
+        artifact_folder = _artifact_folder(state)
+        lifecycle = ensure_artifacts(_workspace_root(state), artifact_folder)
+        log.info("Code analysis artifacts %s: %s", lifecycle["action"], artifact_folder)
+        index = RepoIndex.load(artifact_folder, _workspace_root(state))
         result = investigate(
             {"summary": summary, "description": description, "extra": extra},
             index,
             llm,
-            max_steps=int(os.getenv("CODE_ANALYSIS_MAX_STEPS", "8")),
+            max_turns=int(os.getenv("CODE_ANALYSIS_MAX_TURNS") or 30),
+            max_tokens_total=int(os.getenv("CODE_ANALYSIS_MAX_TOKENS") or 300_000),
             propose_fix=os.getenv("CODE_ANALYSIS_PROPOSE_FIX", "true").lower()
             != "false",
             seed_keywords=_seed_keywords(summary, description, analysis),
         )
     except Exception as exc:  # noqa: BLE001
         log.exception("Code analysis failed")
-        return CodeAnalysisOutput(
-            ticket_id=ticket_id,
-            problem_summary=summary,
-            investigation_status="inconclusive",
-            code_change_required=False,
-            needs_code_change=False,
-            decision_reason=f"Code analysis could not be completed: {exc}",
-            impact_assessment=f"Code analysis could not be completed: {exc}",
-            llm_provider=provider,
-            notes=[f"ERROR: {exc}"],
-        ).model_dump()
+        return _failed_report(ticket_id, summary, str(exc))
 
     primary = result["primary_location"]
     fix = result["proposed_fix"]
-    ev = result["evidence"]
+    ev = _handoff_evidence(index, primary, result["evidence"], result["root_cause"])
     conf = result["confidence"] / 100.0
 
     deps: List[DependencyPathItem] = []
@@ -371,30 +497,47 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
         recommended_fix_strategy=fix["strategy"],
         minimum_safe_change=fix["minimum_safe_change"],
         alternative_fix_strategies=[],
-        potential_risks=fix["risks"],
+        potential_risks=fix["risks"] + [w for f in result["fixes"] for w in f.get("warnings", [])],
+        fixes=[FixItem(**f) for f in result["fixes"]],
+        rejected_fixes=result["rejected_fixes"],
+        review=result["review"],
         single_problem_file=SingleProblemFile(
             file=primary.get("file", ""),
             line_range=(
                 _range(primary["start_line"], primary["end_line"]) if primary else ""
             ),
             function=primary.get("function", ""),
-            snippet=ev[0]["snippet"] if ev else "",
-            code_fix_suggestion=fix["code_change"],
+            snippet=ev[0]["snippet"] if primary else "",
+            # the checked edits win over the model's free text
+            code_fix_suggestion="\n\n".join(f"{f['file']}:{f['start_line']}-{f['end_line']}\n{f['new_code']}"
+                                            for f in result["fixes"]) or fix["code_change"],
         ),
         confidence=conf,
         decision_reason=reason,
         recommended_route=(
-            "code_development" if result["code_change_required"] else "stp_preparation"
+            "" if result["status"] == "analysis_failed"
+            else "code_development" if result["code_change_required"] else "stp_preparation"
         ),
         llm_provider=provider,
-        target_files=[e["file"] for e in ev],
+        llm_usage={
+            "provider": provider,
+            "model": os.getenv("LLM_MODEL", ""),
+            "input_tokens": int(result["token_usage"]["input"]),
+            "output_tokens": int(result["token_usage"]["output"]),
+            "total_tokens": int(result["token_usage"]["total"]),
+            "usage_available": not bool(result["token_usage"]["estimated"]),
+            "source": "estimated" if result["token_usage"]["estimated"] else "provider",
+            "call_count": result["model_calls"] + result.get("review_calls", 0),
+        },
+        target_files=list(dict.fromkeys(e["file"] for e in ev)),
         impact_assessment=result["impact"]["notes"] or reason,
         proposed_changes=[
             s for s in (fix["strategy"], fix["minimum_safe_change"]) if s
         ],
         validation_steps=result["validation_steps"],
         notes=[
-            f"Tool calls used: {result['steps_used']}",
+            f"Model calls: {result['model_calls']}; tool calls: {result['steps_used']}",
+            "Entry path: " + (" -> ".join(result["entry_path"]) or "not stated"),
             f"Evidence verified: {len(ev)}; discarded (not read by the agent): {result['dropped_evidence']}",
             f"Tokens: in={result['token_usage']['input']} out={result['token_usage']['output']} total={result['token_usage']['total']}" + (" (estimated)" if result['token_usage']['estimated'] else ''),
             f"Evidence strength: {result.get('evidence_strength', 0)}/100",
@@ -404,9 +547,29 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
                 if key != "evidence_strength"
             ),
         ]
+        + [f"Fix rejected: {p}" for p in result["fix_problems"]]
+        + [f"Reviewer {result['review']['verdict']}: {r}" for r in result["review"]["reasons"]]
         + [f"ERROR: {e}" for e in result["errors"]],
     )
     return report.model_dump()
+
+
+def _failed_report(ticket_id: str, summary: str, cause: str) -> Dict[str, Any]:
+    reason = f"Code analysis could not be completed: {cause}"
+    provider = get_provider()
+    report = CodeAnalysisOutput(
+        ticket_id=ticket_id,
+        problem_summary=summary,
+        investigation_status="analysis_failed",
+        decision_reason=reason,
+        impact_assessment=reason,
+        recommended_route="",
+        llm_provider=provider,
+        llm_usage=normalize_llm_usage(provider=provider),
+        notes=[f"ERROR: {cause}"],
+    ).model_dump()
+    report["needs_code_change"] = False
+    return report
 
 
 def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # type: ignore[valid-type]
@@ -419,7 +582,9 @@ def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # 
         report = build_report(state, llm)
         code_change = bool(report["code_change_required"])
         report["needs_code_change"] = code_change
-        route = "code_development" if code_change else "stp_preparation"
+        failed = report["investigation_status"] == "analysis_failed"
+        # No next step after a failure: approving ends the run instead of testing "no change".
+        route = None if failed else "code_development" if code_change else "stp_preparation"
         errors = [n for n in report["notes"] if n.startswith("ERROR")]
         return {
             "code_analysis_report": report,
@@ -427,13 +592,13 @@ def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # 
             "route": route,
             "decision_reason": report["decision_reason"],
             "logs": [
-                f"[{stamp}] [Code Analysis Agent] Investigated '{ticket_id}' with a verified search/read loop.",
+                f"[{stamp}] [Code Analysis Agent] Investigated '{ticket_id}' with a verified tool-calling loop.",
                 f"[{stamp}] [Code Analysis Agent] status={report['investigation_status']} confidence={report['confidence']}",
                 f"[{stamp}] [Code Analysis Agent] code_change_required={code_change} evidence_items={len(report['evidence'])}"
                 + (f" errors={len(errors)}" if errors else ""),
             ],
             "current_step": "code_analysis",
-            "completed_steps": ["code_analysis"],
+            "completed_steps": [] if failed else ["code_analysis"],
             "step_outputs": {"code_analysis": report},
             "pending_approval": "code_analysis",
             "approval_next": route,
@@ -442,17 +607,18 @@ def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # 
     except Exception as exc:  # noqa: BLE001
         log.exception("run_code_analysis failed")
         message = f"Code analysis failed: {exc}"
+        report = _failed_report(str(ticket_id), "", str(exc))
         return {
-            "code_analysis_report": None,
+            "code_analysis_report": report,
             "needs_code_change": False,
-            "route": "stp_preparation",
+            "route": None,
             "decision_reason": message,
             "logs": [f"[{stamp}] [Code Analysis Agent] Error: {message}"],
             "current_step": "code_analysis",
             "completed_steps": [],
-            "step_outputs": {"code_analysis": None},
+            "step_outputs": {"code_analysis": report},
             "pending_approval": "code_analysis",
-            "approval_next": "stp_preparation",
+            "approval_next": None,
             "error": message,
         }
 
@@ -460,13 +626,27 @@ def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # 
 if __name__ == "__main__":
     import json
     state = {
-        "ticket_id": "DUM-3",
+        "ticket_id": "LMSC-101241",
         "jira_raw_data": {
-            "Summary": "A valid user account cannot log in when the username is entered with uppercase letters.",
-            "Description": "The login page performs a case-sensitive lookup against the stored username and then applies normalization in a way that is inconsistent with the data access provider. Mixed-case input must resolve to the same account as lowercase input."
+            "Summary": "DIGI MOBILE ULD Breakdown Issue – PEN | Core Fix for Error Msg",
+            "Description": """Mobile INC: INC11949909
+Description: We have conducted on-site field testing at PEN to verify the ULD Breakdown function and have followed the instructions provided. However, the error still persists despite the validation and testing performed.
+Import ULD-Check in by ULD
+We have verified the ULD check-in process and confirmed that it is functioning as expected. At PEN station, ULDs are typically checked in to 99DUMMY. For testing at other locations, users have successfully performed the check-in process at import locations such as 1IHEA and 1ICAG.
+Import ULD- ULD Breakdown 
+At this stage user is unable to perform the ULD breakdown for master AWB as an error message appears during the process "Error!: There are no records Matching Your request".
+The locations 99DUMMY, 1IHEA, 1ICAG, and Import Location could not be processed during the 2nd stage of the ULD breakdown, although the 1st stage was completed successfully.
+All locations entered have been registered in LMS under the Terminal Structure. However, the system is still displaying the error message 'No records matching your request.' Kindly investigate and rectify the highlighted issue. Thank you.
+Which Environment?: Production
+What product does this Incident relate to?:Mobile
+What screen or transaction are you using?:
+DIGI MOBILE- ULD BREAKDOWN
+What was the system response or error message?:There are no records Matching Your request
+What is the AWB number?: nil"""
         },
     }
     out = run_code_analysis(state)
+    from pprint import pprint
     with open(f'caa_result_{state["ticket_id"]}.txt' , 'w') as f:
         json.dump(out, f , indent=2)
-    print(out['code_analysis_report'])
+    pprint(out['code_analysis_report'])

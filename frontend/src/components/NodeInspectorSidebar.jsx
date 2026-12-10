@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   X, CheckCircle, FileText, CheckSquare,
-  PauseCircle, Clock, Loader2
+  PauseCircle, Clock, Loader2, XCircle
 } from 'lucide-react';
 import JiraIngestionMetadata from './JiraIngestionMetadata';
 import JiraAnalysisMetadata from './JiraAnalysisMetadata';
@@ -9,6 +9,7 @@ import CodeAnalysisMetadata from './CodeAnalysisMetadata';
 import CodeDevelopmentMetadata from './CodeDevelopmentMetadata';
 import CodeReviewMetadata from './CodeReviewMetadata';
 import STPPreparationMetadata from './STPPreparationMetadata';
+import LlmUsageSummary from './LlmUsageSummary';
 
 const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, theme }) => {
   const isVisible = !!selectedNode;
@@ -23,7 +24,11 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
   const isPaused = graphState?.pending_approval === nodeId;
   const isClosureTerminal = nodeId === 'jira_closure' && completedSteps.includes('jira_closure') && graphState?.current_step === 'completed';
   const isCompleted = (completedSteps.includes(nodeId) && !isPaused) || isClosureTerminal;
-  const isRunning = graphState?.current_step === nodeId && !isPaused;
+  // A development run that produced no patch ends the workflow with its error in the state.
+  const developmentError = nodeId === 'code_development' && !artifactData && graphState?.current_step === 'code_development'
+    ? graphState?.error || null
+    : null;
+  const isRunning = graphState?.current_step === nodeId && !isPaused && !developmentError;
   const isUnlocked = (() => {
     if (!graphState) return nodeId === 'jira_ingestion';
     if (nodeId === 'jira_ingestion') return true;
@@ -41,7 +46,9 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
   })();
   const effectiveStatus = isPaused
     ? 'PAUSED'
-    : isCompleted
+    : developmentError
+      ? 'FAILED'
+      : isCompleted
       ? 'COMPLETED'
       : isRunning
         ? 'RUNNING'
@@ -110,6 +117,10 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
             <span className="text-amber-600 bg-amber-100 border flex items-center gap-1 border-amber-200 px-2 py-0.5 rounded font-semibold animate-pulse transition-all duration-300 ease-out dark:text-amber-400 dark:bg-amber-950/80 dark:border-amber-800">
               <PauseCircle className="w-3 h-3 text-amber-500 dark:text-amber-300" />Action Required (HITL)
             </span>
+          ) : status === 'FAILED' ? (
+            <span className="text-rose-600 bg-rose-100 border flex items-center gap-1 border-rose-200 px-2 py-0.5 rounded font-semibold dark:text-rose-400 dark:bg-rose-950/80 dark:border-rose-800">
+              <XCircle className="w-3 h-3" />Failed
+            </span>
           ) : status === 'COMPLETED' ? (
             <span className="text-emerald-600 bg-emerald-100 flex items-center gap-1 border border-emerald-200 px-2 py-0.5 rounded font-semibold transition-all duration-300 ease-out dark:text-emerald-400 dark:bg-emerald-950/80 dark:border-emerald-800">
               <CheckCircle className="w-3 h-3 text-emerald-500 dark:text-emerald-400" />Completed
@@ -167,6 +178,12 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
                   {JSON.stringify(artifactData, null, 2)}
                 </pre>
               )
+            ) : developmentError ? (
+              <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+                <div className="mb-1 font-semibold">Code development could not produce a patch</div>
+                <div className="whitespace-pre-wrap break-words">{String(developmentError)}</div>
+                <div className="mt-2 text-[11px] opacity-80">The run has ended. Nothing was changed in the repository.</div>
+              </div>
             ) : (
               <div className="p-6 border border-dashed border-slate-300 rounded-lg text-center text-xs text-slate-500 transition-all duration-300 ease-out dark:border-slate-800 dark:text-slate-500">
                 No artifact generated yet. Trigger node to produce output.
@@ -195,6 +212,18 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
                 3 of 3 Test Scenarios Passed (100% Coverage). Ready for L3 UAT Sign-off.
               </div>
             </div>
+          )}
+
+          {(llmUsage || (nodeId === 'jira_closure' && graphState?.run_llm_usage)) && (
+            <LlmUsageSummary
+              usage={
+                nodeId === 'jira_closure'
+                  ? (artifactData?.llm_usage || artifactData?.run_llm_usage || graphState?.run_llm_usage)
+                  : llmUsage
+              }
+              runUsage={graphState?.run_llm_usage}
+              isClosure={nodeId === 'jira_closure'}
+            />
           )}
         </div>
 

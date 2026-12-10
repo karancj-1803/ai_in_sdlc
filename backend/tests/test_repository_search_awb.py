@@ -1,6 +1,11 @@
 import unittest
 from pathlib import Path
 
+import pytest
+
+# The old agent under archive/ is not part of the repository.
+pytest.importorskip("archive.old_code_analysis_agent")
+
 from archive.old_code_analysis_agent.knowlegde_graph.repository_builder import RepositoryIndexer
 from archive.old_code_analysis_agent.knowlegde_graph.repository_search import RepositorySearch
 

@@ -42,6 +42,8 @@ class AgentState(TypedDict, total=False):
     l3_approval_status: Optional[str]  # "PENDING", "APPROVED", "REJECTED"
     l3_feedback: Optional[str]
     jira_closure_status: Optional[Dict[str, Any]]
+    llm_usage: Optional[Dict[str, Any]]
+    run_llm_usage: Optional[Dict[str, Any]]
     
     # Progress & Logging with reducers for parallel branch support
     logs: Annotated[List[str], operator.add]

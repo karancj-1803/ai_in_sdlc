@@ -202,6 +202,8 @@ const getWorkflowNodeStatus = (nodeId, state = {}) => {
     }
     return 'COMPLETED';
   }
+  // A development run that produced no patch ends the workflow with its error in the state.
+  if (currentStep === nodeId && nodeId === 'code_development' && state?.error && !state?.code_patch) return 'FAILED';
   if (currentStep === nodeId) return 'RUNNING';
 
   if (nodeId === 'jira_ingestion') return 'PENDING';

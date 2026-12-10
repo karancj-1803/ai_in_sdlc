@@ -43,18 +43,33 @@ export default function CodeAnalysisMetadata({ data }) {
   const candidateFunctions = normalizeList(payload.candidate_functions);
   const risks = normalizeList(payload.potential_risks);
   const alternativeFixes = normalizeList(payload.alternative_fix_strategies);
+  const fixes = Array.isArray(payload.fixes) ? payload.fixes.filter((f) => f && typeof f === 'object') : [];
   const confidence = typeof payload.confidence === 'number' ? `${Math.round(payload.confidence * 100)}%` : '—';
   const needsChange = payload.code_change_required ?? payload.needs_code_change;
 
   return (
     <div className="space-y-3 text-slate-700 dark:text-slate-200">
+      {payload.investigation_status === 'analysis_failed' && (
+        <div role="alert" className="rounded-xl border border-red-300 bg-red-50 p-3 text-xs leading-relaxed break-words text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
+          <div className="font-semibold">Analysis failed. No conclusion was reached about the code.</div>
+          <div className="mt-1">{formatText(payload.decision_reason)}</div>
+          <div className="mt-1">Approving this step ends the run. Start the ticket again once the cause is fixed.</div>
+        </div>
+      )}
+
       <Section title="Investigation Summary">
         <div className="grid grid-cols-2 gap-2">
           <Detail label="Ticket" value={payload.ticket_id || 'N/A'} />
           <Detail label="Status" value={payload.investigation_status} />
           <Detail label="Confidence" value={confidence} />
           <Detail label="Code Change" value={needsChange === true ? 'Required' : needsChange === false ? 'Not Required' : 'Unknown'} />
+          <Detail label="Independent Review" value={String(payload.review?.verdict || 'not_reviewed').replace('_', ' ')} />
         </div>
+        {normalizeList(payload.review?.reasons).length > 0 && (
+          <div className="mt-2">
+            <Detail label="Reviewer Notes" value={normalizeList(payload.review.reasons)} />
+          </div>
+        )}
         {payload.problem_summary && (
           <div className="mt-2">
             <Detail label="Problem Summary" value={payload.problem_summary} />

@@ -307,12 +307,6 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact }) {
             </div>
           </div>
           <TextBlock title="Decision Reason" value={decisionReason} />
-          {llmUsageEntries.length > 0 && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-              <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">LLM Usage</div>
-              <div className="grid grid-cols-2 gap-2">{llmUsageEntries.map(([label, value]) => <DetailRow key={label} label={label} value={value} />)}</div>
-            </div>
-          )}
         </>
       )}
     </div>

@@ -8,6 +8,7 @@ from typing import Any, Dict, List
 from dotenv import load_dotenv
 
 from app.graph.state import AgentState
+from app.utils import normalize_llm_usage
 
 
 _CODE_REVIEW_PACKAGE_DIR = Path(__file__).resolve().parent / "code_review" / "src"
@@ -253,6 +254,13 @@ def run_code_review(state: AgentState) -> Dict[str, Any]:
         ).review(review_input)
 
         review_feedback = report.model_dump(by_alias=True)
+        aliased_usage = review_feedback.get("llmUsage") or review_feedback.get("llm_usage") or {}
+        canonical_usage = normalize_llm_usage(
+            aliased_usage,
+            provider="google",
+            model=os.getenv("CODE_REVIEW_GEMINI_MODEL", "gemini-3.7-flash"),
+        )
+        review_feedback["llm_usage"] = canonical_usage
         review_feedback["is_passed"] = report.ready_for_merge
         review_feedback["recommendation"] = report.final_decision_reason
 
@@ -270,6 +278,7 @@ def run_code_review(state: AgentState) -> Dict[str, Any]:
             "step_outputs": {"code_review": review_feedback},
             "pending_approval": "code_review",
             "approval_next": "stp_preparation",
+            "llm_usage": canonical_usage,
             "error": None,
         }
     except Exception as exc:

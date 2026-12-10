@@ -36,10 +36,16 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# Enable CORS for React frontend (Vite default localhost:5173)
+def allowed_origins() -> List[str]:
+    """Browser origins that may call the API: the local UI unless CORS_ALLOWED_ORIGINS overrides it."""
+    configured = os.getenv("CORS_ALLOWED_ORIGINS", "")
+    origins = [origin.strip() for origin in configured.split(",") if origin.strip()]
+    return origins or ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -139,9 +145,11 @@ def apply_approved_code_patch(current_values: Dict[str, object], ticket_id: str)
     if not isinstance(patched_files, list) or not patched_files:
         raise HTTPException(status_code=409, detail="Approved patch target file is missing.")
 
-    target_entry = patched_files[0]
-    if not isinstance(target_entry, dict) or not isinstance(target_entry.get("file_path"), str):
-        raise HTTPException(status_code=409, detail="Approved patch target file is invalid.")
+    # Newer proposals list one patch per file; older ones only have the single "patch".
+    entries = code_patch.get("patches")
+    if not isinstance(entries, list) or not entries:
+        entries = [{"file_path": patched_files[0].get("file_path") if isinstance(patched_files[0], dict) else None,
+                    "patch": patch_data}]
 
     report = code_analysis_report if isinstance(code_analysis_report, dict) else {}
     repo_root_value = report.get("repo_root") or report.get("repository_root")
@@ -151,24 +159,31 @@ def apply_approved_code_patch(current_values: Dict[str, object], ticket_id: str)
         raise HTTPException(status_code=409, detail="Application root is not configured.")
 
     repo_root = Path(repo_root_value).expanduser().resolve()
-    target_path = Path(str(target_entry["file_path"])).expanduser()
-    if not target_path.is_absolute():
-        target_path = repo_root / target_path
-    target_path = target_path.resolve()
+    targets = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("file_path"), str):
+            raise HTTPException(status_code=409, detail="Approved patch target file is invalid.")
+        target_path = Path(entry["file_path"]).expanduser()
+        if not target_path.is_absolute():
+            target_path = repo_root / target_path
+        target_path = target_path.resolve()
+
+        try:
+            target_path.relative_to(repo_root)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Approved patch target is outside the application root.")
+
+        if not target_path.is_file():
+            raise HTTPException(status_code=404, detail="Approved patch target file was not found.")
+        try:
+            targets.append((target_path, PatchProposal.model_validate(entry.get("patch"))))
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail=f"Approved patch proposal is invalid: {exc}")
 
     try:
-        target_path.relative_to(repo_root)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Approved patch target is outside the application root.")
-
-    if not target_path.is_file():
-        raise HTTPException(status_code=404, detail="Approved patch target file was not found.")
-
-    try:
-        patch = PatchProposal.model_validate(patch_data)
-        application_result = CodingAgent().apply_patch(
-            target_path,
-            patch,
+        # All files or none: a failure part way restores the files already written.
+        application_result = CodingAgent().apply_patch_set(
+            targets,
             backup_root=repo_root / "backup",
             ticket_id=ticket_id,
             repo_root=repo_root,
@@ -179,7 +194,7 @@ def apply_approved_code_patch(current_values: Dict[str, object], ticket_id: str)
     updated_patch = dict(code_patch)
     updated_patch.update(application_result)
     updated_patch["status"] = "APPLIED"
-    updated_patch["patched_file"] = str(target_path)
+    updated_patch["patched_file"] = str(targets[0][0])
     return updated_patch
 
 
@@ -211,9 +226,9 @@ def run_agentic_workflow(ticket_id: str):
 
 @app.post("/api/v1/approve")
 def approve_workflow(req: ApproveWorkflowRequest):
-    normalized_decision = normalize_human_decision(req.approval_text) or normalize_human_decision(req.decision)
-    if normalized_decision is None:
-        raise ValueError(f"Unsupported approval decision: {req.decision}")
+    # A rejection in either field wins: free text must never turn it into an approval.
+    decisions = (normalize_human_decision(req.decision), normalize_human_decision(req.approval_text))
+    normalized_decision = "rejected" if "rejected" in decisions else "approved"
 
     thread_id = req.thread_id or req.ticket_id
     config = {

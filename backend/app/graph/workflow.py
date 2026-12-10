@@ -4,7 +4,7 @@ from langgraph.types import interrupt, Command
 from langgraph.errors import GraphInterrupt
 
 from app.graph.state import AgentState
-from app.utils import log_agent_file, log_agent_terminal
+from app.utils import log_agent_file, log_agent_terminal, merge_llm_usage, normalize_llm_usage
 
 
 def _snapshot_agent_input(agent_name: str, state: AgentState):
@@ -78,13 +78,14 @@ def _snapshot_agent_output(agent_name: str, result):
         return {"result": result}
 
     if agent_name == "jira_ingestion":
-        return {"jira_raw_data": result.get("jira_raw_data"), "error": result.get("error")}
+        return {"jira_raw_data": result.get("jira_raw_data"), "llm_usage": result.get("llm_usage"), "error": result.get("error")}
     if agent_name == "jira_analysis":
         return {
             "analysis_report": result.get("analysis_report"),
             "issue_scope": result.get("issue_scope"),
             "route": result.get("route"),
             "decision_reason": result.get("decision_reason"),
+            "llm_usage": result.get("llm_usage"),
             "error": result.get("error"),
         }
     if agent_name == "code_analysis":
@@ -93,18 +94,19 @@ def _snapshot_agent_output(agent_name: str, result):
             "needs_code_change": result.get("needs_code_change"),
             "route": result.get("route"),
             "decision_reason": result.get("decision_reason"),
+            "llm_usage": result.get("llm_usage"),
             "error": result.get("error"),
         }
     if agent_name == "code_development":
-        return {"code_patch": result.get("code_patch"), "error": result.get("error")}
+        return {"code_patch": result.get("code_patch"), "llm_usage": result.get("llm_usage"), "error": result.get("error")}
     if agent_name == "code_review":
-        return {"review_feedback": result.get("review_feedback"), "error": result.get("error")}
+        return {"review_feedback": result.get("review_feedback"), "llm_usage": result.get("llm_usage"), "error": result.get("error")}
     if agent_name == "stp_preparation":
-        return {"stp_plan": result.get("stp_plan"), "error": result.get("error")}
+        return {"stp_plan": result.get("stp_plan"), "llm_usage": result.get("llm_usage"), "error": result.get("error")}
     if agent_name == "stp_execution":
-        return {"stp_execution_report": result.get("stp_execution_report"), "error": result.get("error")}
+        return {"stp_execution_report": result.get("stp_execution_report"), "llm_usage": result.get("llm_usage"), "error": result.get("error")}
     if agent_name == "jira_closure":
-        return {"jira_closure_status": result.get("jira_closure_status"), "error": result.get("error")}
+        return {"jira_closure_status": result.get("jira_closure_status"), "llm_usage": result.get("llm_usage"), "run_llm_usage": result.get("run_llm_usage"), "error": result.get("error")}
     if agent_name == "human_approval":
         return {"human_decision": result.get("human_decision"), "current_step": result.get("current_step")}
 
@@ -148,6 +150,27 @@ def wrap_agent_node(agent_name: str, node_fn):
             log_agent_file(agent_name, "start", ticket_id, input_data=agent_input)
         try:
             result = node_fn(state)
+            if isinstance(result, dict):
+                if agent_name == "jira_closure":
+                    run_usage = state.get("run_llm_usage") or result.get("run_llm_usage") or {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0, "by_agent": {}}
+                    result["run_llm_usage"] = run_usage
+                    result["llm_usage"] = {"overall": run_usage, "by_agent": run_usage.get("by_agent") or {}}
+                    closure_status = result.get("jira_closure_status")
+                    if isinstance(closure_status, dict):
+                        closure_status["llm_usage"] = result["llm_usage"]
+                        closure_status["run_llm_usage"] = run_usage
+                else:
+                    agent_usage = result.get("llm_usage")
+                    if agent_usage is None:
+                        step_outputs = result.get("step_outputs") or {}
+                        agent_artifact = step_outputs.get(agent_name)
+                        if isinstance(agent_artifact, dict):
+                            agent_usage = agent_artifact.get("llm_usage") or agent_artifact.get("llmUsage")
+                    if agent_usage is not None:
+                        agent_usage = normalize_llm_usage(agent_usage)
+                        result["llm_usage"] = agent_usage
+                        run_usage = merge_llm_usage(state.get("run_llm_usage"), agent_name, agent_usage)
+                        result["run_llm_usage"] = run_usage
             if agent_name == "human_approval":
                 decision = _human_approval_decision(result)
                 if decision in {"approved", "rejected"}:
@@ -185,10 +208,17 @@ def route_after_jira_analysis(state: AgentState):
 
 
 def route_after_code_analysis(state: AgentState):
+    report = state.get("code_analysis_report") or {}
+    if report.get("investigation_status") == "analysis_failed":
+        return END
     needs_code_change = state.get("needs_code_change")
     if needs_code_change is None:
         return "code_development" if str(state.get("issue_scope") or "application").lower() == "application" else "stp_preparation"
     return "code_development" if bool(needs_code_change) else "stp_preparation"
+
+
+def route_after_code_development(state: AgentState):
+    return "human_approval" if state.get("code_patch") else END
 
 
 def normalize_human_decision(value):
@@ -298,7 +328,9 @@ def build_sdlc_graph(interrupt_nodes=None):
     builder.add_edge("jira_ingestion", "human_approval")
     builder.add_edge("jira_analysis", "human_approval")
     builder.add_edge("code_analysis", "human_approval")
-    builder.add_edge("code_development", "human_approval")
+    # A failed development run has no patch to approve, so it ends instead of waiting on a dead approval.
+    builder.add_conditional_edges("code_development", route_after_code_development,
+                                  {"human_approval": "human_approval", END: END})
     builder.add_edge("code_review", "human_approval")
     builder.add_edge("stp_preparation", "human_approval")
     builder.add_edge("stp_execution", "human_approval")

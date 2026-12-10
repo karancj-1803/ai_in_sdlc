@@ -1,0 +1,12 @@
+{
+  "name": "backend-tools",
+  "private": true,
+  "description": "Node helpers the backend agents call to check source files. Install once with: npm install (in this folder).",
+  "type": "module",
+  "dependencies": {
+    "postcss": "8.5.34",
+    "postcss-less": "8.1.0",
+    "postcss-scss": "4.0.9",
+    "rolldown": "1.3.4"
+  }
+}

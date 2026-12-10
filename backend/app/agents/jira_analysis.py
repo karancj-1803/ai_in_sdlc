@@ -1,14 +1,25 @@
 import datetime
 import json
 import os
+from pathlib import Path
 from typing import Any, Dict, Optional
 
+from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
 from app.graph.state import AgentState
-# RAG disabled for demo application testing.
-# from app.help_portal.retriever import HelpPortalRetriever
 from app.utils import log_agent_file, log_agent_terminal
+
+
+_BACKEND_ROOT = Path(__file__).resolve().parents[2]
+_PROJECT_ROOT = _BACKEND_ROOT.parent
+load_dotenv(_BACKEND_ROOT / ".env")
+load_dotenv(_PROJECT_ROOT / ".env")
+
+
+def _is_rag_enabled() -> bool:
+    value = (os.getenv("RAG") or "0").strip().lower()
+    return value in {"1", "true", "yes", "on"}
 
 
 def _get_llm_provider() -> str:
@@ -315,21 +326,36 @@ def extract_llm_usage(response: Any) -> Dict[str, Any]:
     return usage
 
 
-# RAG disabled for demo application testing.
 def retrieve_help_context(summary: str, description: str, limit: int = 5) -> list[dict]:
-    """RAG retrieval is intentionally disabled for demo application testing."""
-    return []
+    """Retrieve help content only when RAG is enabled."""
+    if not _is_rag_enabled():
+        return []
 
-# Original Help Portal implementation retained below for future re-enablement:
-# def retrieve_help_context_rag(summary: str, description: str, limit: int = 5) -> list[dict]:
-#     retriever = HelpPortalRetriever()
-#     try:
-#         return retriever.search(
-#             query=f"Summary: {summary}\nDescription: {description}",
-#             limit=limit,
-#         )
-#     finally:
-#         retriever.close()
+    retriever = None
+    try:
+        from app.help_portal.retriever import HelpPortalRetriever
+
+        retriever = HelpPortalRetriever()
+        return retriever.search(
+            query=f"Summary: {summary}\nDescription: {description}",
+            limit=limit,
+        )
+    except Exception as exc:
+        log_agent_terminal(
+            "jira_analysis",
+            "warning",
+            None,
+            error=f"RAG retrieval failed: {exc}",
+        )
+        return []
+    finally:
+        if retriever is not None:
+            close = getattr(retriever, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
 
 
 def _normalize_documentation_insights(
@@ -445,7 +471,23 @@ def _invoke_llm_analysis(
             or "No ticket description was provided.",
         }
 
-        documentation_context = ""
+        documentation_context = []
+        for document in retrieved_context or []:
+            if not isinstance(document, dict):
+                continue
+            documentation_context.append(
+                {
+                    "title": document.get("title")
+                    or document.get("page_name")
+                    or document.get("pageName")
+                    or "",
+                    "url": document.get("source_url") or document.get("url") or "",
+                    "content": document.get("content") or "",
+                }
+            )
+
+        if documentation_context:
+            ticket_payload["Documentation context"] = documentation_context
 
         prompt = ChatPromptTemplate.from_messages(
             [
@@ -663,15 +705,27 @@ def run_jira_analysis(state: AgentState) -> Dict[str, Any]:
             or "No ticket description was provided."
         )
 
-        # RAG disabled for demo application testing.
-        retrieved_context = []
+        rag_enabled = _is_rag_enabled()
+        if rag_enabled:
+            retrieved_context = retrieve_help_context(summary, description, limit=5)
+            rag_status = "RAG retrieval enabled."
+        else:
+            retrieved_context = []
+            rag_status = "RAG retrieval disabled by configuration (RAG=0)."
 
         urls = []
+        for document in retrieved_context:
+            url = document.get("source_url") or document.get("url")
+            if url and url not in urls:
+                urls.append(str(url).strip())
+
+        urls = [url for url in urls if url]
+
         new_logs = [
             f"[{timestamp}] [Jira Analysis Agent] Starting analysis for ticket '{ticket_id}'.",
             f"[{timestamp}] [Jira Analysis Agent] Summary: {summary}",
             f"[{timestamp}] [Jira Analysis Agent] LLM provider configured: {provider}.",
-            f"[{timestamp}] [Jira Analysis Agent] RAG retrieval disabled for demo application testing.",
+            f"[{timestamp}] [Jira Analysis Agent] {rag_status}",
             f"[{timestamp}] [Jira Analysis Agent] Raw Jira payload keys: {', '.join(sorted(jira_raw_data.keys())) if isinstance(jira_raw_data, dict) and jira_raw_data else 'none'}.",
         ]
 

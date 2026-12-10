@@ -1,5 +1,23 @@
 # code_analysis_agent: verified, Copilot-style code analysis
 
+## Supported source scope
+
+- Java
+- .NET C#
+- PHP
+- JavaScript and TypeScript
+- React JSX/TSX
+- Angular TypeScript
+- HTML
+- CSS
+- XML
+- Classic ASP, INC and VBScript
+- Python
+- SQL
+
+This list is what the index extracts functions and hints from. The agent can list,
+search and read any text file, whatever its language.
+
 ## Install into your project
 1. Copy this folder next to your other agent code (e.g. `app/knowlegde_graph/code_analysis_agent/`).
 2. In your LangGraph graph, import the node from here:
@@ -16,23 +34,32 @@
     PROJECT_NAME=<optional project name override>
     CODE_ANALYSIS_ARTIFACTS_FOLDER=<optional explicit override>
 
-When `CODE_ANALYSIS_ARTIFACTS_FOLDER` is omitted, artifacts are stored in
-`<code_analysis_agent>/<sanitized-project-name>_artifact`. Changing
-`BASE_ROOT_DIRECTORY` therefore automatically switches to that project's index.
+Artifacts are stored in `<root>/<sanitized-project-name>_artifacts`, where `<root>`
+is `CODE_ANALYSIS_ARTIFACTS_FOLDER`, or `<code_analysis_agent>/artifacts` when that
+is unset or empty. The per-project subfolder is always added because the indexer
+replaces its whole output folder. Changing `BASE_ROOT_DIRECTORY`
+therefore automatically switches to that project's index.
 
     API_PROVIDER=openai|azure|google|anthropic
     <PROVIDER>_API_KEY=...          (or API_KEY)
     LLM_MODEL=<a currently available model name>   (or <PROVIDER>_MODEL; no stale defaults)
-    CODE_ANALYSIS_MAX_STEPS=8       (optional)
+    CODE_ANALYSIS_MAX_TURNS=30      (optional, model calls per ticket)
+    CODE_ANALYSIS_MAX_TOKENS=300000 (optional, total tokens per ticket)
     CODE_ANALYSIS_PROPOSE_FIX=true  (set false for investigation-only, old behaviour)
 
 ## How it works
-seed search -> LLM picks a tool (search_code / grep / read_function / read_lines /
-find_callers / find_callees / list_includes) -> real code is read -> repeat (<= max steps)
--> final answer, which the program verifies: evidence must be lines the agent opened,
-snippets are re-read from disk, enclosing function is computed from line ranges,
-status/confidence are derived from what verified. Failures are logged and listed in
-`notes` ("ERROR: ...") instead of being swallowed.
+repository overview + ranked search hints -> the model calls tools natively
+(list_dir, glob, grep, read_file, search_index, find_callers; several per turn)
+-> repeat within the turn and token budget -> submit_findings. The program verifies
+it: evidence must come from lines returned by `read_file`, snippets are re-read from
+disk, and enclosing functions are computed from line ranges. When history grows too
+large the oldest tool results are dropped whole. Failures are listed in `notes`
+("ERROR: ...").
+
+Never shown to the model: .gitignore'd files, dependency and build folders, binary,
+minified or very large files, and secret-looking names (`.env*`, `*.pem`, `*.key`,
+`*secret*`, ...). Secrets written inside ordinary source or config files are not
+detected.
 
 ## Tests
     python -m pytest -q    (run from the folder that contains code_analysis_agent/)

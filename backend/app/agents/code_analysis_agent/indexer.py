@@ -16,12 +16,15 @@ Build artifacts:  python -m code_analysis_agent.indexer <repo_root> <out_folder>
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
 import posixpath
 import re
+import shutil
 import sys
+import tempfile
 from collections import defaultdict, deque
 from datetime import datetime
 from pathlib import Path
@@ -29,17 +32,20 @@ from typing import Any, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 
 from .analysis_model import extract_analysis_symbols
+from .language_registry import SKIP_DIRS, TEXT_EXTENSIONS, detect_language
+from .treesitter_functions import find_functions
 
 load_dotenv()
 
 SUPPORTED_PATTERNS = ("*.asp", "*.inc", "*.js", "*.xml")
-SKIP_DIRS = {".git", "node_modules", "bin", "obj", ".svn", "__pycache__"}
 MAX_BODY_CHARS = 40000
 
 INCLUDE_RE = re.compile(r'<!--\s*#include\s+(file|virtual)\s*=\s*(["\'])([^"\']+)\2', re.I)
-VB_DEF_RE = re.compile(r"^[ \t]*(?:(?:Public|Private)[ \t]+)?(Function|Sub)[ \t]+(\w+)", re.I | re.M)
+VB_DEF_RE = re.compile(
+    r"^[ \t]*(?:(?:Public|Private|Protected|Friend|Shared|Static|Async|Overrides|Overridable|Overloads"
+    r"|MustOverride|NotOverridable|Default)[ \t]+)*(Function|Sub)[ \t]+(\w+)", re.I | re.M)
 SCRIPT_BLOCK_RE = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.I | re.S)
-JS_FUNC_RE = re.compile(r"\b(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(")
+JS_FUNC_RE = re.compile(r"\b(?:(?:export|declare|default)\s+)*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(")
 JS_ARROW_RE = re.compile(
     r"(?:async\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
     r"(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>"
@@ -59,6 +65,30 @@ _JS_STRING_RE = re.compile(r"\"(?:[^\"\\\r\n]|\\.)*\"|'(?:[^'\\\r\n]|\\.)*'")
 _JS_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
 _JS_LINE_COMMENT_RE = re.compile(r"//[^\r\n]*")
 
+SQL_OBJECT_RE = re.compile(
+    r"(?im)^[ \t]*(?:CREATE(?:[ \t]+OR[ \t]+(?:REPLACE|ALTER))?|ALTER)[ \t]+"
+    r"(?:PROC(?:EDURE)?|FUNCTION|TRIGGER|VIEW|PACKAGE(?:[ \t]+BODY)?)[ \t]+"
+    r"(?:[\[\]\"`\w$]+\.)*[\[\"`]?([A-Za-z_][\w$]*)"
+)
+SQL_ANY_CREATE_RE = re.compile(r"(?im)^[ \t]*(?:CREATE|ALTER|DROP)\b")
+_PY_NOISE_RE = re.compile(r"\"(?:[^\"\\\r\n]|\\.)*\"|'(?:[^'\\\r\n]|\\.)*'|#[^\r\n]*")
+# `if (x) {` looks like a method to the pattern below
+JS_KEYWORDS = {"if", "for", "while", "switch", "catch", "with", "function", "return", "else", "do"}
+# statements that look like `name(...) {` in Java, C# and PHP too
+CODE_KEYWORDS = JS_KEYWORDS | {"foreach", "using", "lock", "synchronized", "try", "finally", "new", "elseif", "unset"}
+PLSQL_SUB_RE = re.compile(r"(?im)^[ \t]*(?:PROCEDURE|FUNCTION)[ \t]+([A-Za-z_][\w$]*)")
+JAVA_CSHARP_STYLE_FUNC_RE = re.compile(
+    r"(?m)^\s*(?:(?:public|private|protected|internal|static|final|abstract|async|synchronized|native|open|override|virtual|sealed|partial)\s+)*"
+    r"(?:(?:[\w<>?,.\[\]]+)\s+)?([A-Za-z_]\w*)\s*\([^;]*\)\s*(?:throws\s+[\w,. ]+)?\s*(?:\{|$)"
+)
+PHP_FUNC_RE = re.compile(r"(?i)(?m)^\s*(?:<\?php\s*)?(?:final\s+|abstract\s+|public\s+|private\s+|protected\s+|static\s+)*function\s*&?([A-Za-z_]\w*)\s*\(")
+# GO_FUNC_RE = re.compile(r"(?m)^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\(")
+# RUST_FUNC_RE = re.compile(r"(?m)^\s*(?:pub(?:\([^)]*\))?\s*)?(?:unsafe\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)\s*[<(]")
+# RUBY_FUNC_RE = re.compile(r"(?m)^\s*def\s+(?:self\.)?([A-Za-z_]\w*[!?]?)\b")
+# KOTLIN_SWIFT_FUNC_RE = re.compile(r"(?m)^\s*(?:(?:public|private|protected|internal|open|override|static|suspend|func|fun)\s+)*(?:func|fun)?\s*([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\(")
+# R_SCALA_FUNC_RE = re.compile(r"(?m)^\s*(?:def|function)\s+([A-Za-z_.]\w*)\s*(?:\(|<|=)")
+# DART_FUNC_RE = re.compile(r"(?m)^\s*(?:(?:static|final|void|[\w<>?,]+)\s+)+([A-Za-z_]\w*)\s*\([^)]*\)\s*(?:async)?\s*(?:\{|=>)")
+
 
 # --------------------------------------------------------------------------
 # helpers shared with repo_index.py
@@ -66,6 +96,8 @@ _JS_LINE_COMMENT_RE = re.compile(r"//[^\r\n]*")
 def read_text_file(path: Path) -> str:
     """Decode bytes strictly (utf-8-sig, cp1252) before falling back to latin-1."""
     raw = Path(path).read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):  # e.g. SQL Server scripts
+        return raw.decode("utf-16", errors="replace")
     for encoding in ("utf-8-sig", "cp1252"):
         try:
             return raw.decode(encoding)
@@ -96,6 +128,8 @@ def tokenize(text: str) -> List[str]:
 
 def strip_code(text: str, lang: str) -> str:
     """Blank out strings and comments so identifiers inside them are ignored."""
+    if lang == "py":
+        return _PY_NOISE_RE.sub(" ", text)
     if lang == "js":
         text = _JS_STRING_RE.sub('""', text)
         text = _JS_BLOCK_COMMENT_RE.sub(" ", text)
@@ -194,6 +228,10 @@ class RepositoryIndexer:
         self.control_flow_index: Dict[str, Any] = {}
         self.data_flow_index: Dict[str, Any] = {}
         self.semantic_chunks: List[Dict[str, Any]] = []
+        self.qualified_symbols: Dict[str, Dict[str, Any]] = {}
+        self.import_index: Dict[str, List[str]] = {}
+        self.framework_index: Dict[str, Dict[str, Any]] = {}
+        self.unresolved_calls: Dict[str, List[Dict[str, Any]]] = {}
         self._all_files: set = set()
         self._by_lower: Dict[str, str] = {}
         self._by_basename: Dict[str, List[str]] = defaultdict(list)
@@ -224,9 +262,16 @@ class RepositoryIndexer:
         while fid in self.function_index:
             fid = f"{file}::{name}#{n}"
             n += 1
+        namespace = posixpath.dirname(file).replace("/", ".") if posixpath.dirname(file) != "." else ""
+        qualified_name = "::".join(part for part in (namespace, name) if part)
         self.function_index[fid] = {
             "id": fid, "name": name, "file": file, "type": kind, "lang": lang,
+            "namespace": namespace, "qualified_name": qualified_name,
             "start_line": start, "end_line": end, "body": body[:MAX_BODY_CHARS],
+        }
+        self.qualified_symbols[qualified_name.lower()] = {
+            "id": fid, "name": name, "file": file, "qualified_name": qualified_name,
+            "namespace": namespace, "kind": kind,
         }
         file_data["functions"].append(fid)
         self.symbol_index.setdefault(name.lower(), []).append(fid)
@@ -251,6 +296,7 @@ class RepositoryIndexer:
     def _js_functions(self, file: str, view: str, fd: Dict[str, Any]) -> None:
         if not view.strip():
             return
+
         for match in JS_FUNC_RE.finditer(view):
             opening = view.find("{", match.end())
             if opening >= 0:
@@ -262,6 +308,22 @@ class RepositoryIndexer:
                            _line_of(view, match.start()),
                            _line_of(view, max(match.start(), end_pos - 1)),
                            view[match.start():end_pos], fd)
+
+        ts_method_re = re.compile(r"(?:^|[^A-Za-z_$])(?:(?:public|private|protected|static|readonly|async)\s+)*(?:get\s+|set\s+)?([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\([^;{}]*\)\s*(?::[^,{]+)?\s*\{")
+        for match in ts_method_re.finditer(view):
+            opening = view.find("{", match.start())
+            if opening >= 0:
+                closing = _find_balanced_brace(view, opening)
+                end_pos = closing + 1 if closing >= 0 else len(view)
+            else:
+                end_pos = len(view)
+            name = match.group(1)
+            if name not in JS_KEYWORDS and name not in {self.function_index[f]["name"] for f in fd["functions"]}:
+                self._register(file, name, "TS_METHOD", "typescript",
+                               _line_of(view, match.start()),
+                               _line_of(view, max(match.start(), end_pos - 1)),
+                               view[match.start():end_pos], fd)
+
         known = {self.function_index[f]["name"] for f in fd["functions"]}
         for match in JS_ARROW_RE.finditer(view):
             if match.group(1) in known:
@@ -281,132 +343,221 @@ class RepositoryIndexer:
                            _line_of(view, max(match.start(), end_pos - 1)),
                            view[match.start():end_pos], fd)
 
+    def _generic_functions(self, file: str, content: str, ext: str, fd: Dict[str, Any]) -> None:
+        spec = detect_language(ext)
+        if spec.parser == "python":
+            self._python_functions(file, content, fd)
+            return
+        if spec.parser == "sql":
+            self._sql_objects(file, content, fd, nested=spec.name == "plsql")
+            return
+        if spec.parser == "vbnet":
+            self._vb_functions(file, content, fd)
+            return
+        parsed = find_functions(ext, content)  # exact boundaries from tree-sitter, when it is installed
+        if parsed is not None:
+            kind = f"{spec.name.upper().replace('-', '_')}_FUNCTION"
+            for name, start_line, end_line, body in parsed:
+                self._register(file, name, kind, spec.name, start_line, end_line, body.strip(), fd)
+            return
+        # tree-sitter (or its grammar) is missing, or the extension is markup that holds code
+        # (.jsp, .aspx, .cshtml): fall back to the regular expressions.
+        pattern = {
+            "java": JAVA_CSHARP_STYLE_FUNC_RE,
+            "csharp": JAVA_CSHARP_STYLE_FUNC_RE,
+            "php": PHP_FUNC_RE,
+        }.get(spec.parser)
+        if pattern is None:
+            return
+
+        matches = [m for m in pattern.finditer(content) if m.group(1).lower() not in CODE_KEYWORDS]
+        for index, match in enumerate(matches):
+            start_pos = match.start()
+            end_pos = matches[index + 1].start() if index + 1 < len(matches) else len(content)
+
+            if spec.parser in {"java", "csharp", "php"}:
+                opening = content.find("{", match.start(), end_pos)
+                if opening >= 0:
+                    closing = _find_balanced_brace(content, opening)
+                    if closing >= 0:
+                        end_pos = closing + 1
+
+            body = content[start_pos:end_pos].strip()
+            if not body:
+                continue
+            start_line = _line_of(content, start_pos)
+            end_line = _line_of(content, max(start_pos, end_pos - 1))
+            lang = spec.name
+            kind = f"{spec.name.upper().replace('-', '_')}_FUNCTION"
+            self._register(file, match.group(1), kind, lang, start_line, end_line, body, fd)
+
+    def _python_functions(self, file: str, content: str, fd: Dict[str, Any]) -> None:
+        try:
+            tree = ast.parse(content)
+        except (SyntaxError, ValueError):  # e.g. Python 2: still listed and searchable
+            self.diagnostics.append({"type": "UNPARSABLE_PYTHON", "file": file})
+            return
+        lines = content.splitlines()
+        nodes = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        for node in sorted(nodes, key=lambda n: n.lineno):
+            start = min([node.lineno] + [d.lineno for d in node.decorator_list])
+            self._register(file, node.name, "PYTHON_FUNCTION", "python", start, node.end_lineno,
+                           "\n".join(lines[start - 1:node.end_lineno]), fd)
+
+    def _sql_objects(self, file: str, content: str, fd: Dict[str, Any], nested: bool = False) -> None:
+        """CREATE PROCEDURE/FUNCTION/...; for PL/SQL also the procedures inside a package body."""
+        found = [(m.start(), m.end(), m.group(1)) for m in SQL_OBJECT_RE.finditer(content)]
+        if nested or re.search(r"(?i)package\s+body", content):
+            found += [(m.start(), m.end(), m.group(1)) for m in PLSQL_SUB_RE.finditer(content)]
+        starts = sorted(s for s, _, _ in found)
+        for begin, after, name in sorted(found):
+            following = SQL_ANY_CREATE_RE.search(content, after)
+            stops = [following.start()] if following else []
+            stops += [s for s in starts if s > begin][:1]
+            body = content[begin:min(stops) if stops else len(content)].rstrip()
+            start = _line_of(content, begin)
+            self._register(file, name, "SQL_OBJECT", "sql", start, start + body.count("\n"), body, fd)
+
     # ---- per-file processing -------------------------------------------
-    def _process(self, path: Path) -> None:
+    def _index(self, path: Path) -> None:
         rel = path.relative_to(self.repo_root).as_posix()
         content = read_text_file(path)
         ext = path.suffix.lower()
-        fd: Dict[str, Any] = {"path": rel, "file_type": ext, "includes": [], "functions": []}
+        spec = detect_language(ext)
+        fd: Dict[str, Any] = {
+            "path": rel,
+            "file_type": ext,
+            "language": spec.name,
+            "parser": spec.parser,
+            "includes": [],
+            "functions": [],
+        }
 
         if ext in (".asp", ".inc"):
-            for m in INCLUDE_RE.finditer(content):
-                target = self._resolve(rel, m.group(3), m.group(1))
+            for match in INCLUDE_RE.finditer(content):
+                target = self._resolve(rel, match.group(3), match.group(1))
                 fd["includes"].append(target)
                 if target in self._all_files:
                     self._edge(rel, target)
                 else:
-                    self.diagnostics.append({"type": "UNRESOLVED_INCLUDE", "file": rel,
-                                             "reference": m.group(3)})
+                    self.diagnostics.append({
+                        "type": "UNRESOLVED_INCLUDE",
+                        "file": rel,
+                        "reference": match.group(3),
+                    })
             vb_view, js_view = split_regions(content)
             self._vb_functions(rel, vb_view, fd)
             self._js_functions(rel, js_view, fd)
-            for pattern in (SERVER_EXECUTE_RE, SERVER_TRANSFER_RE, SCRIPT_SRC_RE):
-                for ref in pattern.findall(content):
-                    self._edge(rel, self._resolve(rel, ref))
-        elif ext == ".js":
+        elif ext in (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"):
             self._js_functions(rel, content, fd)
-        elif ext == ".xml":
-            for ref in XML_REF_RE.findall(content):
-                self._edge(rel, self._resolve(rel, ref))
+        elif ext in (".xml", ".xsd", ".xsl", ".xslt", ".config"):
+            for reference in XML_REF_RE.findall(content):
+                self._edge(rel, self._resolve(rel, reference))
+        else:
+            self._generic_functions(rel, content, ext, fd)
 
-        self.search_tokens[rel] = sorted(set(tokenize(content)))
-        self.manifest[rel] = {
-            "hash": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "modified_time": datetime.fromtimestamp(path.stat().st_mtime).isoformat(),
-        }
         self.file_index[rel] = fd
+        self._all_files.add(rel)
+        self._by_lower[rel.lower()] = rel
+        self._by_basename[Path(rel).name].append(rel)
 
-        model = extract_analysis_symbols(rel, content, ext, self.function_index)
-        self.analysis_symbols.update(model["symbols"])
-        for sid, refs in model["references"].items():
-            self.reference_index.setdefault(sid, []).extend(refs)
-        if model["entry_points"]:
-            self.entry_point_index[rel] = model["entry_points"]
-        if model["database_edges"]:
-            self.database_index[rel] = model["database_edges"]
-        if model["api_edges"]:
-            self.api_index[rel] = model["api_edges"]
-        self.control_flow_index.update(model["control_flow"])
-        self.data_flow_index.update(model["data_flow"])
-        self.semantic_chunks.extend(model["semantic_chunks"])
+    def _process(self, path: Path) -> None:
+        """Compatibility alias for incremental callers."""
+        self._index(path)
 
-    # ---- call graph ------------------------------------------------------
-    def _include_reach(self, file: str, depth: int = 3) -> set:
-        seen, queue = {file}, deque([(file, 0)])
-        while queue:
-            current, d = queue.popleft()
-            if d >= depth:
-                continue
-            for nxt in self.dependency_index.get(current, ()):
-                if nxt not in seen:
-                    seen.add(nxt)
-                    queue.append((nxt, d + 1))
-        return seen
-
-    def _pick_targets(self, caller_file: str, targets: List[str], reach: Dict[str, set]) -> List[str]:
-        same = [t for t in targets if self.function_index[t]["file"] == caller_file]
-        if same:
-            return same
-        if caller_file not in reach:
-            reach[caller_file] = self._include_reach(caller_file)
-        included = [t for t in targets if self.function_index[t]["file"] in reach[caller_file]]
-        if included:
-            return included
-        if len(targets) == 1:
-            return targets
-        self.diagnostics.append({"type": "AMBIGUOUS_CALL", "file": caller_file,
-                                 "candidates": targets[:5]})
-        return []
-
-    def _build_call_graph(self) -> None:
-        by_name: Dict[str, List[str]] = defaultdict(list)
-        for fid, meta in self.function_index.items():
-            by_name[meta["name"].lower()].append(fid)
-
-        graph: Dict[str, set] = {}
-        callers: Dict[str, set] = defaultdict(set)
-        reach: Dict[str, set] = {}
-        for fid, meta in self.function_index.items():
-            code = strip_code(meta["body"], meta["lang"])
-            code = code.split("\n", 1)[1] if "\n" in code else ""  # skip the definition line
-            refs = set()
-            for m in IDENT_RE.finditer(code):
-                if m.start() > 0 and code[m.start() - 1] == ".":
-                    continue  # obj.Method is not a repository function
-                key = m.group(0).lower()
-                if key in by_name:
-                    refs.add(key)
-            for key in refs:
-                same_lang = [t for t in by_name[key] if self.function_index[t]["lang"] == meta["lang"]]
-                for target in self._pick_targets(meta["file"], same_lang, reach) if same_lang else []:
-                    if target != fid:
-                        graph.setdefault(fid, set()).add(target)
-                        callers[target].add(fid)
-        self.function_call_graph = {k: sorted(v) for k, v in graph.items()}
-        self.function_callers = {k: sorted(v) for k, v in callers.items()}
-
-    # ---- public ----------------------------------------------------------
     def build(self) -> Dict[str, Any]:
         self._reset()
-        print(f"[INDEXER] Starting repository index: {self.repo_root}", flush=True)
         files: List[Path] = []
-        for pattern in SUPPORTED_PATTERNS:
-            files.extend(p for p in self.repo_root.rglob(pattern)
-                         if not (set(p.relative_to(self.repo_root).parts) & SKIP_DIRS))
-        files = sorted(dict.fromkeys(files))
-        print(f"[INDEXER] Discovered {len(files)} supported files", flush=True)
-        for index, p in enumerate(files, start=1):
-            rel = p.relative_to(self.repo_root).as_posix()
-            print(f"[INDEXER] Processing file {index}/{len(files)}: {rel}", flush=True)
-            try:
-                self._process(p)
-            except Exception as exc:
-                print(f"[INDEXER] FAILED while processing: {rel} ({type(exc).__name__}: {exc})", flush=True)
-                raise
-            print(f"[INDEXER] Completed file {index}/{len(files)}: {rel}", flush=True)
-        print("[INDEXER] Building call graph...", flush=True)
+        for path in self.repo_root.rglob("*"):
+            if not path.is_file():
+                continue
+            if set(path.relative_to(self.repo_root).parts) & SKIP_DIRS:
+                continue
+            if path.suffix.lower() in TEXT_EXTENSIONS:
+                files.append(path)
+
+        files = sorted(files)
+        self._all_files = {path.relative_to(self.repo_root).as_posix() for path in files}
+        for path in files:
+            rel = path.relative_to(self.repo_root).as_posix()
+            self._by_lower[rel.lower()] = rel
+            self._by_basename[Path(rel).name.lower()].append(rel)
+
+        for path in files:
+            print(path)
+            rel = path.relative_to(self.repo_root).as_posix()
+            content = read_text_file(path)
+            ext = path.suffix.lower()
+            spec = detect_language(ext)
+            fd: Dict[str, Any] = {"path": rel, "file_type": ext,
+                                  "language": spec.name, "parser": spec.parser,
+                                  "includes": [], "functions": []}
+
+            if ext in (".asp", ".inc"):
+                for match in INCLUDE_RE.finditer(content):
+                    target = self._resolve(rel, match.group(3), match.group(1))
+                    fd["includes"].append(target)
+                    if target in self._all_files:
+                        self._edge(rel, target)
+                vb_view, js_view = split_regions(content)
+                self._vb_functions(rel, vb_view, fd)
+                self._js_functions(rel, js_view, fd)
+            elif ext in (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"):
+                self._js_functions(rel, content, fd)
+            elif ext in (".xml", ".xsd", ".xsl", ".xslt", ".config"):
+                for reference in XML_REF_RE.findall(content):
+                    self._edge(rel, self._resolve(rel, reference))
+            else:
+                self._generic_functions(rel, content, ext, fd)
+
+            imports: List[str] = []
+            for pattern in (
+                r"(?m)^\s*import\s+(?:static\s+)?([^;\n]+)",
+                r"(?m)^\s*using\s+(?:static\s+)?([^;\n]+)",
+                r"(?m)^\s*(?:use|require(?:_once)?|include(?:_once)?)[\s\(]+([^;\n]+)",
+                r"(?m)^\s*(?:import|require)\s*[\(]?['\"]([^'\"]+)['\"]",
+            ):
+                for match in re.finditer(pattern, content):
+                    value = match.group(1).strip().strip(";'() ")
+                    if value and value not in imports:
+                        imports.append(value)
+            if imports:
+                self.import_index[rel] = imports
+
+            framework: Dict[str, Any] = {"kind": spec.name, "entries": []}
+            for pattern, kind in (
+                (r"@(?:Component|Directive|Pipe|Injectable)", "angular"),
+                (r"\b(?:React|useState|useEffect|createElement)\b", "react"),
+                (r"<(?:form|button|input|select|textarea)\b", "html"),
+                (r"(?:^|[,\n])\s*[.#][A-Za-z_-][\w-]*", "css"),
+            ):
+                if re.search(pattern, content, re.I | re.M):
+                    framework["entries"].append(kind)
+            if framework["entries"]:
+                self.framework_index[rel] = framework
+
+            self.search_tokens[rel] = sorted(set(tokenize(content)))
+            self.manifest[rel] = {
+                "hash": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "modified_time": datetime.fromtimestamp(path.stat().st_mtime).isoformat(),
+            }
+            self.file_index[rel] = fd
+
+            model = extract_analysis_symbols(rel, content, ext, self.function_index)
+            self.analysis_symbols.update(model["symbols"])
+            for symbol_id, refs in model["references"].items():
+                self.reference_index.setdefault(symbol_id, []).extend(refs)
+            if model["entry_points"]:
+                self.entry_point_index[rel] = model["entry_points"]
+            if model["database_edges"]:
+                self.database_index[rel] = model["database_edges"]
+            if model["api_edges"]:
+                self.api_index[rel] = model["api_edges"]
+            self.control_flow_index.update(model["control_flow"])
+            self.data_flow_index.update(model["data_flow"])
+            self.semantic_chunks.extend(model["semantic_chunks"])
+
         self._build_call_graph()
-        print("[INDEXER] Call graph complete", flush=True)
         return {
             "function_index": self.function_index,
             "file_index": self.file_index,
@@ -425,6 +576,10 @@ class RepositoryIndexer:
             "control_flow_index": self.control_flow_index,
             "data_flow_index": self.data_flow_index,
             "semantic_chunks": self.semantic_chunks,
+            "qualified_symbols": self.qualified_symbols,
+            "import_index": self.import_index,
+            "framework_index": self.framework_index,
+            "unresolved_calls": self.unresolved_calls,
             "diagnostics": self.diagnostics,
             "build_metadata": {
                 "built_at": datetime.now().isoformat(),
@@ -437,40 +592,221 @@ class RepositoryIndexer:
             },
         }
 
+    def index(self, paths: List[Path]) -> None:
+        """Index a set of files."""
+        for path in paths:
+            try:
+                if path.suffix.lower() in (".asp", ".inc", ".js", ".xml"):
+                    self._process(path)
+                else:
+                    self._index(path)
+            except Exception:
+                self.diagnostics.append({"type": "ERROR", "file": path.as_posix(), "message": str(sys.exc_info()[1])})
+
     def save(self, out_folder, project_name=None) -> Dict[str, Any]:
-        out = Path(out_folder)
-        out.mkdir(parents=True, exist_ok=True)
-        if not project_name:
-            project_folder = out
-        else:
-            project_folder = out / f"{project_name}_artifacts"
-        project_folder.mkdir(parents=True, exist_ok=True)
-    
+        """Build, validate, and atomically publish artifacts directly in ``out_folder``.
+
+        ``project_name`` is retained only for backward-compatible callers. Artifact
+        folder selection belongs to the caller to prevent accidental nested folders.
+        """
+        out = Path(out_folder).expanduser().resolve()
+        out.parent.mkdir(parents=True, exist_ok=True)
+
         print("[INDEXER] Building artifacts...", flush=True)
         artifacts = self.build()
-        artifact_items = list(artifacts.items())
-        for index, (name, data) in enumerate(artifact_items, start=1):
-            print(f"[INDEXER] Saving artifact {index}/{len(artifact_items)}: {name}", flush=True)
-            (project_folder / f"{name}.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+        required = {
+            "function_index", "file_index", "symbol_index", "dependency_index",
+            "reverse_dependency_index", "function_call_graph", "function_callers",
+            "search_tokens", "repository_manifest", "build_metadata",
+        }
+        missing = sorted(required - set(artifacts))
+        if missing:
+            raise RuntimeError(f"Artifact build is missing required outputs: {', '.join(missing)}")
+
+        temp_parent = tempfile.mkdtemp(prefix="code-analysis-", dir=str(out.parent))
+        temp_out = Path(temp_parent)
+        backup = out.parent / f".{out.name}.backup"
+
+        try:
+            artifact_items = list(artifacts.items())
+            for index, (name, data) in enumerate(artifact_items, start=1):
+                print(f"[INDEXER] Saving artifact {index}/{len(artifact_items)}: {name}", flush=True)
+                (temp_out / f"{name}.json").write_text(
+                    json.dumps(data, indent=1), encoding="utf-8"
+                )
+
+            for name in required:
+                path = temp_out / f"{name}.json"
+                if not path.exists():
+                    raise RuntimeError(f"Artifact validation failed: missing {name}.json")
+                json.loads(path.read_text(encoding="utf-8"))
+
+            if out.exists():
+                if backup.exists():
+                    shutil.rmtree(backup)
+                out.rename(backup)
+
+            temp_out.rename(out)
+            if backup.exists():
+                shutil.rmtree(backup)
+        except Exception:
+            if backup.exists() and not out.exists():
+                backup.rename(out)
+            raise
+        finally:
+            if temp_out.exists():
+                shutil.rmtree(temp_out)
+
         print(f"[INDEXER] Index complete: {len(self.file_index)} files, {len(self.function_index)} functions", flush=True)
         return artifacts
+
+    def load(self, in_folder: Path) -> None:
+        """Load an index from disk."""
+        with (in_folder / "functions.json").open("r", encoding="utf-8") as f:
+            self.function_index = {f["id"]: f for f in json.load(f)}
+        with (in_folder / "files.json").open("r", encoding="utf-8") as f:
+            self.file_index = {f["path"]: f for f in json.load(f)}
+        with (in_folder / "symbols.json").open("r", encoding="utf-8") as f:
+            self.symbol_index = json.load(f)
+        with (in_folder / "dependencies.json").open("r", encoding="utf-8") as f:
+            self.dependency_index = json.load(f)
+        with (in_folder / "reverse_dependencies.json").open("r", encoding="utf-8") as f:
+            self.reverse_dependency_index = json.load(f)
+        with (in_folder / "diagnostics.json").open("r", encoding="utf-8") as f:
+            self.diagnostics = json.load(f)
+
+        self._all_files = set(self.file_index.keys())
+        self._by_lower = {k.lower(): k for k in self.file_index.keys()}
+        for k, v in self.file_index.items():
+            self._by_basename[v["file_name"]].append(k)
+
+    def analyze(self, source_file: str, entry_points: Optional[List[str]] = None) -> None:
+        """Perform semantic analysis on the repository."""
+        if entry_points is None:
+            entry_points = []
+        self.entry_point_index.clear()
+        self.database_index.clear()
+        self.api_index.clear()
+        self.control_flow_index.clear()
+        self.data_flow_index.clear()
+        self.semantic_chunks.clear()
+
+        analyzed_files = set()
+        queue = deque()
+        for ep in entry_points:
+            target = self._resolve(source_file, ep)
+            if target in self.file_index:
+                queue.append(target)
+            else:
+                self.diagnostics.append({"type": "UNRESOLVED_ENTRY_POINT", "file": source_file, "entry_point": ep})
+
+        while queue:
+            file = queue.popleft()
+            if file in analyzed_files:
+                continue
+            analyzed_files.add(file)
+            fd = self.file_index[file]
+            content = read_text_file(Path(file))
+            rel_path = fd["path"]
+
+            for m in INCLUDE_RE.finditer(content):
+                target = self._resolve(rel_path, m.group(3), m.group(1))
+                if target in self.file_index:
+                    self._edge(rel_path, target)
+                else:
+                    self.diagnostics.append({"type": "UNRESOLVED_INCLUDE", "file": rel_path,
+                                             "reference": m.group(3)})
+
+            vb_view, js_view = split_regions(content)
+            self._vb_functions(rel_path, vb_view, fd)
+            self._js_functions(rel_path, js_view, fd)
+
+            for pattern in (SERVER_EXECUTE_RE, SERVER_TRANSFER_RE, SCRIPT_SRC_RE):
+                for ref in pattern.findall(content):
+                    self._edge(rel_path, self._resolve(rel_path, ref))
+
+            self.database_index[rel_path] = {
+                "functions": fd["functions"],
+                "includes": fd["includes"],
+                "path": rel_path,
+            }
+            for func in fd["functions"]:
+                self.api_index.setdefault(func, []).append(rel_path)
+
+        for file in analyzed_files:
+            fd = self.file_index[file]
+            for func in fd["functions"]:
+                callers = self.function_callers.setdefault(func, [])
+                for caller in callers:
+                    if caller not in analyzed_files:
+                        continue
+                    cf = self.function_call_graph.setdefault(caller, [])
+                    if func not in cf:
+                        cf.append(func)
+
+        for file in analyzed_files:
+            fd = self.file_index[file]
+            for func in fd["functions"]:
+                if func in self.function_call_graph:
+                    continue
+                self.function_call_graph[func] = []
+
+        for file in analyzed_files:
+            fd = self.file_index[file]
+            for func in fd["functions"]:
+                if func in self.function_call_graph:
+                    continue
+                self.function_call_graph[func] = []
+
+        self.semantic_chunks = [{"file": f, "functions": fd["functions"]} for f, fd in self.file_index.items()]
+
+    def _build_call_graph(self) -> None:
+        by_name: Dict[str, List[str]] = defaultdict(list)
+        for fid, meta in self.function_index.items():
+            by_name[meta["name"].lower()].append(fid)
+
+        graph: Dict[str, set] = {}
+        callers: Dict[str, set] = defaultdict(set)
+        unresolved: Dict[str, List[Dict[str, Any]]] = {}
+        for fid, meta in self.function_index.items():
+            code = strip_code(meta["body"], "py" if meta["lang"] == "python" else
+                              "js" if meta["lang"] in {"javascript", "typescript", "js", "tsx"} else "vb")
+            for match in IDENT_RE.finditer(code):
+                name = match.group(0)
+                key = name.lower()
+                targets = by_name.get(key, [])
+                if not targets:
+                    continue
+
+                same_file = [target for target in targets
+                             if self.function_index[target]["file"] == meta["file"]]
+                same_namespace = [target for target in targets
+                                  if self.function_index[target].get("namespace") == meta.get("namespace")]
+                included_files = self.dependency_index.get(meta["file"], set())
+                included_targets = [target for target in targets
+                                    if self.function_index[target]["file"] in included_files]
+                resolved = same_file or same_namespace or included_targets
+                if len(resolved) == 1:
+                    target = resolved[0]
+                    if target != fid:
+                        graph.setdefault(fid, set()).add(target)
+                        callers[target].add(fid)
+                elif len(resolved) > 1:
+                    unresolved.setdefault(fid, []).append({
+                        "name": name,
+                        "line": meta["start_line"],
+                        "reason": "ambiguous_same_scope",
+                        "candidate_ids": resolved,
+                    })
+
+        self.function_call_graph = {key: sorted(value) for key, value in graph.items()}
+        self.function_callers = {key: sorted(value) for key, value in callers.items()}
+        self.unresolved_calls = unresolved
 
 
 def _project_name(repo_root: Path) -> str:
     configured = os.getenv("PROJECT_NAME")
-    if configured and configured.strip():
-        name = configured.strip()
-    else:
-        name = repo_root.name
-        if name.lower() in {"root", "src", "source", "app", "main"}:
-            name = repo_root.parent.name or name
+    name = configured.strip() if configured and configured.strip() else repo_root.name
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")
     return name or "unknown_project"
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("usage: python -m code_analysis_agent.indexer <repo_root> <out_folder>")
-    project_name = _project_name(sys.argv[1])
-    meta = RepositoryIndexer(sys.argv[1]).save(sys.argv[2],project_name)["build_metadata"]
-    print(json.dumps(meta, indent=2))

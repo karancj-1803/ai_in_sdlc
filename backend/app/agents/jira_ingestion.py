@@ -10,6 +10,7 @@ from datetime import datetime
 from urllib.parse import urlparse
 
 from app.graph.state import AgentState
+from app.utils import normalize_llm_usage
 
 load_dotenv()
 
@@ -213,9 +214,6 @@ def get_ticket_details(
 
     url = f"{JIRA_DOMAIN}/rest/api/2/issue/{ticket_id}"
     auth_request, headers = build_jira_auth(JIRA_EMAIL, JIRA_TOKEN, effective_auth_mode)
-    print("Befoe")
-    print(url)
-    print(auth_request, headers)
     response = requests.get(
         url,
         auth=auth_request,
@@ -286,8 +284,11 @@ def run_jira_ingestion(state: AgentState):
             f"[{timestamp}] [Jira Ingestion Agent] Ticket payload summary: attachments={len(jira_data.get('Attachment', []))}, "
             f"comments={len(jira_data.get('Comments', []))}, summary='{str(jira_data.get('Summary', '')[:120])}'."
         )
+        ingestion_usage = normalize_llm_usage()
+        jira_data["llm_usage"] = ingestion_usage
         return {
             "jira_raw_data": jira_data,
+            "llm_usage": ingestion_usage,
             "logs": new_logs,
             "current_step": "jira_ingestion",
             "completed_steps": ["jira_ingestion"],
@@ -313,4 +314,4 @@ def run_jira_ingestion(state: AgentState):
             "approval_next": None,
             "error": friendly_error,
         }
-#         
+#
