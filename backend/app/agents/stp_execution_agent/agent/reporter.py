@@ -41,7 +41,7 @@ def _kv_table(doc, rows):
     return t
 
 
-def build_report(results, out_path, suite_name, provider, model, started, finished):
+def build_report(results, out_path, suite_name, provider, model, started, finished, gate=None, ticket_id=""):
     doc = Document()
     doc.styles["Normal"].font.name = "Calibri"
     doc.styles["Normal"].font.size = Pt(10.5)
@@ -63,27 +63,44 @@ def build_report(results, out_path, suite_name, provider, model, started, finish
             ("Total duration", f"{(finished - started).total_seconds():.1f} s"),
             ("LLM", f"{provider} / {model}"),
             ("Testcases", f"{total}  (Passed: {passed}, Failed: {failed}, Errored: {errored})"),
-        ],
+        ]
+        + ([("Ticket", ticket_id)] if ticket_id else [])
+        + (
+            [
+                (
+                    "Exit criteria",
+                    f"{'MET' if gate['met'] else 'NOT MET'} - pass rate {gate['pass_rate']}% "
+                    f"(required {gate['required_pass_rate']}%)"
+                    + (f"; blocking critical/high cases: {', '.join(gate['blocking_cases'])}" if gate["blocking_cases"] else ""),
+                )
+            ]
+            if gate
+            else []
+        ),
     )
 
     doc.add_heading("Summary", 1)
-    t = doc.add_table(rows=1, cols=4)
+    t = doc.add_table(rows=1, cols=5)
     t.style = "Light Grid Accent 1"
     t.alignment = WD_TABLE_ALIGNMENT.CENTER
-    for c, h in zip(t.rows[0].cells, ["ID", "Title", "Status", "Duration"]):
+    for c, h in zip(t.rows[0].cells, ["ID", "Title", "Priority", "Status", "Duration"]):
         c.text = h
         c.paragraphs[0].runs[0].bold = True
     for r in results:
         cells = t.add_row().cells
         cells[0].text, cells[1].text = r.testcase.id, r.testcase.title
-        _status_cell(cells[2], r.status)
-        cells[3].text = f"{r.duration_sec:.1f} s"
+        cells[2].text = str(getattr(r.testcase, "priority", "medium")).capitalize()
+        _status_cell(cells[3], r.status)
+        cells[4].text = f"{r.duration_sec:.1f} s"
 
     for r in results:
         tc = r.testcase
         doc.add_page_break()
         doc.add_heading(f"{tc.id} - {tc.title}", 1)
-        info = [("Status", r.status), ("Duration", f"{r.duration_sec:.1f} s")]
+        info = [("Status", r.status), ("Priority", str(getattr(tc, "priority", "medium")).capitalize()), ("Duration", f"{r.duration_sec:.1f} s")]
+        trace = getattr(tc, "trace", None) or {}
+        if trace:
+            info.append(("Traceability", "; ".join(f"{k.upper()}: {v}" for k, v in trace.items())))
         if tc.preconditions:
             info.append(("Preconditions", tc.preconditions))
         if tc.expected_result:

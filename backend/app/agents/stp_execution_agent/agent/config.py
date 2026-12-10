@@ -43,6 +43,10 @@ class Settings:
     viewport_height: int = field(default_factory=lambda: int(os.getenv("VIEWPORT_HEIGHT", "768")))
     strict_selectors: bool = field(default_factory=lambda: _bool("STP_STRICT_SELECTORS", True))
     planner_fallback: bool = field(default_factory=lambda: _bool("STP_ENABLE_PLANNER_FALLBACK", True))
+    reset_url: str = field(default_factory=lambda: os.getenv("STP_RESET_URL", "").strip())
+    reset_method: str = field(default_factory=lambda: os.getenv("STP_RESET_METHOD", "POST").strip().upper())
+    expected_text: str = field(default_factory=lambda: os.getenv("STP_EXPECTED_TEXT", "").strip())
+    min_pass_rate: float = field(default_factory=lambda: float(os.getenv("STP_MIN_PASS_RATE", "100")))
     output_dir: str = "output"
 
     def __post_init__(self):

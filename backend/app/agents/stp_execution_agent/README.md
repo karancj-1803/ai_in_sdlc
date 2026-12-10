@@ -81,6 +81,20 @@ not be carried out: missing or ambiguous element, a failed setup step, LLM unava
 - Selectors must match exactly one element (`STP_STRICT_SELECTORS`, default true). A selector that matches several is an `ERROR` (`AMBIGUOUS_SELECTOR`) and is re-planned on the live page, instead of testing the first match.
 - Results: `FAIL` is a product result and is never re-planned; `ERROR` means the step could not be carried out.
 
+## Reliability behaviour
+
+- **Pre-flight:** before any case runs, the application is opened once. HTTP errors, a blank page, or missing `STP_EXPECTED_TEXT` (comma list, identifies the build) end the run as an environment failure.
+- **Unique data:** `${RUN_ID}` in a plan becomes a short id per run; titles that include it never collide with seed data or a repeated run.
+- **Entry step:** every case without a `goto` gets a deterministic first step that opens the application.
+- **Safe retries:** once a step's clicks/typing ran, a retry only re-checks (assertions); it never repeats them.
+- **Blocked vs failed:** an assertion whose selector matches nothing is `ERROR` (`ELEMENT_NOT_FOUND`), never `FAIL`.
+- **Reset:** optional `STP_RESET_URL` (+ `STP_RESET_METHOD`) is called before each case to reset server-side data. Browser storage is already fresh per case.
+- **Audit:** `execution_input.json` and `execution_report.json` keep the actions (`plan_actions` per step).
+- **Priority and gate:** cases carry `priority` (critical/high/medium/low). `exit_criteria` is met when every critical/high case passed and the pass rate reaches `STP_MIN_PASS_RATE` (default 100).
+- **Traceability:** `brs`, `use_case`, `vps`, `trs`, `rfc` from the plan appear per case in the JSON and the docx.
+- **Retest:** run with `state["stp_rerun_failed"] = True` to re-run only cases that did not pass; earlier passes are kept in the merged JSON report.
+- **Live selectors:** STP preparation snapshots `STP_APPLICATION_URL` and gives the model its real ids/names, when reachable.
+
 ## Layout
 
 ```text

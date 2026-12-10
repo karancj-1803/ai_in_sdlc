@@ -12,10 +12,22 @@ import re
 from typing import Any, Iterable
 
 SECRET_PLACEHOLDERS = ("APP_USERNAME", "APP_PASSWORD")
+RUN_ID_PLACEHOLDER = "RUN_ID"  # replaced with a short unique id for the run, so created records never collide
 
 _PLACEHOLDER = re.compile(r"\$\{(\w+)\}")
 _DATE_NAME = re.compile(r"^(TODAY|YESTERDAY|TOMORROW)(?:_YYYY_MM_DD)?$")
 _DATE_OFFSET = re.compile(r"^TODAY_(PLUS|MINUS)_(\d{1,4})(?:_YYYY_MM_DD)?$")
+
+
+def expand_run_id(value: Any, run_id: str) -> Any:
+    """Replace ${RUN_ID} in any nested plan value with this run's unique id."""
+    if isinstance(value, str):
+        return value.replace("${" + RUN_ID_PLACEHOLDER + "}", run_id)
+    if isinstance(value, dict):
+        return {k: expand_run_id(v, run_id) for k, v in value.items()}
+    if isinstance(value, list):
+        return [expand_run_id(v, run_id) for v in value]
+    return value
 
 
 def date_placeholder(name: str) -> str | None:
@@ -41,7 +53,7 @@ def expand_dates(value: Any) -> Any:
 
 def has_secret_placeholder(value: Any) -> bool:
     """True when a value holds a ${NAME} that is not a date placeholder, so it must not be shown."""
-    return any(date_placeholder(name) is None for name in _PLACEHOLDER.findall(str(value)))
+    return any(date_placeholder(name) is None and name != RUN_ID_PLACEHOLDER for name in _PLACEHOLDER.findall(str(value)))
 
 
 def unknown_placeholders(value: Any, allowed_names: Iterable[str] = SECRET_PLACEHOLDERS) -> list[str]:
@@ -50,7 +62,7 @@ def unknown_placeholders(value: Any, allowed_names: Iterable[str] = SECRET_PLACE
     found: list[str] = []
     if isinstance(value, str):
         for name in _PLACEHOLDER.findall(value):
-            if date_placeholder(name) is None and name not in allowed and name not in found:
+            if date_placeholder(name) is None and name != RUN_ID_PLACEHOLDER and name not in allowed and name not in found:
                 found.append(name)
     elif isinstance(value, dict):
         for item in value.values():

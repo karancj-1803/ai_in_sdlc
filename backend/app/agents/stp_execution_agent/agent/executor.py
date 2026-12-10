@@ -6,6 +6,7 @@ import os
 import re
 import time
 from urllib.parse import urljoin, urlparse
+from urllib.request import Request, urlopen
 
 from playwright.sync_api import TimeoutError as PWTimeout
 from playwright.sync_api import expect, sync_playwright
@@ -16,7 +17,9 @@ from app.agents.stp_placeholders import (  # noqa: F401  (re-exported for caller
     has_secret_placeholder,
 )
 
+from .llm import LLMProviderUnavailable
 from .models import StepResult, TestResult
+from .planner import weak_style_assertion
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +59,22 @@ SNAPSHOT_JS = """
     });
     if (id >= 200) break;
   }
-  return { url: location.href, title: document.title, elements: out,
+  const texts = [];
+  for (const el of document.body ? document.body.querySelectorAll('*') : []) {
+    if (texts.length >= 60) break;
+    if (el.children.length || ['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(el.tagName)) continue;
+    const t = (el.innerText || '').trim();
+    if (!t || t.length > 60) continue;
+    const r = el.getBoundingClientRect(), st = getComputedStyle(el);
+    if (r.width === 0 || r.height === 0 || st.visibility === 'hidden' || st.display === 'none') continue;
+    const p = el.parentElement;
+    texts.push({
+      tag: el.tagName.toLowerCase(), cls: (el.getAttribute('class') || '').trim().slice(0, 60),
+      text: t.replace(/\\s+/g, ' '), color: st.color,
+      parent: p ? p.tagName.toLowerCase() + ((p.getAttribute('class') || '').trim() ? '.' + p.getAttribute('class').trim().split(/\\s+/)[0] : '') : '',
+    });
+  }
+  return { url: location.href, title: document.title, elements: out, texts,
            text: (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').slice(0, 2000) };
 }
 """
@@ -125,24 +143,79 @@ class TestExecutor:
 
     # ------------------------------------------------------------------ public
     def run_all(self, testcases, on_result=None):
-        results = []
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=self.cfg.headless)
-            for tc in testcases:
-                context = browser.new_context(
-                    viewport={"width": self.cfg.viewport_width, "height": self.cfg.viewport_height}
-                )
-                context.set_default_timeout(self.cfg.step_timeout_ms)
-                page = context.new_page()
-                self._dialogs = []
-                page.on("dialog", self._on_dialog)
-                result = self._run_testcase(page, tc)
-                context.close()
-                results.append(result)
-                if on_result:
-                    on_result(result)
-            browser.close()
+            try:
+                results = self._run_cases(browser, testcases, on_result)
+            finally:
+                browser.close()
         return results
+
+    def _run_cases(self, browser, testcases, on_result):
+        results = []
+        if testcases:
+            self._preflight(browser, testcases[0].base_url)
+        for tc in testcases:
+            self._reset_app_data(tc.base_url)
+            context = browser.new_context(
+                viewport={"width": self.cfg.viewport_width, "height": self.cfg.viewport_height}
+            )
+            context.set_default_timeout(self.cfg.step_timeout_ms)
+            page = context.new_page()
+            self._dialogs = []
+            page.on("dialog", self._on_dialog)
+            result = self._run_testcase(page, tc)
+            context.close()
+            results.append(result)
+            if on_result:
+                on_result(result)
+        return results
+
+    def _preflight(self, browser, base_url):
+        """Entry check: the page under test loads, is not blank, and (optionally) shows the expected build text.
+
+        A failure here is an environment problem, so it ends the run instead of producing a report full of
+        meaningless FAIL results.
+        """
+        if not base_url:
+            return
+        context = browser.new_context(viewport={"width": self.cfg.viewport_width, "height": self.cfg.viewport_height})
+        context.set_default_timeout(self.cfg.step_timeout_ms)
+        try:
+            page = context.new_page()
+            try:
+                response = page.goto(base_url, wait_until="load", timeout=self.cfg.step_timeout_ms)
+                self._wait_for_page_ready(page, "pre-flight")
+                snapshot = page.evaluate(SNAPSHOT_JS)
+            except Exception as exc:  # noqa: BLE001
+                raise ValueError(f"PREFLIGHT_FAILED: could not open {base_url}: {str(exc).splitlines()[0][:200]}") from exc
+            if response is not None and response.status >= 400:
+                raise ValueError(f"PREFLIGHT_FAILED: {base_url} answered HTTP {response.status}")
+            if not snapshot["elements"] and not snapshot["text"].strip():
+                raise ValueError(f"PREFLIGHT_FAILED: {base_url} rendered a blank page; check that the right build is served")
+            wanted = [t.strip() for t in str(getattr(self.cfg, "expected_text", "") or "").split(",") if t.strip()]
+            haystack = f"{snapshot['title']} {snapshot['text']}".lower()
+            missing = [t for t in wanted if t.lower() not in haystack]
+            if missing:
+                raise ValueError(
+                    f"PREFLIGHT_FAILED: {base_url} does not show the expected text {missing}; "
+                    "this is probably not the build under test"
+                )
+        finally:
+            context.close()
+
+    def _reset_app_data(self, base_url):
+        """Optional per-test reset of server-side data (STP_RESET_URL). Browser storage is already fresh per test."""
+        reset_url = str(getattr(self.cfg, "reset_url", "") or "")
+        if not reset_url:
+            return
+        url = urljoin(base_url or "", reset_url)
+        ensure_same_host(url, base_url)
+        method = str(getattr(self.cfg, "reset_method", "POST") or "POST").upper()
+        try:
+            urlopen(Request(url, method=method, data=b"" if method != "GET" else None), timeout=8).close()
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"RESET_FAILED: {method} {url} failed: {exc}") from exc
 
     def _on_dialog(self, dialog):
         """Native alert/confirm/prompt: remember what was shown, then accept (or dismiss per STP_DIALOG_POLICY)."""
@@ -187,6 +260,8 @@ class TestExecutor:
         last_error = None
         first_error = None
         use_explicit = bool(step.actions)
+        already_ran = False  # the page-changing actions of this step ran; a retry may only re-check, never repeat them
+        ran_plan = []
         attempts_allowed = self.cfg.max_retries + 1
 
         logger.info("%s step %d started | %s", tc.id, index, step.description)
@@ -212,7 +287,16 @@ class TestExecutor:
                         str(action.get("action") or "").startswith("assert_")
                         for action in normalized_actions
                     )
-                    if str(step.expected or "").strip() and not has_assertion:
+                    # Assertions supplied by the plan that cannot prove a styling outcome (for example only "the title
+                    # text is visible" for "not highlighted in red") are re-planned on the live page, which has the
+                    # real classes and colours. Never after the step's actions ran, so nothing is repeated.
+                    weak_supplied = (
+                        has_assertion
+                        and not already_ran
+                        and getattr(self.planner, "llm", None) is not None
+                        and weak_style_assertion(step, normalized_actions)
+                    )
+                    if str(step.expected or "").strip() and (not has_assertion or weak_supplied):
                         if getattr(self.planner, "llm", None) is None:
                             raise ValueError("INVALID_PLAN: Expected outcome was provided but the plan contains no assert_* action; add an assert_* that checks the resulting state")
                         snapshot = self._snapshot(page)
@@ -220,6 +304,7 @@ class TestExecutor:
                             step, snapshot, history, last_error,
                             call_context=f"{tc.id} step {index} attempt {attempt}",
                             case_goal=_case_goal(tc),
+                            actions_already_ran=already_ran,
                         )
                         sr.approach = plan.get("reasoning", "")
                     else:
@@ -235,9 +320,11 @@ class TestExecutor:
                         step, snapshot, history, last_error,
                         call_context=f"{tc.id} step {index} attempt {attempt}",
                         case_goal=_case_goal(tc),
+                        actions_already_ran=already_ran,
                     )
                 sr.approach = plan.get("reasoning", "")
-                sr.actions_run = []
+                if not already_ran:
+                    sr.actions_run = []
                 execution_actions = [
                     action for action in plan["actions"]
                     if not action.get("action", "").startswith("assert_")
@@ -246,6 +333,8 @@ class TestExecutor:
                     action for action in plan["actions"]
                     if action.get("action", "").startswith("assert_")
                 ]
+                if already_ran:
+                    execution_actions = []  # never repeat clicks/typing that already changed the page
                 logger.info(
                     "%s step %d plan received | execution_actions=%d | assertions=%d",
                     tc.id, index, len(execution_actions), len(assertions),
@@ -253,6 +342,10 @@ class TestExecutor:
 
                 logger.info("%s step %d execution phase started", tc.id, index)
                 self._run_actions(page, execution_actions, snapshot, tc, index, sr)
+                if execution_actions:
+                    already_ran = True
+                    ran_plan = list(execution_actions)
+                sr.plan_actions = ran_plan + assertions
                 logger.info("%s step %d execution phase completed", tc.id, index)
 
                 logger.info("%s step %d assertion phase started", tc.id, index)
@@ -266,6 +359,8 @@ class TestExecutor:
                 sr.status, sr.error = "PASS", ""
                 logger.info("%s step %d attempt %d passed", tc.id, index, attempt)
                 break
+            except LLMProviderUnavailable:
+                raise  # quota/outage: abort the whole run instead of marking every remaining case ERROR
             except Exception as e:  # noqa: BLE001
                 message = str(e).splitlines()[0][:300] if str(e) else ""
                 last_error = f"{type(e).__name__}: {message}"
@@ -364,6 +459,17 @@ class TestExecutor:
             return located.first
         raise ValueError(f"Action '{a.get('action')}' needs element_id or selector")
 
+    def _existing(self, page, a, timeout):
+        """Locator for an assertion. A selector that matches nothing is a blocked step (ERROR), never a product FAIL."""
+        loc = self._locator(page, a)
+        try:
+            loc.wait_for(state="attached", timeout=timeout)
+        except PWTimeout as exc:
+            raise LookupError(
+                f"ELEMENT_NOT_FOUND: '{a.get('selector') or a.get('element_id')}' matches no element, so the step could not be checked"
+            ) from exc
+        return loc
+
     @staticmethod
     def _label(snapshot, a):
         """Readable name of the target element for the report."""
@@ -460,11 +566,11 @@ class TestExecutor:
             return f"Verify page title contains '{a['value']}'"
 
         if act == "assert_element_visible":
-            expect(self._locator(page, a)).to_be_visible(timeout=t)
+            expect(self._existing(page, a, t)).to_be_visible(timeout=t)
             return f"Verify '{self._label(snapshot, a)}' is visible"
 
         if act == "assert_value":
-            expect(self._locator(page, a)).to_have_value(expand_env(a["value"]), timeout=t)
+            expect(self._existing(page, a, t)).to_have_value(expand_env(a["value"]), timeout=t)
             return f"Verify '{self._label(snapshot, a)}' has value '{a['value']}'"
 
         if act == "assert_css":
@@ -472,7 +578,7 @@ class TestExecutor:
             expected_value = expand_env(str(a.get("value") or ""))
             if not property_name:
                 raise ValueError("assert_css requires 'property'")
-            expect(self._locator(page, a)).to_have_css(property_name, expected_value, timeout=t)
+            expect(self._existing(page, a, t)).to_have_css(property_name, expected_value, timeout=t)
             return f"Verify '{self._label(snapshot, a)}' CSS {property_name} is '{expected_value}'"
 
         raise ValueError(f"Unknown action '{act}'")

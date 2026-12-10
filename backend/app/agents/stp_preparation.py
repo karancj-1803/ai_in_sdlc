@@ -17,6 +17,7 @@ from app.graph.state import AgentState
 from app.utils import log_agent_file, log_agent_terminal, normalize_llm_usage
 from app.agents.llm_retry import call_with_retry, is_transient_llm_error
 from app.agents.stp_placeholders import unknown_placeholders
+from app.agents.stp_live_outline import live_outline_section
 from app.env_config import env_int, env_path
 
 
@@ -405,6 +406,7 @@ def validate_stp_data(data: Any) -> dict[str, Any]:
 
 def generate_stp_data(requirement: str, with_usage: bool = False):    
     model = _stp_model()
+    live_outline = live_outline_section()
     prompt = f"""
 You are an expert software test engineer.
 
@@ -444,6 +446,14 @@ rely on a bare class, tag or text that several records share.
 Use the placeholders ${{TODAY}}, ${{YESTERDAY}}, ${{TOMORROW}}, ${{TODAY_PLUS_7}} / ${{TODAY_MINUS_5}} style offsets (always a real number of days, never the letter N) for dates; they are
 replaced with YYYY-MM-DD at run time. Never hard-code a calendar date.
 A step that changes the page and has a non-empty `expected` must assert the resulting state (a mark, message or text).
+Put the placeholder ${{RUN_ID}} inside every title, name or text that a test creates (for example "Overdue ${{RUN_ID}}"). It is
+replaced with a short unique id per run, so a record can never collide with seed data or with a repeated run.
+The first step of every test case that needs the application open must be a plain navigation step; the execution agent already
+opens the application, so do not repeat it with an empty or guessed assertion.
+
+PRIORITY:
+Set `priority` for each test case: "critical" for the main behaviour the requirement changes, "high" for its direct
+negative/boundary cases, "medium" for regression of related behaviour, "low" for cosmetic checks.
 
 PRECONDITIONS:
 Every test case runs alone in a fresh browser session. Nothing created by another test case exists, and no user is logged in.
@@ -482,6 +492,7 @@ The JSON must have exactly this structure:
             "description": "string",
             "expected_result": "string",
             "requires_setup": false,
+            "priority": "critical, high, medium or low",
             "execution_steps": [
                 {{
                     "phase": "setup or test",
@@ -512,6 +523,7 @@ The JSON must have exactly this structure:
     ]
 }}
 
+{live_outline}
 REQUIREMENT:
 {requirement}
 """
