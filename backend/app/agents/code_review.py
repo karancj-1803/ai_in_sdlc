@@ -191,7 +191,7 @@ def _build_review_input(state: AgentState) -> Any:
 
     if mode == "state":
         state_module = importlib.import_module("code_review_agent.state_input")
-        payload = state_module.build_state_review_payload(dict(state))
+        payload = state_module.build_multi_file_state_review_payload(dict(state))
         models_module = importlib.import_module("code_review_agent.models")
         return models_module.ReviewInput.model_validate(payload)
 

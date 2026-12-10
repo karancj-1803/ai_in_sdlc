@@ -1,5 +1,5 @@
 from code_review_agent.models import ReviewInput
-from code_review_agent.state_input import build_state_review_payload
+from code_review_agent.state_input import build_multi_file_state_review_payload, build_state_review_payload
 
 
 def test_state_payload_normalizes_upstream_agent_data():
@@ -104,3 +104,69 @@ def test_state_payload_normalizes_upstream_agent_data():
     assert review_input.changed_region.line_start == 4314
     assert review_input.changed_region.line_end == 4316
     assert review_input.verification_plan["validation_steps"] == ["Add a large SLAC value"]
+
+
+def test_multi_file_code_patch_creates_one_region_per_file():
+    state = {
+        "ticket_id": "BUG-FLTR-202",
+        "jira_raw_data": {
+            "Ticket Id": "BUG-FLTR-202",
+            "Summary": "Fix discount and booking totals",
+            "Description": "Three checkout files need consistent coupon and amount validation.",
+        },
+        "analysis_report": {
+            "issue_summary": {
+                "reported_problem": "Discount and booking totals are inconsistent",
+                "affected_area": "Payment and booking",
+                "actual_output": "Invalid discount and amount values are accepted",
+                "expected_output": "Only valid coupons and valid booking amounts are used",
+            },
+        },
+        "code_analysis_report": {
+            "ticket_id": "BUG-FLTR-202",
+            "problem_summary": "Checkout data is not validated consistently",
+            "root_cause": {
+                "status": "confirmed",
+                "file": "src/pages/Payment.jsx",
+                "function": "applyCoupon",
+                "line_range": "7-14",
+                "reason": "Coupon and total validation are missing",
+            },
+            "fixes": [
+                {"file": "src/pages/Payment.jsx", "start_line": 7, "end_line": 14,
+                 "old_code": "if (couponCode.trim())", "new_code": "if (normalizedCoupon === 'SKY20')"},
+                {"file": "src/pages/ReviewBooking.jsx", "start_line": 12, "end_line": 17,
+                 "old_code": "const discountPercent = Number(sessionStorage.getItem('discount'))", "new_code": "const discountPercent = couponCode === 'SKY20' ? 20 : 0"},
+                {"file": "src/services/bookingService.js", "start_line": 15, "end_line": 22,
+                 "old_code": "const finalAmount = numericAmount > 0 ? numericAmount : 4850", "new_code": "throw new Error('Invalid booking amount')"},
+            ],
+            "evidence": [],
+            "recommended_fix_strategy": "Validate coupon and monetary values consistently",
+        },
+        "code_patch": {
+            "ticket_id": "BUG-FLTR-202",
+            "patched_files": [
+                {"file_path": "src/pages/Payment.jsx", "diff": "- invalid coupon\n+ validated coupon"},
+                {"file_path": "src/pages/ReviewBooking.jsx", "diff": "- browser discount\n+ allowlisted discount"},
+                {"file_path": "src/services/bookingService.js", "diff": "- fallback amount\n+ amount validation"},
+            ],
+            "patches": [
+                {"file_path": "src/pages/Payment.jsx", "patch": {"summary": "Validate coupon", "risk": "Low", "changes": [{"operation": "replace", "old_code": "if (couponCode.trim())", "new_code": "if (normalizedCoupon === 'SKY20')"}]}},
+                {"file_path": "src/pages/ReviewBooking.jsx", "patch": {"summary": "Use allowlisted discount", "risk": "Low", "changes": [{"operation": "replace", "old_code": "const discountPercent = Number(sessionStorage.getItem('discount'))", "new_code": "const discountPercent = couponCode === 'SKY20' ? 20 : 0"}]}},
+                {"file_path": "src/services/bookingService.js", "patch": {"summary": "Reject invalid amount", "risk": "Low", "changes": [{"operation": "replace", "old_code": "const finalAmount = numericAmount > 0 ? numericAmount : 4850", "new_code": "throw new Error('Invalid booking amount')"}]}},
+            ],
+            "patch_applied": True,
+        },
+    }
+
+    payload = build_multi_file_state_review_payload(state)
+    review_input = ReviewInput.model_validate(payload)
+
+    assert len(review_input.changed_regions) == 3
+    assert [region.file for region in review_input.changed_regions] == [
+        "src/pages/Payment.jsx",
+        "src/pages/ReviewBooking.jsx",
+        "src/services/bookingService.js",
+    ]
+    assert review_input.patch_applied is True
+    assert "validated coupon" in review_input.changed_regions[0].patch

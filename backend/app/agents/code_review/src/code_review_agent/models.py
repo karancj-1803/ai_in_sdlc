@@ -77,7 +77,7 @@ class ReviewInput(BaseModel):
 
     ticket: TicketDetails = Field(default_factory=TicketDetails)
     changed_region: ChangedRegion = Field(default_factory=ChangedRegion, alias="changedRegion")
-    changed_regions: list[ChangedRegion] = Field(default_factory=list, validation_alias=AliasChoices("changed_regions", "changedRegions"))
+    changed_regions: list[ChangedRegion] = Field(default_factory=list, alias="changedRegions")
     coding_standards_profile: str = Field(default="classic-asp-team", alias="codingStandardsProfile")
 
     root_cause: RootCauseDetails = Field(default_factory=RootCauseDetails, validation_alias=AliasChoices("root_cause", "rootCause"))
@@ -90,6 +90,8 @@ class ReviewInput(BaseModel):
     impact_analysis: dict[str, Any] = Field(default_factory=dict, validation_alias=AliasChoices("impact_analysis", "impactAnalysis"))
     documentation_insights: dict[str, Any] = Field(default_factory=dict, validation_alias=AliasChoices("documentation_insights", "documentationInsights"))
     evidence_analysis: dict[str, Any] = Field(default_factory=dict, validation_alias=AliasChoices("evidence_analysis", "evidenceAnalysis"))
+    remaining_fixes: list[dict[str, Any]] = Field(default_factory=list, validation_alias=AliasChoices("remaining_fixes", "remainingFixes"))
+    patch_applied: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -248,6 +250,20 @@ class ChangedRegionResult(BaseModel):
     change_status: str = Field(alias="changeStatus")
 
 
+class FileReviewResult(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    file: str
+    extension: str
+    function: str
+    line_start: int = Field(default=0, alias="lineStart")
+    line_end: int = Field(default=0, alias="lineEnd")
+    overall_result: OverallResult = Field(alias="overallResult")
+    change_status: str = Field(alias="changeStatus")
+    blocking_findings: int = Field(default=0, alias="blockingFindings")
+    findings: list[Finding] = Field(default_factory=list)
+
+
 class StandardsAnalysis(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -296,6 +312,7 @@ class ReviewReport(BaseModel):
     llm_analysis: LLMAnalysis = Field(default_factory=LLMAnalysis, alias="llmAnalysis")
     ready_for_merge: bool = Field(alias="readyForMerge")
     final_decision_reason: str = Field(alias="finalDecisionReason")
+    changed_regions: list[FileReviewResult] = Field(default_factory=list, alias="changedRegions")
 
 
 class LLMReviewResult(BaseModel):

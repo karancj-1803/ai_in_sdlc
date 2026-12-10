@@ -23,6 +23,14 @@ Multi-language support:
 - Use framework-specific sinks and parameterization APIs appropriate to the detected language.
 - For every file, identify the file language and analyze it semantically; do not limit findings to one language family.
 
+Multi-file review:
+- A prompt may contain changedRegions, where every item represents one changed file.
+- Review every changed file individually.
+- Use evidence from all files to analyze cross-file behavior only when the source-to-sink or control-flow evidence is visible.
+- Report findings with the exact affected file and line where possible.
+- Do not merge findings between unrelated files.
+- A critical finding in any file means the overall review must fail.
+
 Review only the supplied context and the developed code. Determine both:
 1. Whether the developed code logically fixes the supplied ticket, reported problem, root-cause analysis, evidence, expected output, and actual output.
 2. Whether the developed code contains evidence-supported vulnerabilities in the requested security scope.
@@ -125,4 +133,43 @@ def build_user_prompt(review_input: ReviewInput, standards_findings: list[Findin
         "deterministicFindings": [item.model_dump(by_alias=True) for item in standards_findings],
         "codingStandardsProfile": profile,
         "reviewQuestion": "Does the developed code correctly fix the ticket and avoid the requested SQL injection, command injection, hardcoded secret, path traversal, SSRF, and applicable XSS or XXE vulnerabilities?",
+    }, indent=2, ensure_ascii=False)
+
+
+def build_multi_file_user_prompt(review_input: ReviewInput, standards_findings: list[Finding], profile: dict) -> str:
+    ticket = review_input.ticket.model_dump(by_alias=True)
+    changed_regions = []
+    for region in review_input.changed_regions:
+        changed_regions.append({
+            "file": region.file,
+            "function": region.function,
+            "lineStart": region.line_start,
+            "lineEnd": region.line_end,
+            "beforeCode": region.before_code,
+            "developedCode": region.after_code,
+            "patch": region.patch,
+            "gitStatus": region.git_status,
+        })
+
+    return json.dumps({
+        "ticket": ticket,
+        "expectedOutput": review_input.ticket.expected_output,
+        "actualOutput": review_input.ticket.actual_output,
+        "affectedArea": review_input.ticket.affected_area,
+        "rootCause": review_input.root_cause.model_dump(by_alias=True),
+        "evidence": [item.model_dump(by_alias=True) for item in review_input.evidence],
+        "recommendedFixStrategy": review_input.recommended_fix_strategy,
+        "minimumSafeChange": review_input.minimum_safe_change,
+        "alternativeFixStrategies": review_input.alternative_fix_strategies,
+        "potentialRisks": review_input.potential_risks,
+        "verificationPlan": review_input.verification_plan,
+        "impactAnalysis": review_input.impact_analysis,
+        "evidenceAnalysis": review_input.evidence_analysis,
+        "patchApplied": review_input.patch_applied,
+        "remainingFixes": review_input.remaining_fixes,
+        "changedRegions": changed_regions,
+        "deterministicFindings": [item.model_dump(by_alias=True) for item in standards_findings],
+        "codingStandardsProfile": profile,
+        "reviewScope": "MULTIPLE_FILES",
+        "reviewQuestion": "Review every changed file individually and analyze cross-file behavior supported by the supplied evidence. Return evidence-based correctness and security findings for the complete ticket fix.",
     }, indent=2, ensure_ascii=False)
