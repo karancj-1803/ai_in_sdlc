@@ -16,8 +16,9 @@ if str(_CODE_REVIEW_PACKAGE_DIR) not in sys.path:
     sys.path.insert(0, str(_CODE_REVIEW_PACKAGE_DIR))
 
 _CODE_REVIEW_ROOT = Path(__file__).resolve().parent / "code_review"
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+load_dotenv(_REPOSITORY_ROOT / ".env")
 load_dotenv(_CODE_REVIEW_ROOT / ".env")
-load_dotenv()
 
 
 def _first_text(*values: Any) -> str:
@@ -123,13 +124,28 @@ def _extract_changed_region(state: AgentState, root_cause: Dict[str, Any]) -> Di
             except ValueError:
                 line_start = line_end = 0
 
+    full_after_code = "\n".join(after_blocks)
+    review_file = target_file
+    if target_file:
+        target_path = Path(target_file).expanduser()
+        if not target_path.is_absolute():
+            repo_root = _first_text(os.getenv("BASE_ROOT_DIRECTORY"), state.get("repo_root"), state.get("repository_root"), code_analysis.get("repo_root"), code_analysis.get("repository_root"))
+            if repo_root:
+                target_path = Path(repo_root).expanduser() / target_path
+        try:
+            if target_path.is_file():
+                full_after_code = target_path.read_text(encoding="utf-8")
+                review_file = str(target_path.resolve())
+        except (OSError, UnicodeDecodeError):
+            pass
+
     return {
-        "file": target_file,
+        "file": review_file,
         "function": _first_text(root_cause.get("function"), single_problem.get("function")),
         "lineStart": line_start,
         "lineEnd": line_end,
         "beforeCode": "\n".join(before_blocks),
-        "afterCode": "\n".join(after_blocks),
+        "afterCode": full_after_code,
     }
 
 

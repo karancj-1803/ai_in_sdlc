@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List
+from pathlib import Path
+import os
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:
@@ -307,14 +309,18 @@ def build_state_review_payload(state: Dict[str, Any]) -> dict:
     )
     priority = _first_text(jira.get("Priority"), jira.get("priority"))
 
+    regions = [
+        region for region in regions
+        if str(region.get("file") or "").strip()
+        and str(region.get("afterCode") or "").strip()
+    ]
+
     primary_region = regions[0] if regions else {
-        "file": "",
-        "lineStart": 0,
-        "lineEnd": 0,
-        "beforeCode": "",
-        "afterCode": "",
-        "patch": "",
+        "file": "", "lineStart": 0, "lineEnd": 0,
+        "beforeCode": "", "afterCode": "", "patch": "",
     }
+
+    recommended_action = _as_dict(analysis.get("recommended_action") or code_analysis.get("recommended_action"))
 
     return {
         "ticket": {
@@ -349,6 +355,7 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
     analysis = _as_dict(state.get("analysis_report"))
     code_analysis = _as_dict(state.get("code_analysis_report"))
     code_patch = _as_dict(state.get("code_patch"))
+    repo_root = _resolve_repo_root(state, code_analysis, code_patch)
 
     issue_summary = _as_dict(analysis.get("issue_summary"))
     evidence_analysis = _as_dict(analysis.get("evidence_analysis"))
@@ -439,6 +446,9 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
                 after_blocks.append(new_code)
 
         file_fixes = fixes_by_file.get(file_name, [])
+        if not file_fixes:
+            file_fixes = [_find_file_dict(_as_list(code_analysis.get("fixes") or code_analysis.get("Fixes")), file_name)]
+            file_fixes = [item for item in file_fixes if item]
         line_range = ""
         function = ""
         if file_fixes:
@@ -447,20 +457,28 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
             function = str(first_fix.get("function") or "")
         else:
             likely = likely_by_file.get(file_name, {})
+            if not likely:
+                likely = _find_file_dict(_as_list(code_analysis.get("likely_files") or code_analysis.get("likelyFiles")), file_name)
             line_range = str(likely.get("line_range") or likely.get("lineRange") or "")
             function = str(likely.get("function") or "")
-        if not function and file_name == root_cause.get("file"):
+        if not function and _same_file(file_name, str(root_cause.get("file") or "")):
             function = str(root_cause.get("function") or single_problem.get("function") or "")
+
+        full_source, resolved_file = _read_applied_source(file_name, repo_root)
+        after_code = full_source if full_source else "\n".join(after_blocks)
+        review_file = resolved_file if resolved_file else file_name
+        if not str(review_file).strip() or not str(after_code).strip():
+            continue
 
         line_start, line_end = _parse_line_range(line_range)
         regions.append({
-            "file": file_name,
+            "file": review_file,
             "function": function,
             "lineStart": line_start,
             "lineEnd": line_end,
             "beforeCode": "\n".join(before_blocks),
-            "afterCode": "\n".join(after_blocks),
-            "patch": diff_by_file.get(file_name, ""),
+            "afterCode": after_code,
+            "patch": _diff_for_file(diff_by_file, file_name),
             "gitStatus": "M",
         })
         seen_files.add(file_name)
@@ -477,16 +495,20 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
             target_file = _first_text(patched_files[0].get("file_path"), patched_files[0].get("file"))
         target_file = _first_text(target_file, root_cause.get("file"), single_problem.get("file"))
 
+        full_source, resolved_target = _read_applied_source(target_file, repo_root)
+        after_code = full_source if full_source else after_code
+        review_file = resolved_target if resolved_target else target_file
+
         line_range = str(root_cause.get("line_range") or root_cause.get("lineRange") or single_problem.get("line_range") or "")
         line_start, line_end = _parse_line_range(line_range)
         regions.append({
-            "file": target_file,
+            "file": review_file,
             "function": str(root_cause.get("function") or single_problem.get("function") or ""),
             "lineStart": line_start,
             "lineEnd": line_end,
             "beforeCode": before_code,
             "afterCode": after_code,
-            "patch": diff_by_file.get(target_file, ""),
+            "patch": _diff_for_file(diff_by_file, target_file),
             "gitStatus": "M",
         })
 
@@ -495,21 +517,24 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
         if not isinstance(entry, dict):
             continue
         file_name = _first_text(entry.get("file_path"), entry.get("file"), entry.get("filePath"))
-        if not file_name or file_name in seen_files:
+        if not file_name or any(_same_file(file_name, seen) for seen in seen_files):
             continue
         file_fixes = fixes_by_file.get(file_name, [])
         line_range = ""
         if file_fixes:
             line_range = f"{file_fixes[0].get('start_line', 0)}-{file_fixes[0].get('end_line', 0)}"
         line_start, line_end = _parse_line_range(line_range)
+        full_source, resolved_file = _read_applied_source(file_name, repo_root)
+        if not full_source:
+            continue
         regions.append({
-            "file": file_name,
-            "function": str(root_cause.get("function") or "") if file_name == root_cause.get("file") else "",
+            "file": resolved_file,
+            "function": str(root_cause.get("function") or "") if _same_file(file_name, str(root_cause.get("file") or "")) else "",
             "lineStart": line_start,
             "lineEnd": line_end,
             "beforeCode": "",
-            "afterCode": "",
-            "patch": str(entry.get("diff") or entry.get("patch") or ""),
+            "afterCode": full_source,
+            "patch": _diff_for_file(diff_by_file, file_name),
             "gitStatus": "M",
         })
 
@@ -557,3 +582,84 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
         "changedRegion": primary_region,
         "changedRegions": regions,
     }
+
+
+def _resolve_repo_root(state: Dict[str, Any], code_analysis: Dict[str, Any], code_patch: Dict[str, Any]) -> Path:
+    configured = _first_text(
+        os.getenv("BASE_ROOT_DIRECTORY"),
+        state.get("repo_root"),
+        state.get("repository_root"),
+        code_analysis.get("repo_root"),
+        code_analysis.get("repository_root"),
+        code_patch.get("repo_root"),
+        code_patch.get("repository_root"),
+    )
+    if configured:
+        try:
+            return Path(configured).expanduser().resolve()
+        except Exception:
+            pass
+    return Path.cwd().resolve()
+
+
+def _normalize_file_key(file_name: str) -> str:
+    text = str(file_name or "").strip().replace("\\", "/")
+    return text.lstrip("./").lower()
+
+
+def _same_file(first: str, second: str) -> bool:
+    a = _normalize_file_key(first)
+    b = _normalize_file_key(second)
+    if not a or not b:
+        return False
+    return a == b or a.endswith("/" + b) or b.endswith("/" + a)
+
+
+def _resolve_target_path(file_name: str, repo_root: Path) -> tuple[Path | None, str]:
+    raw = str(file_name or "").strip()
+    if not raw:
+        return None, ""
+
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = repo_root / candidate
+
+    try:
+        resolved = candidate.resolve()
+    except Exception:
+        resolved = candidate
+
+    if resolved.is_file():
+        return resolved, str(resolved)
+    return None, raw
+
+
+def _read_applied_source(file_name: str, repo_root: Path) -> tuple[str, str]:
+    target, display_file = _resolve_target_path(file_name, repo_root)
+    if target is None:
+        return "", display_file
+
+    for encoding in ("utf-8", "utf-8-sig"):
+        try:
+            return target.read_text(encoding=encoding), display_file
+        except UnicodeDecodeError:
+            continue
+        except OSError:
+            break
+    return "", display_file
+
+
+def _diff_for_file(diff_by_file: Dict[str, str], file_name: str) -> str:
+    if file_name in diff_by_file:
+        return diff_by_file[file_name]
+    for candidate, diff in diff_by_file.items():
+        if _same_file(candidate, file_name):
+            return diff
+    return ""
+
+
+def _find_file_dict(entries: List[Any], file_name: str) -> Dict[str, Any]:
+    for entry in entries:
+        if isinstance(entry, dict) and _same_file(str(entry.get("file") or ""), file_name):
+            return entry
+    return {}

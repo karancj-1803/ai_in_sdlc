@@ -170,3 +170,72 @@ def test_multi_file_code_patch_creates_one_region_per_file():
     ]
     assert review_input.patch_applied is True
     assert "validated coupon" in review_input.changed_regions[0].patch
+
+
+def test_root_env_repository_is_first_priority(tmp_path, monkeypatch):
+    env_root = tmp_path / "demo-app"
+    env_root.mkdir()
+    (env_root / "src").mkdir()
+    (env_root / "src" / "App.jsx").write_text("export default function App() { return <main>Env root</main> }\n", encoding="utf-8")
+
+    state_root = tmp_path / "wrong-root"
+    monkeypatch.setenv("BASE_ROOT_DIRECTORY", str(env_root))
+
+    state = {
+        "ticket_id": "ENV-1",
+        "repo_root": str(state_root),
+        "jira_raw_data": {"Ticket Id": "ENV-1", "Summary": "Verify root"},
+        "analysis_report": {},
+        "code_analysis_report": {"repo_root": str(state_root)},
+        "code_patch": {
+            "patched_files": [{"file_path": "src/App.jsx", "diff": "- old\n+ new"}],
+            "patches": [{"file_path": "src/App.jsx", "patch": {"changes": [{"old_code": "old", "new_code": "new"}]}}],
+            "patch_applied": True,
+        },
+    }
+
+    payload = build_multi_file_state_review_payload(state)
+    review_input = ReviewInput.model_validate(payload)
+
+    assert len(review_input.changed_regions) == 1
+    assert review_input.changed_regions[0].file == str((env_root / "src" / "App.jsx").resolve())
+    assert "Env root" in review_input.changed_regions[0].after_code
+
+
+def test_multi_file_payload_falls_back_to_applied_source_file(tmp_path):
+    source_file = tmp_path / "src" / "App.jsx"
+    source_file.parent.mkdir(parents=True)
+    source_file.write_text("export default function App() { return <main>Fixed</main> }\n", encoding="utf-8")
+
+    state = {
+        "ticket_id": "DUM-32",
+        "repo_root": str(tmp_path),
+        "jira_raw_data": {
+            "Ticket Id": "DUM-32",
+            "Summary": "Fix task due dates",
+        },
+        "analysis_report": {},
+        "code_analysis_report": {
+            "ticket_id": "DUM-32",
+            "repo_root": str(tmp_path),
+            "root_cause": {"status": "confirmed", "file": "src/App.jsx", "reason": "Wrong task property"},
+        },
+        "code_patch": {
+            "ticket_id": "DUM-32",
+            "patched_files": [{"file_path": "src/App.jsx", "diff": "- deadline\n+ dueDate"}],
+            "patches": [{
+                "file_path": "src/App.jsx",
+                "patch": {"changes": [{"operation": "replace", "old_code": "deadline", "new_code": "dueDate"}]},
+            }],
+            "patch_applied": True,
+        },
+    }
+
+    payload = build_multi_file_state_review_payload(state)
+    review_input = ReviewInput.model_validate(payload)
+
+    assert len(review_input.changed_regions) == 1
+    region = review_input.changed_regions[0]
+    assert region.file == str(source_file.resolve())
+    assert "Fixed" in region.after_code
+    assert "return <main>Fixed</main>" in region.after_code
