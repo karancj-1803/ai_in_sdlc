@@ -19,14 +19,15 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .indexer import read_text_file
 from .language_registry import SKIP_DIRS
+from app.env_config import env_int
 
-MAX_READ_LINES = 200
-MAX_READ_CHARS = 30000
+MAX_READ_LINES = env_int("CODE_ANALYSIS_MAX_READ_LINES", 200, 1)
+MAX_READ_CHARS = env_int("CODE_ANALYSIS_MAX_READ_CHARS", 30000, 100)
 MAX_LINE_CHARS = 500
-MAX_GREP_HITS = 50
+MAX_GREP_HITS = env_int("CODE_ANALYSIS_MAX_GREP_HITS", 50, 1)
 MAX_LISTED = 200
 MAX_CONTEXT = 5
-MAX_FILE_BYTES = 2_000_000
+MAX_FILE_BYTES = env_int("CODE_ANALYSIS_MAX_FILE_BYTES", 2_000_000, 1000)
 SECRET_PATTERNS = (".env*", "*.env", "*.pem", "*.key", "*secret*", "*.pfx", "*.p12",
                    "*.keystore", "id_rsa*", "id_ed25519*")
 

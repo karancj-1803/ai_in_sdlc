@@ -2,11 +2,12 @@ import argparse
 import json
 import os
 import re
+import time
 from copy import copy
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Dict, Optional
 
 from dotenv import load_dotenv
 from google import genai
@@ -14,11 +15,15 @@ from openpyxl import Workbook, load_workbook
 
 from app.graph.state import AgentState
 from app.utils import log_agent_file, log_agent_terminal, normalize_llm_usage
+from app.agents.llm_retry import call_with_retry, is_transient_llm_error
+from app.agents.stp_placeholders import unknown_placeholders
+from app.agents.stp_live_outline import live_outline_section
+from app.env_config import env_int, env_path
 
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_TEMPLATE = BASE_DIR / "Template" / "STP_Template.xlsx"
-DEFAULT_OUTPUT_DIR = BASE_DIR / "Output"
+DEFAULT_OUTPUT_DIR = env_path("STP_OUTPUT_DIR", BASE_DIR / "Output")
 
 REQUIRED_TEST_CASE_FIELDS = (
     "tc_no",
@@ -54,6 +59,7 @@ class TestCase:
     precondition: str
     description: str
     expected_result: str
+    execution_steps: list[Dict[str, Any]] = field(default_factory=list)
     brs: str = ""
     use_case: str = ""
     vps: str = ""
@@ -73,25 +79,57 @@ class Scenario:
     test_cases: list[TestCase] = field(default_factory=list)
 
 
-def load_input_data(file_path):
-    with open(file_path, "r", encoding="utf-8") as file:
-        data = json.load(file)
-
-    scenario = Scenario(name="S001")
-    for tc in data["test_cases"]:
-        scenario.test_cases.append(
-            TestCase(
-                tc_no=tc["tc_no"],
-                precondition=tc["precondition"],
-                description=tc["description"],
-                expected_result=tc["expected_result"],
-            )
-        )
-
-    return data, scenario
-
-
 load_dotenv()
+
+DEFAULT_STP_MODEL = "gemini-3.5-flash-lite"
+MAX_EVIDENCE_ITEMS = env_int("STP_MAX_EVIDENCE_ITEMS", 4, 0)
+MAX_SNIPPET_CHARS = env_int("STP_MAX_SNIPPET_CHARS", 600, 50)
+MAX_DIFF_CHARS = env_int("STP_MAX_DIFF_CHARS", 3000, 100)
+
+
+def _stp_model() -> str:
+    return os.getenv("GOOGLE_MODEL", DEFAULT_STP_MODEL).strip() or DEFAULT_STP_MODEL
+
+
+def _truncate(text: Any, limit: int) -> str:
+    value = _coerce_text(text)
+    return value if len(value) <= limit else value[:limit] + " ..."
+
+
+def _extract_code_context(state: AgentState) -> dict[str, Any]:
+    """Facts from code analysis, development and review that help the plan name real UI elements."""
+    report = state.get("code_analysis_report") or {}
+    impact = report.get("impact_analysis") or {}
+    patch = state.get("code_patch") or {}
+    review = state.get("review_feedback") or {}
+
+    evidence = []
+    for item in (report.get("evidence") or [])[:MAX_EVIDENCE_ITEMS]:
+        if isinstance(item, dict) and item.get("snippet"):
+            evidence.append(
+                {
+                    "file": _coerce_text(item.get("file")),
+                    "function": _coerce_text(item.get("function")),
+                    "snippet": _truncate(item.get("snippet"), MAX_SNIPPET_CHARS),
+                }
+            )
+
+    diffs = [
+        _coerce_text(entry.get("diff"))
+        for entry in (patch.get("patched_files") or [])
+        if isinstance(entry, dict) and entry.get("diff")
+    ]
+    review_passed = review.get("is_passed")
+
+    return {
+        "affected_screens": [str(v) for v in impact.get("affected_screens") or []],
+        "affected_files": [str(v) for v in impact.get("affected_files") or []],
+        "affected_functions": [str(v) for v in impact.get("affected_functions") or []],
+        "evidence": evidence,
+        "patch_summary": _coerce_text(patch.get("summary")),
+        "patch_diff": _truncate("\n".join(diffs), MAX_DIFF_CHARS),
+        "review_passed": review_passed if isinstance(review_passed, bool) else None,
+    }
 
 
 def _coerce_text(value: Any) -> str:
@@ -171,6 +209,7 @@ def _extract_live_stp_input(state: AgentState) -> dict[str, Any]:
         "review_summary": review_summary,
         "issue_scope": _first_present(state.get("issue_scope"), "application"),
         "decision_reason": _first_present(state.get("decision_reason")),
+        "code_context": _extract_code_context(state),
     }
 
 
@@ -212,10 +251,35 @@ def _build_requirement_from_state(state: AgentState) -> str:
     if live_input["decision_reason"]:
         requirement_lines.append(f"- Decision reason: {live_input['decision_reason']}")
 
+    context = live_input["code_context"]
+    code_lines = []
+    if context["affected_screens"]:
+        code_lines.append(f"- Affected screens: {', '.join(context['affected_screens'])}")
+    if context["affected_files"]:
+        code_lines.append(f"- Affected files: {', '.join(context['affected_files'])}")
+    if context["affected_functions"]:
+        code_lines.append(f"- Affected functions: {', '.join(context['affected_functions'])}")
+    if context["patch_summary"]:
+        code_lines.append(f"- Code change applied: {context['patch_summary']}")
+    if context["review_passed"] is not None:
+        code_lines.append(f"- Code review passed: {'yes' if context['review_passed'] else 'no'}")
+    for item in context["evidence"]:
+        label = f"{item['file']} {item['function']}".strip()
+        code_lines.append(f"- Source of {label}:\n{item['snippet']}")
+    if context["patch_diff"]:
+        code_lines.append(f"- Patch diff:\n{context['patch_diff']}")
+    if code_lines:
+        requirement_lines += [
+            "",
+            "Code context (use ONLY element ids, classes, data-testid values and text found here "
+            "when you write selectors; never invent selectors):",
+            *code_lines,
+        ]
+
     return "\n".join(requirement_lines)
 
 
-def _generate_stp_plan(requirement: str, ticket_id: str) -> dict[str, Any]:
+def _generate_stp_plan(requirement: str) -> dict[str, Any]:
     generated = generate_stp_data(requirement, with_usage=True)
     if isinstance(generated, tuple):
         data, usage = generated
@@ -230,49 +294,119 @@ def _get_client() -> genai.Client:
     api_key = os.getenv("STP_PREPARATION_AGENT_API_KEY")
     if not api_key:
         raise RuntimeError(
-            "GOOGLE_API_KEY is not configured. Add it to .env or the environment."
+            "STP_PREPARATION_AGENT_API_KEY is not configured. Add it to .env or the environment."
         )
     return genai.Client(api_key=api_key)
 
 
+class STPValidationError(ValueError):
+    """The model's plan broke a rule. Retrying right away with this message usually fixes it."""
+
+
 def validate_stp_data(data: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
-        raise ValueError(
+        raise STPValidationError(
             f"Gemini returned {type(data).__name__} instead of a JSON object."
         )
 
     for section in ("summary", "metadata", "test_cases"):
         if section not in data:
-            raise ValueError(f"Gemini response does not contain '{section}'.")
+            raise STPValidationError(f"Gemini response does not contain '{section}'.")
 
     if not isinstance(data["summary"], dict):
-        raise ValueError("'summary' must be an object.")
+        raise STPValidationError("'summary' must be an object.")
     if not isinstance(data["metadata"], dict):
-        raise ValueError("'metadata' must be an object.")
+        raise STPValidationError("'metadata' must be an object.")
     if not isinstance(data["test_cases"], list) or not data["test_cases"]:
-        raise ValueError("'test_cases' must be a non-empty list.")
+        raise STPValidationError("'test_cases' must be a non-empty list.")
+    minimum = env_int("STP_MIN_TEST_CASES", 5, minimum=1)
+    if len(data["test_cases"]) < minimum:
+        raise STPValidationError(
+            f"Only {len(data['test_cases'])} test cases were returned; at least {minimum} are required "
+            "(positive, negative, boundary, validation and edge cases)."
+        )
 
     for field in ("title",):
         if not isinstance(data["summary"].get(field), str) or not data["summary"][field].strip():
-            raise ValueError(f"'summary.{field}' must be a non-empty string.")
+            raise STPValidationError(f"'summary.{field}' must be a non-empty string.")
 
+    seen_tc_numbers: set[str] = set()
     for index, test_case in enumerate(data["test_cases"], start=1):
         if not isinstance(test_case, dict):
-            raise ValueError(f"Test case {index} must be an object.")
+            raise STPValidationError(f"Test case {index} must be an object.")
         missing = [
             field for field in REQUIRED_TEST_CASE_FIELDS
             if not isinstance(test_case.get(field), str) or not test_case[field].strip()
         ]
         if missing:
-            raise ValueError(
+            raise STPValidationError(
                 f"Test case {index} is missing required string fields: {', '.join(missing)}."
+            )
+
+        tc_no = test_case["tc_no"].strip()
+        if tc_no in seen_tc_numbers:
+            raise STPValidationError(f"Test case number {tc_no} is used more than once; every tc_no must be unique.")
+        seen_tc_numbers.add(tc_no)
+
+        execution_steps = test_case.get("execution_steps")
+        if not isinstance(execution_steps, list) or not execution_steps:
+            raise STPValidationError(f"Test case {index} must include a non-empty 'execution_steps' list.")
+
+        test_case["passed"] = ""
+        test_case["failed"] = ""
+
+        if test_case.get("requires_setup") is True and not any(
+            isinstance(step, dict) and str(step.get("phase") or "").strip().lower() == "setup"
+            for step in execution_steps
+        ):
+            raise STPValidationError(
+                f"Test case {index} needs setup for its precondition but has no execution step with phase 'setup'."
+            )
+
+        for step_index, step in enumerate(execution_steps, start=1):
+            if not isinstance(step, dict):
+                raise STPValidationError(f"Test case {index} execution step {step_index} must be an object.")
+            if not str(step.get("step") or "").strip():
+                raise STPValidationError(f"Test case {index} execution step {step_index} is missing 'step'.")
+
+            raw_actions = step.get("actions")
+            if raw_actions is None:
+                continue
+            if not isinstance(raw_actions, list):
+                raise STPValidationError(f"Test case {index} execution step {step_index} 'actions' must be a list.")
+
+            try:
+                normalized_actions = [normalize_stp_action(action) for action in raw_actions]
+                if str(step.get("expected") or "").strip() and not any(
+                    action["action"].startswith("assert_") for action in normalized_actions
+                ):
+                    raise ValueError("it has an expected outcome but no assertion action")
+            except ValueError as exc:
+                # One step the model could not express as exact actions is not worth rejecting the whole
+                # plan: leave it intent-only and the executor plans it on the live page.
+                print(
+                    f"[STP Preparation Agent] Test case {index} step {step_index}: dropping its actions "
+                    f"({exc}); the execution agent will plan this step on the live page."
+                )
+                step["actions"] = None
+                continue
+            step["actions"] = normalized_actions
+
+        unresolved = unknown_placeholders(execution_steps)
+        if unresolved:
+            raise STPValidationError(
+                f"Test case {index} uses placeholders nothing can resolve: "
+                + ", ".join("${" + name + "}" for name in unresolved)
+                + ". Use ${TODAY}, ${YESTERDAY}, ${TOMORROW}, ${TODAY_PLUS_7} or ${TODAY_MINUS_5} style dates "
+                "(a real number, never the letter N), or ${APP_USERNAME} and ${APP_PASSWORD}."
             )
 
     return data
 
 
 def generate_stp_data(requirement: str, with_usage: bool = False):    
-    model = os.getenv("GOOGLE_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    model = _stp_model()
+    live_outline = live_outline_section()
     prompt = f"""
 You are an expert software test engineer.
 
@@ -290,6 +424,43 @@ Do not invent BRs, Use Cases, VPs, TRs or RFCs.
 If they are not provided in the requirement, leave them blank.
 
 Each test case must have a unique TC number.
+For every test case, generate an `execution_steps` list containing concrete browser instructions.
+Each execution step must include `step` and `expected`; include `data` for values/placeholders and `actions` when a deterministic Playwright action is known.
+Use only these action names: goto, click, dblclick, hover, fill, select_option, check, uncheck, press, wait_for_text, wait, assert_text_visible, assert_text_absent, assert_url_contains, assert_title_contains, assert_element_visible, assert_value, assert_css, assert_dialog_shown.
+A native browser dialog (alert, confirm, prompt) is accepted automatically; verify it with `assert_dialog_shown` and its `text`. Put that
+assertion in the step that triggers the dialog.
+Every step with a non-empty `expected` must contain at least one assertion action. Navigation steps must include an assertion action for a visible application element.
+For CSS assertions, use `assert_css` with `selector`, `property`, and `value`.
+
+SELECTORS:
+Write `actions` for a step ONLY when the requirement's code context shows the real element id, data-testid, aria-label,
+role, class or visible text. Never invent or guess selectors. When you do not know the selector, omit `actions` for that
+step and describe the intent in `step` and `data`; the execution agent will resolve the element on the live page.
+Prefer, in this order: data-testid, aria-label or role, visible text, then structure (tag or class).
+
+SHARED DATA AND SELECTORS:
+The application may already contain records (seed data). Never state that it is empty. Create every record your test
+needs with a unique value (for example a unique title or name) and scope every selector and assertion to the record or
+row that contains that value, so it can never match another record. A selector must match exactly one element; never
+rely on a bare class, tag or text that several records share.
+Use the placeholders ${{TODAY}}, ${{YESTERDAY}}, ${{TOMORROW}}, ${{TODAY_PLUS_7}} / ${{TODAY_MINUS_5}} style offsets (always a real number of days, never the letter N) for dates; they are
+replaced with YYYY-MM-DD at run time. Never hard-code a calendar date.
+A step that changes the page and has a non-empty `expected` must assert the resulting state (a mark, message or text).
+Put the placeholder ${{RUN_ID}} inside every title, name or text that a test creates (for example "Overdue ${{RUN_ID}}"). It is
+replaced with a short unique id per run, so a record can never collide with seed data or with a repeated run.
+The first step of every test case that needs the application open must be a plain navigation step; the execution agent already
+opens the application, so do not repeat it with an empty or guessed assertion.
+
+PRIORITY:
+Set `priority` for each test case: "critical" for the main behaviour the requirement changes, "high" for its direct
+negative/boundary cases, "medium" for regression of related behaviour, "low" for cosmetic checks.
+
+PRECONDITIONS:
+Every test case runs alone in a fresh browser session. Nothing created by another test case exists, and no user is logged in.
+If a precondition needs application state (an existing record, a specific date, a logged-in user), set `requires_setup` to true
+and start `execution_steps` with explicit steps that create that state through the UI. Mark each of those steps with
+`"phase": "setup"` and every other step with `"phase": "test"`. For login use ${{APP_USERNAME}} and ${{APP_PASSWORD}} placeholders;
+never write real credentials. If the precondition needs nothing beyond opening the application, set `requires_setup` to false.
 
 IMPORTANT:
 Return exactly ONE JSON OBJECT.
@@ -320,6 +491,23 @@ The JSON must have exactly this structure:
             "precondition": "string",
             "description": "string",
             "expected_result": "string",
+            "requires_setup": false,
+            "priority": "critical, high, medium or low",
+            "execution_steps": [
+                {{
+                    "phase": "setup or test",
+                    "step": "string",
+                    "data": {{
+                    }},
+                    "expected": "string",
+                    "actions": [
+                        {{
+                            "action": "goto",
+                            "url": "relative-or-absolute-url"
+                        }}
+                    ]
+                }}
+            ],
             "brs": "",
             "use_case": "",
             "vps": "",
@@ -335,24 +523,52 @@ The JSON must have exactly this structure:
     ]
 }}
 
+{live_outline}
 REQUIREMENT:
 {requirement}
 """
 
+    max_validation_retries = _get_retry_setting("STP_LLM_MAX_VALIDATION_RETRIES", 3)
     client = _get_client()
+
+    def attempt(model_override):
+        """One model, until it returns a valid plan. A busy provider raises to call_with_retry."""
+        use_model = model_override or model
+        validation_failures = 0
+        feedback = ""
+        while True:
+            try:
+                reply = client.models.generate_content(
+                    model=use_model,
+                    contents=prompt + feedback,
+                    config={"response_mime_type": "application/json"},
+                )
+                return reply, validate_stp_data(json.loads(reply.text)), use_model
+            except (STPValidationError, ValueError) as exc:
+                # The model answered, but wrongly. Show it the problem and ask again straight away;
+                # waiting only helps when the service is busy.
+                validation_failures += 1
+                if validation_failures > max_validation_retries:
+                    raise
+                print(
+                    f"[STP Preparation Agent] Plan rejected ({exc}); asking again "
+                    f"({validation_failures}/{max_validation_retries})."
+                )
+                feedback = (
+                    f"\n\nYOUR PREVIOUS ANSWER WAS REJECTED: {exc}\n"
+                    "Return the complete corrected JSON object and fix exactly this problem.\n"
+                )
+
     try:
-        response = client.models.generate_content(
-            model='gemini-3.5-flash-lite',
-            contents=prompt,
-            config={"response_mime_type": "application/json"},
+        # Waits and retries while Gemini is busy, then hands over to STP_FALLBACK_MODEL (shared helper).
+        response, validated, model = call_with_retry(
+            attempt, "STP Preparation Agent", prefix="STP_LLM_", fallback_env="STP_FALLBACK_MODEL"
         )
-        data = json.loads(response.text)
     finally:
         client.close()
 
-    validated = validate_stp_data(data)
     if with_usage:
-        usage = normalize_llm_usage(response, provider="google", model=model or "gemini-3.6-flash")
+        usage = normalize_llm_usage(response, provider="google", model=model)
         return validated, usage
     return validated
 
@@ -407,7 +623,7 @@ class STPGenerator:
         total_regressions = sum(
             1 for tc in scenario.test_cases if str(tc.regression).strip().lower() == "yes"
         )
-        total_xqt = sum(1 for tc in scenario.test_cases if tc.xqt and str(tc.xqt).strip)
+        total_xqt = sum(1 for tc in scenario.test_cases if tc.xqt and str(tc.xqt).strip())
 
         self.summary["C4"] = total_brs
         self.summary["D4"] = total_vps
@@ -497,21 +713,6 @@ class STPGenerator:
         self.workbook.save(output_path)
 
 
-def confirm_gemini_submission(requirement: str) -> bool:
-    print("\nThe following requirement will be sent to Google Gemini:\n")
-    print("-" * 50)
-    print(requirement)
-    print("-" * 50)
-    print("\nThis content will leave the local machine.")
-
-    try:
-        response = input("Do you approve sending it to Gemini? [y/N]: ")
-    except EOFError:
-        return False
-
-    return response.strip().lower() in {"y", "yes"}
-
-
 def build_scenario(data: dict) -> Scenario:
     scenario = Scenario(name="S001")
     for test_case in data["test_cases"]:
@@ -533,11 +734,23 @@ def _safe_output_stem(title: str) -> str:
     return (stem or "STP")[:120]
 
 
+def _ticket_output_path(ticket_id: str) -> Path:
+    """One workbook per ticket, so two tickets with similar titles never overwrite each other."""
+    safe_ticket = re.sub(r'[<>:"/\\|?*\x00-\x1f\s]+', "_", ticket_id.strip()).strip("._") or "STP"
+    return DEFAULT_OUTPUT_DIR / f"{safe_ticket}_STP.xlsx"
+
+
 def _overwrite_output_path(output_path: Path) -> Path:
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if output_path.exists():
-        output_path.unlink()
+        try:
+            output_path.unlink()
+        except OSError as exc:
+            # Usually the workbook is open in Excel. Do not lose a generated plan over it: write a new file.
+            alternative = output_path.with_name(f"{output_path.stem}_{datetime.now():%Y%m%d_%H%M%S}{output_path.suffix}")
+            print(f"[STP Preparation Agent] {output_path.name} is in use ({exc}); saving to {alternative.name} instead.")
+            return alternative
     return output_path
 
 
@@ -545,10 +758,9 @@ def generate_workbook(
     requirement: str,
     template_path: Path = DEFAULT_TEMPLATE,
     output_path: Optional[Path] = None,
-    written_by: str = "Utkarsh Mandilwar",
+    written_by: str = "System",
     environment: str = "Test",
     version: str = "1.0",
-    approval_callback: Callable[[str], bool] = confirm_gemini_submission,
     data: Optional[dict[str, Any]] = None,
 ) -> Path:
     data = data or generate_stp_data(requirement)
@@ -614,14 +826,13 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
     )
 
     try:
-        stp_plan = _generate_stp_plan(requirement, ticket_id)
+        stp_plan = _generate_stp_plan(requirement)
         output_path = generate_workbook(
             requirement=requirement,
-            output_path=DEFAULT_OUTPUT_DIR / f"{_safe_output_stem(stp_plan['summary']['title'])}.xlsx",
+            output_path=_ticket_output_path(ticket_id),
             written_by="System",
             environment="Test",
             version="1.0",
-            approval_callback=lambda _requirement: True,
             data=stp_plan,
         )
         stp_plan["ticket_id"] = ticket_id
@@ -654,18 +865,119 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
             "step_outputs": {"stp_preparation": stp_plan},
             "pending_approval": "stp_preparation",
             "approval_next": "stp_execution",
-            "llm_usage": stp_plan.get("llm_usage") or normalize_llm_usage(provider="google", model=os.getenv("GOOGLE_MODEL", "gemini-3.6-flash")),
+            "llm_usage": stp_plan.get("llm_usage") or normalize_llm_usage(provider="google", model=_stp_model()),
             "error": None,
         }
     except Exception as exc:
-        error_message = (
-            f"STP preparation requires valid live ticket and analysis data; generation failed: {exc}"
-        )
+        error_message = f"STP preparation failed: {exc}"
         new_logs.extend(
             [
                 f"[{timestamp}] [STP Preparation Agent] Error: {error_message}",
+                f"[{timestamp}] [STP Preparation Agent] Approve to retry STP preparation, or reject to stop.",
             ]
         )
         log_agent_terminal("stp_preparation", "error", ticket_id, error=error_message)
         log_agent_file("stp_preparation", "error", ticket_id, error=error_message)
-        raise ValueError(error_message) from exc
+
+        # Return an error state instead of raising, so the run is not killed by a temporary
+        # provider problem. Approving sends the workflow back here; rejecting ends it.
+        failed_output = {"ticket_id": ticket_id, "error": error_message, "test_cases": []}
+        return {
+            "stp_plan": None,
+            "logs": new_logs,
+            "current_step": "stp_preparation",
+            "completed_steps": [],
+            "step_outputs": {"stp_preparation": failed_output},
+            "pending_approval": "stp_preparation",
+            "approval_next": "stp_preparation",
+            "error": error_message,
+        }
+
+
+def _get_retry_setting(name: str, default: int, minimum: int = 0) -> int:
+    try:
+        return max(minimum, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _is_retryable_stp_error(error: Exception) -> bool:
+    return is_transient_llm_error(error)
+
+
+STP_ACTION_ALIASES = {
+    "assertVisible": "assert_element_visible",
+    "assertCss": "assert_css",
+    "assertTextVisible": "assert_text_visible",
+    "assertTextAbsent": "assert_text_absent",
+    "assertUrlContains": "assert_url_contains",
+    "assertTitleContains": "assert_title_contains",
+    "assertValue": "assert_value",
+}
+
+STP_ACTION_NAMES = {
+    "goto",
+    "click",
+    "dblclick",
+    "hover",
+    "fill",
+    "select_option",
+    "check",
+    "uncheck",
+    "press",
+    "wait_for_text",
+    "wait",
+    "assert_text_visible",
+    "assert_text_absent",
+    "assert_url_contains",
+    "assert_title_contains",
+    "assert_element_visible",
+    "assert_value",
+    "assert_css",
+    "assert_dialog_shown",
+}
+
+
+def normalize_stp_action(action: Any) -> dict[str, Any]:
+    if not isinstance(action, dict):
+        raise ValueError("STP execution action must be an object.")
+
+    normalized = dict(action)
+    action_name = str(normalized.get("action") or "").strip()
+    action_name = STP_ACTION_ALIASES.get(action_name, action_name)
+    normalized["action"] = action_name
+
+    if action_name not in STP_ACTION_NAMES:
+        raise ValueError(f"Unsupported STP execution action '{action_name}'.")
+
+    # Models often swap `text` and `value`; accept either spelling.
+    if action_name in {"assert_text_visible", "assert_text_absent", "wait_for_text", "assert_dialog_shown"}:
+        if not str(normalized.get("text") or "").strip() and str(normalized.get("value") or "").strip():
+            normalized["text"] = normalized["value"]
+    elif action_name in {"assert_url_contains", "assert_title_contains", "assert_value"}:
+        if "value" not in normalized and str(normalized.get("text") or "").strip():
+            normalized["value"] = normalized["text"]
+
+    if action_name in {"fill", "select_option"}:
+        if "value" not in normalized:
+            raise ValueError(f"STP action '{action_name}' requires 'value'.")
+    elif action_name in {"assert_text_visible", "assert_text_absent", "wait_for_text", "assert_dialog_shown"}:
+        if not str(normalized.get("text") or "").strip():
+            raise ValueError(f"STP action '{action_name}' requires 'text'.")
+    elif action_name in {"assert_url_contains", "assert_title_contains", "assert_value"}:
+        if "value" not in normalized:
+            raise ValueError(f"STP action '{action_name}' requires 'value'.")
+        if action_name != "assert_value" and not str(normalized.get("value") or "").strip():
+            raise ValueError(f"STP action '{action_name}' requires a non-empty 'value'.")
+    elif action_name in {"assert_element_visible", "click", "dblclick", "hover", "check", "uncheck"}:
+        if not normalized.get("element_id") and not normalized.get("selector"):
+            raise ValueError(f"STP action '{action_name}' requires 'element_id' or 'selector'.")
+    elif action_name == "assert_css":
+        if not normalized.get("element_id") and not normalized.get("selector"):
+            raise ValueError("STP action 'assert_css' requires 'element_id' or 'selector'.")
+        if not str(normalized.get("property") or "").strip():
+            raise ValueError("STP action 'assert_css' requires 'property'.")
+        if "value" not in normalized:
+            raise ValueError("STP action 'assert_css' requires 'value'.")
+
+    return normalized

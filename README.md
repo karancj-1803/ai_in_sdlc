@@ -195,7 +195,7 @@ Set the root of the application repository that the code-analysis and patch agen
 ```dotenv
 BASE_ROOT_DIRECTORY=C:\path\to\application-repository
 CODE_ANALYSIS_ARTIFACTS_FOLDER=
-CODE_ANALYSIS_MAX_STEPS=8
+CODE_ANALYSIS_MAX_TURNS=30
 CODE_ANALYSIS_PROPOSE_FIX=true
 PROJECT_NAME=your-project-name
 ```

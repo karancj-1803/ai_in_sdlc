@@ -1,0 +1,21 @@
+<!doctype html><html><head><title>Sign in</title></head><body>
+<h1>Account</h1>
+<form id="login" data-testid="login-form">
+  <label>Username <input name="username" aria-label="Username"></label>
+  <label>Password <input name="password" type="password" aria-label="Password"></label>
+  <button type="submit">Sign in</button>
+</form>
+<p id="msg" role="status"></p>
+<button id="logout" hidden>Sign out</button>
+<script>
+document.getElementById('login').addEventListener('submit', e => {
+  e.preventDefault();
+  const f = e.target, msg = document.getElementById('msg');
+  if (f.username.value === 'demo' && f.password.value === 'secret') {
+    msg.textContent = 'Welcome, demo'; document.getElementById('logout').hidden = false;
+  } else { msg.textContent = 'Invalid credentials'; }
+});
+document.getElementById('logout').addEventListener('click', e => {
+  document.getElementById('msg').textContent = 'Signed out'; e.target.hidden = true;
+});
+</script></body></html>

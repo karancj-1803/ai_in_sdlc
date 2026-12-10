@@ -1,0 +1,44 @@
+{
+  "suite": "Application Login - Smoke Suite",
+  "base_url": "https://uw.esinttest.uesc.com/lmsreact/",
+  "testcases": [
+    {
+      "id": "TC001",
+      "title": "Login with valid credentials",
+      "preconditions": "User '${APP_USERNAME}' exists",
+      "expected_result": "User lands on the alerts page and sees a Global, Station and Profile alerts message",
+      "steps": [
+        { "step": "Open the login page", "data": { "url": "auth/login" }, "expected": "Sign in form is shown" },
+        { "step": "Enter the username", "data": { "username": "${APP_USERNAME}" } },
+        { "step": "Enter the password", "data": { "password": "${APP_PASSWORD}" } },
+        { "step": "Tab out from the password field" },
+        { "step": "Click the Login button", "expected": "Alerts page with a Global, Station and Profile alerts message is displayed" },
+        { "step": "After successful login, log out from the system", "data": { "url": "logout" } }
+      ]
+    },
+    {
+      "id": "TC002",
+      "title": "Login with invalid password shows an error",
+      "expected_result": "An 'Invalid credentials' error is displayed",
+      "steps": [
+        { "step": "Open the login page", "data": { "url": "auth/login" } },
+        { "step": "Enter username '${APP_USERNAME}' and password 'wrong-password'" },
+        { "step": "Tab out from the password field" },
+        { "step": "Click Login", "expected": "Error message 'Invalid credentials' appears" }
+      ]
+    },
+    {
+      "id": "TC003",
+      "title": "Hand-written actions (no LLM needed)",
+      "steps": [
+        {
+          "step": "Open login page and check the title",
+          "actions": [
+            { "action": "goto", "url": "auth/login" },
+            { "action": "assert_title_contains", "value": "Unisys Cargo Solutions" }
+          ]
+        }
+      ]
+    }
+  ]
+}

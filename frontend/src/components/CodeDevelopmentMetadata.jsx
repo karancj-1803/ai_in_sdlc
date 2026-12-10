@@ -1,13 +1,6 @@
-import React, { useMemo, useState } from 'react';
-
-const formatText = (value) => {
-  if (value === null || value === undefined || value === '') return '—';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (Array.isArray(value)) return value.join(', ');
-  if (typeof value === 'object') return JSON.stringify(value, null, 2);
-  return String(value);
-};
+import React, { useMemo } from 'react';
+import { Card, Sub } from './PanelKit';
+import CopyButton from './CopyButton';
 
 const normalizeList = (value) => {
   if (Array.isArray(value)) return value.filter((item) => item !== null && item !== undefined && item !== '');
@@ -15,28 +8,86 @@ const normalizeList = (value) => {
   return [];
 };
 
-const Section = ({ title, children }) => (
-  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-    <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">{title}</div>
-    {children}
-  </div>
-);
+const Section = Card;
 
-const Detail = ({ label, value }) => (
-  <div className="rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900/60">
-    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{label}</div>
-    <div className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-700 dark:text-slate-200">{formatText(value)}</div>
-  </div>
-);
+const Detail = ({ label, value }) => <Sub label={label} value={value} />;
 
-const fileNameFromPath = (path) => {
-  if (!path) return 'Unknown file';
-  const normalized = String(path).replace(/\\/g, '/');
-  return normalized.split('/').filter(Boolean).pop() || normalized;
+// Turn a unified diff into numbered rows. The +/- sign is a real column, not only a colour,
+// so added and removed lines stay distinguishable without relying on red versus green.
+const parseDiff = (text) => {
+  const rows = [];
+  let oldLine = 0;
+  let newLine = 0;
+  let added = 0;
+  let removed = 0;
+  String(text || '').split(String.fromCharCode(10)).forEach((raw) => {
+    if (/^(diff |index |--- |\+\+\+ )/.test(raw)) return;
+    const hunk = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/);
+    if (hunk) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      rows.push({ kind: 'hunk', text: raw });
+    } else if (raw.startsWith('+')) {
+      rows.push({ kind: 'add', no: newLine++, text: raw.slice(1) });
+      added += 1;
+    } else if (raw.startsWith('-')) {
+      rows.push({ kind: 'del', no: oldLine++, text: raw.slice(1) });
+      removed += 1;
+    } else if (raw !== '' || rows.length) {
+      rows.push({ kind: 'ctx', no: newLine++, text: raw.startsWith(' ') ? raw.slice(1) : raw });
+      oldLine += 1;
+    }
+  });
+  return { rows, added, removed };
+};
+
+const ROW_STYLE = {
+  add: { row: 'bg-ok-soft text-fg', sign: '+', signCls: 'text-ok' },
+  del: { row: 'bg-danger-soft text-fg', sign: '−', signCls: 'text-danger' },
+  ctx: { row: 'text-fg-muted', sign: '', signCls: '' },
+  hunk: { row: 'bg-surface-2 text-fg-subtle', sign: '', signCls: '' }
+};
+
+const FileDiff = ({ path, diff, defaultOpen }) => {
+  const { rows, added, removed } = useMemo(() => parseDiff(diff), [diff]);
+  return (
+    <details open={defaultOpen} className="group overflow-hidden rounded-xl border border-line bg-surface shadow-card">
+      <summary className="flex cursor-pointer list-none items-start justify-between gap-3 px-4 py-3 hover:bg-surface-2 [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0 break-all font-mono text-xs font-semibold text-fg">{path || 'Changes'}</span>
+        <span className="flex shrink-0 items-center gap-2 font-mono text-xs tabular-nums">
+          <span className="text-ok">+{added}</span>
+          <span className="text-danger">{'−'}{removed}</span>
+          <span aria-hidden="true" className="text-fg-subtle transition-transform group-open:rotate-90">&rsaquo;</span>
+        </span>
+      </summary>
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-surface px-3 py-2">
+        {path && <CopyButton text={path} label="file path" shortLabel="path" showLabel />}
+        <CopyButton text={diff} label="diff" shortLabel="diff" showLabel />
+      </div>
+      <div className="max-h-96 overflow-auto border-t border-line bg-bg font-mono text-xs leading-relaxed">
+        <table className="w-full border-collapse">
+          <tbody>
+            {rows.map((row, index) => {
+              const style = ROW_STYLE[row.kind];
+              if (row.kind === 'hunk') {
+                return <tr key={index} className={style.row}><td colSpan={3} className="px-3 py-1">{row.text}</td></tr>;
+              }
+              return (
+                <tr key={index} className={style.row}>
+                  <td className="w-10 select-none px-2 text-right tabular-nums text-fg-subtle">{row.no}</td>
+                  <td className={`w-4 select-none text-center font-bold ${style.signCls}`} aria-label={row.kind === 'add' ? 'added' : row.kind === 'del' ? 'removed' : undefined}>{style.sign}</td>
+                  <td className="whitespace-pre pr-3">{row.text || ' '}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
 };
 
 export default function CodeDevelopmentMetadata({ data }) {
-  const [expandedDiff, setExpandedDiff] = useState(true);
   const payload = data && typeof data === 'object'
     ? (data.code_development || data.code_patch || data)
     : {};
@@ -57,8 +108,8 @@ export default function CodeDevelopmentMetadata({ data }) {
   const diffText = payload.diff || (diffs.length ? diffs.map((item) => item.diff).filter(Boolean).join('\n') : '');
 
   return (
-    <div className="space-y-3 text-slate-700 dark:text-slate-200">
-      <Section title="Patch Summary">
+    <div className="space-y-3 text-fg">
+      <Section title="Patch summary">
         <div className="grid grid-cols-2 gap-2">
           <Detail label="Ticket" value={payload.ticket_id || 'N/A'} />
           <Detail label="Risk" value={payload.risk || patch.risk} />
@@ -70,104 +121,76 @@ export default function CodeDevelopmentMetadata({ data }) {
 
       <Section title="Validation">
         <div className="grid grid-cols-2 gap-2">
-          <Detail label="Match Count" value={validation.match_count ?? '—'} />
+          <Detail label="Match count" value={validation.match_count ?? '—'} />
           <Detail label="Status" value={payload.status || 'Generated'} />
-          <Detail label="Patch Source" value={{
+          <Detail label="Patch source" value={{
             model: 'Model-written patch',
             analysis_fixes_fallback: 'Checked fix from analysis (the model could not write a valid patch)',
             mixed: 'Model-written, with the checked fix from analysis for some files',
             analysis_fixes: 'Checked fixes from analysis',
           }[validation.source] || '—'} />
-          <Detail label="Files Changed" value={diffs.length || '—'} />
+          <Detail label="Files changed" value={diffs.length || '—'} />
         </div>
         {normalizeList(validation.model_errors).length > 0 && (
           <div className="mt-2">
-            <Detail label="Why The Model Patch Was Not Used" value={normalizeList(validation.model_errors)} />
+            <Detail label="Why the model patch was not used" value={normalizeList(validation.model_errors)} />
           </div>
         )}
         {normalizeList(payload.remaining_fixes).length > 0 && (
           <div className="mt-2">
-            <Detail label="Edits Not Patched" value={normalizeList(payload.remaining_fixes).map((fix) => fix?.problem || fix?.file || String(fix))} />
+            <Detail label="Edits not patched" value={normalizeList(payload.remaining_fixes).map((fix) => fix?.problem || fix?.file || String(fix))} />
           </div>
         )}
         {structuralWarnings.length > 0 && (
           <div className="mt-2">
-            <Detail label="Structural Warnings" value={structuralWarnings} />
+            <Detail label="Structural warnings" value={structuralWarnings} />
           </div>
         )}
         {normalizeList(structuralValidation.warnings).length > 0 && (
           <div className="mt-2">
-            <Detail label="Structural Validation" value={normalizeList(structuralValidation.warnings)} />
+            <Detail label="Structural validation" value={normalizeList(structuralValidation.warnings)} />
           </div>
         )}
       </Section>
 
-      <Section title="Patched Files">
-        {diffs.length > 0 ? (
-          <div className="space-y-2">
-            {diffs.map((item, index) => (
-              <button
-                type="button"
-                key={`${item.file_path || 'file'}-${index}`}
-                onClick={() => setExpandedDiff((current) => !current)}
-                className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-left hover:border-cyan-300 dark:border-slate-700 dark:bg-slate-900/60 dark:hover:border-cyan-800"
-              >
-                <span className="break-all font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-100">{fileNameFromPath(item.file_path)}</span>
-                <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">{expandedDiff ? 'Hide diff' : 'Show diff'}</span>
-              </button>
-            ))}
-          </div>
-        ) : <div className="text-xs text-slate-500 dark:text-slate-400">No patched files reported.</div>}
-      </Section>
-
-      {patchChanges.length > 0 && (
-        <Section title="Proposed Changes">
+      {diffs.some((item) => item.diff) ? (
+        <div className="space-y-3">
+          <h4 className="px-1 text-sm font-semibold text-fg">
+            Patched files <span className="font-normal text-fg-subtle">({diffs.length})</span>
+          </h4>
+          {diffs.filter((item) => item.diff).map((item, index) => (
+            <FileDiff key={`${item.file_path || 'file'}-${index}`} path={item.file_path} diff={item.diff} defaultOpen={diffs.length === 1} />
+          ))}
+        </div>
+      ) : diffText ? (
+        <FileDiff path={diffs.length === 1 ? diffs[0].file_path : 'All changes'} diff={diffText} defaultOpen />
+      ) : patchChanges.length > 0 ? (
+        <Section title="Proposed changes">
           <div className="space-y-2">
             {patchChanges.map((change, index) => (
-              <div key={index} className="space-y-2 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900/60">
+              <div key={index} className="space-y-2 border-t border-line pt-2.5 first:border-t-0 first:pt-0">
                 {typeof change === 'object' && change.operation && (
-                  <div className="text-[10px] font-semibold uppercase text-cyan-700 dark:text-cyan-300">{change.operation}</div>
+                  <div className="text-xs font-semibold uppercase text-accent">{change.operation}</div>
                 )}
                 {typeof change === 'object' && change.old_code && (
                   <div>
-                    <div className="mb-1 text-[10px] text-slate-500 dark:text-slate-400">Before</div>
-                    <pre className="overflow-x-auto rounded border border-rose-200 bg-rose-50 p-2 text-[10px] leading-relaxed text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">{change.old_code}</pre>
+                    <div className="mb-1 text-xs text-fg-subtle">Before</div>
+                    <pre className="overflow-x-auto rounded border border-danger/30 bg-danger-soft p-2 text-xs leading-relaxed text-fg">{change.old_code}</pre>
                   </div>
                 )}
                 {typeof change === 'object' && change.new_code && (
                   <div>
-                    <div className="mb-1 text-[10px] text-slate-500 dark:text-slate-400">After</div>
-                    <pre className="overflow-x-auto rounded border border-emerald-200 bg-emerald-50 p-2 text-[10px] leading-relaxed text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-200">{change.new_code}</pre>
+                    <div className="mb-1 text-xs text-fg-subtle">After</div>
+                    <pre className="overflow-x-auto rounded border border-ok/30 bg-ok-soft p-2 text-xs leading-relaxed text-fg">{change.new_code}</pre>
                   </div>
                 )}
               </div>
             ))}
           </div>
         </Section>
+      ) : (
+        <Section title="Patched files"><div className="text-xs text-fg-subtle">No patched files reported.</div></Section>
       )}
-
-      {expandedDiff && diffText && (
-        <Section title="Unified Diff">
-          <pre className="max-h-96 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-[10px] leading-relaxed text-slate-100">
-            {diffText.split('\n').map((line, index) => {
-              const lineColor = line.startsWith('+') && !line.startsWith('+++')
-                ? 'text-emerald-300'
-                : line.startsWith('-') && !line.startsWith('---')
-                  ? 'text-rose-300'
-                  : line.startsWith('@@')
-                    ? 'text-cyan-300'
-                    : 'text-slate-300';
-              return <div key={index} className={lineColor}>{line || ' '}</div>;
-            })}
-          </pre>
-        </Section>
-      )}
-
-      {diffs.length > 0 && diffs.map((item, index) => item.file_path && (
-        <Section key={`path-${index}`} title="Full File Path">
-          <div className="break-all font-mono text-[10px] text-slate-600 dark:text-slate-300">{item.file_path}</div>
-        </Section>
-      ))}
     </div>
   );
 }

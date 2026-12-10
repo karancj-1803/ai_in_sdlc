@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import time
 from typing import Any
 
 from code_review_agent.config import DEFAULT_GEMINI_MODEL, get_gemini_config
@@ -33,21 +35,42 @@ class GeminiProvider:
             self.raw_error = str(exc)
             raise GeminiProviderError("The google-genai package is not installed") from exc
 
+        max_retries = self._int_env("CODE_REVIEW_LLM_MAX_RETRIES", 5)
+        backoff = self._int_env("CODE_REVIEW_LLM_RETRY_BACKOFF_SECONDS", 3)
+        max_backoff = self._int_env("CODE_REVIEW_LLM_MAX_RETRY_BACKOFF_SECONDS", 60)
+        fallback = os.getenv("CODE_REVIEW_GEMINI_FALLBACK_MODEL", "").strip()
+        models = [self.model] + ([fallback] if fallback and fallback != self.model else [])
+
+        response = None
         try:
             client = genai.Client(api_key=self.api_key)
-            response = client.models.generate_content(
-                model=self.model,
-                contents=user_prompt,
-                config=types.GenerateContentConfig(
-                    httpOptions=types.HttpOptions(
-                        timeout=60000,
-                        retryOptions=types.HttpRetryOptions(attempts=1),
-                    ),
-                    system_instruction=system_prompt,
-                    temperature=0.1,
-                    response_mime_type="application/json",
-                ),
-            )
+            for model_index, model in enumerate(models):
+                try:
+                    for attempt in range(max_retries + 1):
+                        try:
+                            response = client.models.generate_content(
+                                model=model,
+                                contents=user_prompt,
+                                config=types.GenerateContentConfig(
+                                    httpOptions=types.HttpOptions(
+                                        timeout=60000,
+                                        retryOptions=types.HttpRetryOptions(attempts=1),
+                                    ),
+                                    system_instruction=system_prompt,
+                                    temperature=0.1,
+                                    response_mime_type="application/json",
+                                ),
+                            )
+                            break
+                        except Exception as exc:
+                            if attempt >= max_retries or not self._is_transient(exc):
+                                raise
+                            time.sleep(min(backoff * (2 ** attempt), max_backoff))
+                    break
+                except Exception as exc:
+                    # Only a busy model hands over to the backup; any other error is final.
+                    if model_index == len(models) - 1 or not self._is_transient(exc):
+                        raise
         except GeminiProviderError:
             raise
         except Exception as exc:
@@ -65,6 +88,22 @@ class GeminiProvider:
         }
         usage_available = any(usage_data.values())
         return parsed, usage_data, "" if usage_available else "usage metadata unavailable"
+
+    @staticmethod
+    def _int_env(name: str, default: int) -> int:
+        try:
+            return max(0, int(os.getenv(name, str(default))))
+        except ValueError:
+            return default
+
+    def _is_transient(self, exc: Exception) -> bool:
+        """Busy, rate-limited, timed-out or briefly unavailable: worth waiting and trying again."""
+        return self._sanitize_error(exc) in {
+            "Gemini server busy",
+            "Gemini request timed out",
+            "Gemini quota or rate limit exceeded",
+            "Gemini provider unavailable",
+        }
 
     def _parse_json(self, text: str) -> dict[str, Any]:
         cleaned = re.sub(r"^```(?:json)?\s*", "", text.strip(), flags=re.IGNORECASE)

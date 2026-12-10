@@ -3,92 +3,286 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* ------------------------------------------------------------------
+   Design tokens
+   One source of truth for both themes. Components use the semantic
+   utilities (bg-surface, text-fg, border-line, ...) so a theme switch is
+   a variable swap on <html>, not per-component dark: overrides.
+   ------------------------------------------------------------------ */
+:root {
+  --bg: #f5f4f0;
+  --surface: #ffffff;
+  --surface-2: #efeee9;
+  --line: #dedcd4;
+  --line-strong: #c3c0b6;
+
+  --fg: #161513;
+  --fg-muted: #4b4842;
+  --fg-subtle: #67635b;
+
+  /* Coral = "a person needs to act here". Used for the approval moment and
+     the primary action; everything else stays neutral. */
+  --accent: #bd301a;          /* text, icons, focus on light grounds */
+  --accent-solid: #cf3519;    /* filled pills; pair with --on-accent (5.0:1 on white) */
+  --accent-solid-hover: #c4321a;
+  --on-accent: #ffffff;
+  --accent-soft: #ffe8e2;
+
+  --ok: #166534;
+  --ok-soft: #e1f3e8;
+  --warn: #8a5300;
+  --warn-soft: #fcefd0;
+  --warn-line: #d9a21b;
+  --danger: #b42318;
+  --danger-soft: #fdeceb;
+  --run: #1d58d6;
+  --run-soft: #e6eeff;
+
+  --stage: #1c1c1e;           /* always-dark showcase / canvas stage */
+  --canvas-dot: #cbc8bf;
+  --shadow-sm: 0 1px 2px rgb(22 21 19 / 0.06), 0 1px 1px rgb(22 21 19 / 0.04);
+  --shadow-md: 0 6px 16px rgb(22 21 19 / 0.08), 0 1px 3px rgb(22 21 19 / 0.06);
+  --shadow-lg: 0 20px 48px rgb(22 21 19 / 0.16), 0 2px 8px rgb(22 21 19 / 0.08);
+
+  color-scheme: light;
+}
+
+:root.dark {
+  --bg: #151516;
+  --surface: #1e1e20;
+  --surface-2: #28282b;
+  --line: #36363b;
+  --line-strong: #4a4a51;
+
+  --fg: #f2f1ee;
+  --fg-muted: #b9b6af;
+  --fg-subtle: #97948c;
+
+  --accent: #ff9d86;
+  --accent-solid: #ff6a4d;
+  --accent-solid-hover: #ff7d63;
+  --on-accent: #1a0f0c;
+  --accent-soft: #321a16;
+
+  --ok: #6fd39a;
+  --ok-soft: #12301f;
+  --warn: #f0c35c;
+  --warn-soft: #3a2b0c;
+  --warn-line: #b8862a;
+  --danger: #ff8f84;
+  --danger-soft: #3a1714;
+  --run: #86b4ff;
+  --run-soft: #172a4d;
+
+  --stage: #101011;
+  --canvas-dot: #323237;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-md: 0 6px 16px rgb(0 0 0 / 0.45);
+  --shadow-lg: 0 20px 48px rgb(0 0 0 / 0.6);
+
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-fg-muted: var(--fg-muted);
+  --color-fg-subtle: var(--fg-subtle);
+  --color-accent: var(--accent);
+  --color-accent-solid: var(--accent-solid);
+  --color-accent-solid-hover: var(--accent-solid-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-on-accent: var(--on-accent);
+  --color-stage: var(--stage);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-warn-line: var(--warn-line);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-run: var(--run);
+  --color-run-soft: var(--run-soft);
+  --shadow-card: var(--shadow-sm);
+  --shadow-raised: var(--shadow-md);
+  --shadow-overlay: var(--shadow-lg);
+  --font-sans: 'Geist Variable', 'Geist', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+}
+
 @layer base {
   body {
-    @apply antialiased overflow-hidden select-none;
-    background: #f8fafc;
-    color: #0f172a;
-    font-family: 'Google Sans', sans-serif;
+    @apply antialiased overflow-hidden;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
   }
 
-  body.dark {
-    background: #020617;
-    color: #f8fafc;
+  /* Data people need to copy (ticket IDs, logs, patches) stays selectable.
+     Only the canvas surface and chrome buttons resist accidental selection. */
+  .react-flow, button {
+    user-select: none;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--accent) 28%, transparent);
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+
+  /* Micro-labels (anything uppercased) are set in the mono face: one
+     consistent "instrument label" voice against the sans body. */
+  .uppercase {
+    font-family: var(--font-mono);
+    letter-spacing: 0.04em;
   }
 }
 
-/* Custom scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: #e2e8f0;
-}
-body.dark ::-webkit-scrollbar-track {
-  background: #090d16;
-}
-::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+/* Keyboard focus: one visible, themed ring everywhere. Unlayered so it wins
+   over component-level focus:outline-none utilities. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
   border-radius: 4px;
 }
-body.dark ::-webkit-scrollbar-thumb {
-  background: #1e293b;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
-}
-body.dark ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+input:focus-visible,
+textarea:focus-visible {
+  outline-offset: 0;
 }
 
-/* n8n React Flow Canvas Styling */
-.react-flow__background {
-  background-color: #f8fafc !important;
+/* Fields that live inside a container which draws its own focus ring. */
+.bare-field:focus-visible {
+  outline: none;
 }
-body.dark .react-flow__background {
-  background-color: #0b0f19 !important;
+
+/* React Flow wraps each node in a focusable div. Its generic ring is the
+   wrong colour (and shape); the card draws a status-coloured ring itself. */
+.react-flow__node:focus,
+.react-flow__node:focus-visible {
+  outline: none;
 }
+/* Keyboard focus lands on the wrapper, so draw the ring on the card it contains. */
+.react-flow__node:focus-visible > div {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 1rem;
+}
+
+/* Theme switch is instant; without this, every transition-all in the tree
+   fades colours at different speeds and the UI looks half-themed for 300ms. */
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+
+/* ---------- Motion ---------- */
+@keyframes rise {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: none; }
+}
+/* Opacity only: React Flow measures handle positions on mount, so a node must not
+   scale or move while it enters or the connectors attach to the wrong spot. */
+@keyframes node-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes pop {
+  from { transform: scale(0.6); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+@keyframes ring-run {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--run) 50%, transparent); }
+  70%, 100% { box-shadow: 0 0 0 12px transparent; }
+}
+@keyframes ring-wait {
+  0%, 100% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-solid) 22%, transparent); }
+  50% { box-shadow: 0 0 0 9px color-mix(in srgb, var(--accent-solid) 8%, transparent); }
+}
+@keyframes march {
+  to { stroke-dashoffset: -12; }
+}
+@keyframes sheen {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(120%); }
+}
+
+.anim-rise { animation: rise 0.32s cubic-bezier(0.2, 0.7, 0.2, 1) both; animation-delay: min(calc(var(--i, 0) * 35ms), 210ms); }
+.anim-node { animation: node-in 0.25s cubic-bezier(0.2, 0.7, 0.2, 1) both; animation-delay: calc(var(--i, 0) * 25ms); }
+.anim-pop { animation: pop 0.2s cubic-bezier(0.16, 1, 0.3, 1) both; }
+.anim-ring-run { animation: ring-run 1.6s ease-out infinite; }
+.anim-ring-wait { animation: ring-wait 2.2s ease-in-out infinite; }
+.anim-fade { animation: rise 0.22s ease-out both; }
+
+/* The landing page plays its entrance once per session; coming back after a run is instant. */
+[data-seen] .anim-rise,
+[data-seen] .anim-pop { animation: none; }
+
+.flow-edge-live { animation: march 0.7s linear infinite; }
+
+/* Buttons respond to touch and click */
+button:not(:disabled), [role="switch"] {
+  transition: transform 140ms ease, background-color 160ms ease, border-color 160ms ease, opacity 160ms ease, box-shadow 160ms ease;
+}
+button:not(:disabled):active { transform: scale(0.97); }
+
+.react-flow__node { transition: opacity 400ms ease; }
+
+/* Scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--fg-subtle); }
+
+/* React Flow, themed from tokens */
+.react-flow__background { background-color: var(--bg) !important; }
 .react-flow__controls {
-  box-shadow: 0 0 20px rgba(15, 23, 42, 0.1) !important;
+  box-shadow: var(--shadow-sm) !important;
+  border: 1px solid var(--line) !important;
   border-radius: 8px !important;
   overflow: hidden;
-  border: 1px solid #cbd5e1 !important;
-  background-color: #f8fafc !important;
-}
-body.dark .react-flow__controls {
-  box-shadow: 0 0px 20px rgba(0, 0, 0, 0.5) !important;
-  border: 1px solid #1e293b !important;
-  background-color: #0f172a !important;
 }
 .react-flow__controls-button {
-  background-color: #f8fafc !important;
-  border-bottom: 1px solid #e2e8f0 !important;
-  fill: #475569 !important;
-  color: #475569 !important;
-}
-body.dark .react-flow__controls-button {
-  background-color: #0f172a !important;
-  border-bottom: 1px solid #1e293b !important;
-  fill: #94a3b8 !important;
-  color: #94a3b8 !important;
+  background-color: var(--surface) !important;
+  border-bottom: 1px solid var(--line) !important;
+  fill: var(--fg-muted) !important;
+  color: var(--fg-muted) !important;
+  width: 28px !important;
+  height: 28px !important;
 }
 .react-flow__controls-button:hover {
-  background-color: #e2e8f0 !important;
-  fill: #0f172a !important;
+  background-color: var(--surface-2) !important;
+  fill: var(--fg) !important;
+  color: var(--fg) !important;
 }
-body.dark .react-flow__controls-button:hover {
-  background-color: #1e293b !important;
-  fill: #f8fafc !important;
+.react-flow__handle {
+  width: 8px !important;
+  height: 8px !important;
+  background: var(--line-strong) !important;
+  border: 2px solid var(--surface) !important;
 }
 
-/* Node Handle styling */
-.react-flow__handle {
-  width: 10px !important;
-  height: 10px !important;
-  background: #38bdf8 !important;
-  border: 2px solid #f8fafc !important;
-}
-body.dark .react-flow__handle {
-  border: 2px solid #0f172a !important;
+/* Dotted ground used on the landing page and behind the canvas stage */
+.dotted-ground {
+  background-image: radial-gradient(var(--canvas-dot) 1.2px, transparent 1.2px);
+  background-size: 22px 22px;
 }

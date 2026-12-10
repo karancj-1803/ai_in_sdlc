@@ -1,7 +1,9 @@
+import json
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from app.agents.stp_preparation import run_stp_preparation
+from app.agents.stp_preparation import generate_stp_data, normalize_stp_action, run_stp_preparation
 
 
 class STPPreparationWorkflowTests(unittest.TestCase):
@@ -22,6 +24,14 @@ class STPPreparationWorkflowTests(unittest.TestCase):
                     "precondition": "AWB is available and the user can access print origin.",
                     "description": "Open the AWB page and verify the printout displays UTC timestamps.",
                     "expected_result": "The receipt shows UTC timestamps without timezone mismatch.",
+                    "execution_steps": [
+                        {
+                            "step": "Open the AWB print preview and verify UTC timestamps",
+                            "data": {},
+                            "expected": "The receipt shows UTC timestamps without timezone mismatch.",
+                            "actions": [],
+                        }
+                    ],
                     "brs": "",
                     "use_case": "",
                     "vps": "",
@@ -84,6 +94,67 @@ class STPPreparationWorkflowTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             run_stp_preparation(state)
+
+    @patch.dict("os.environ", {"STP_LLM_MAX_RETRIES": "3", "STP_LLM_RETRY_BACKOFF_SECONDS": "1", "STP_FALLBACK_MODEL": ""})
+    @patch("app.agents.stp_preparation.time.sleep")
+    @patch("app.agents.stp_preparation._get_client")
+    def test_generate_stp_data_retries_transient_llm_failure(self, mock_get_client, mock_sleep):
+        valid_data = {
+            "summary": {"title": "System Test Plan - TEST-1", "version": "1.0"},
+            "metadata": {"objective": "Verify behavior", "environment": "Test", "version": "1.0"},
+            "test_cases": [
+                {
+                    "tc_no": "TC001",
+                    "precondition": "The system is available",
+                    "description": "Verify the behavior",
+                    "expected_result": "Behavior is verified",
+                    "execution_steps": [{"step": "Open the page", "expected": "Page opens"}],
+                }
+            ],
+        }
+        response = SimpleNamespace(text=json.dumps(valid_data))
+
+        client = SimpleNamespace()
+        client.close = lambda: None
+        client.models = SimpleNamespace(generate_content=Mock(side_effect=[RuntimeError("temporarily unavailable"), response]))
+        mock_get_client.return_value = client
+
+        result = generate_stp_data("Test requirement")
+
+        self.assertEqual(result["summary"]["title"], "System Test Plan - TEST-1")
+        self.assertEqual(client.models.generate_content.call_count, 2)
+        mock_sleep.assert_called_once_with(1)
+
+    @patch("app.agents.stp_preparation.time.sleep")
+    @patch("app.agents.stp_preparation._get_client")
+    def test_generate_stp_data_does_not_retry_permanent_llm_failure(self, mock_get_client, mock_sleep):
+        client = SimpleNamespace()
+        client.close = lambda: None
+        client.models = SimpleNamespace(generate_content=Mock(side_effect=RuntimeError("invalid API request")))
+        mock_get_client.return_value = client
+
+        with self.assertRaisesRegex(RuntimeError, "invalid API request"):
+            generate_stp_data("Test requirement")
+
+        self.assertEqual(client.models.generate_content.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    def test_normalizes_legacy_assert_css_action(self):
+        action = normalize_stp_action({
+            "action": "assertCss",
+            "selector": ".due-date.overdue",
+            "property": "color",
+            "value": "rgb(184, 59, 59)",
+        })
+        self.assertEqual(action["action"], "assert_css")
+
+    def test_rejects_assert_css_missing_property(self):
+        with self.assertRaisesRegex(ValueError, "requires 'property'"):
+            normalize_stp_action({
+                "action": "assert_css",
+                "selector": ".due-date.overdue",
+                "value": "rgb(184, 59, 59)",
+            })
 
 
 if __name__ == "__main__":

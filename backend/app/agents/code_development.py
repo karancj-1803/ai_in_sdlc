@@ -10,15 +10,17 @@ from typing import Any, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
+from app.agents.llm_retry import call_with_retry
 from app.agents.code_analysis_agent.indexer import RepositoryIndexer
 from app.agents.code_analysis_agent.language_registry import detect_language
 from app.agents.code_checks import structure_warnings
 from app.agents.ticket_markers import ticket_markers
 from app.graph.state import AgentState
 from app.utils import normalize_llm_usage
+from app.env_config import env_int
 
 load_dotenv()
-CONTEXT_BUFFER = 200
+CONTEXT_BUFFER = env_int("CODE_DEV_CONTEXT_BUFFER", 200, 0)
 VBSCRIPT_SUFFIXES = {".asp", ".inc", ".asa", ".vbs", ".bas", ".cls", ".vb"}
 
 # Parser families from the shared language registry, grouped by how a block is delimited.
@@ -33,8 +35,8 @@ BRACE_BLOCK_START = re.compile(
     r"|[\w<>\[\],.]+\s+\w+\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*\{?\s*$)"
 )
 PY_BLOCK_START = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+\w+")
-MAX_CHANGES_PER_FILE = 12
-PROMPT_CONTEXT_LINES = 80  # lines of code shown to the model on each side of a place to fix
+MAX_CHANGES_PER_FILE = env_int("CODE_DEV_MAX_CHANGES_PER_FILE", 12, 1)
+PROMPT_CONTEXT_LINES = env_int("CODE_DEV_PROMPT_CONTEXT_LINES", 80, 1)  # lines of code shown to the model on each side of a place to fix
 
 
 class PatchChange(BaseModel):
@@ -454,8 +456,10 @@ class CodingAgent:
                     self.apply_changes_for_preview(entry_file, entry_proposal),
                 )
                 warnings += [f"{entry_file.name}: {w}" if len(entries) > 1 else w for w in checked["warnings"]]
-                patched_files.append({"file_path": str(entry_file),
-                                      "diff": self.generate_diff(entry_file, entry_proposal)})
+                # Show repo-relative paths: the absolute path would expose the server's folder layout.
+                display_path = self._display_path(entry_file, repo_root)
+                patched_files.append({"file_path": display_path,
+                                      "diff": self.generate_diff(entry_file, entry_proposal, display_path)})
                 patches.append({"file_path": str(entry_file), "patch": entry_proposal.model_dump(),
                                 "source": sources[entry_index]})
             structural_validation = {"warnings": warnings}
@@ -834,7 +838,7 @@ class CodingAgent:
                 return value.strip()
         return None
 
-    def _build_langchain_model(self) -> Any:
+    def _build_langchain_model(self, model_override: Optional[str] = None) -> Any:
         provider = (os.getenv("API_PROVIDER") or os.getenv("LLM_PROVIDER") or "").strip().lower()
         if not provider:
             raise ValueError("LLM_PROVIDER or API_PROVIDER is required for code patch generation.")
@@ -865,9 +869,10 @@ class CodingAgent:
         if provider in {"google", "gemini"}:
             from langchain_google_genai import ChatGoogleGenerativeAI
             return ChatGoogleGenerativeAI(
-                model=os.getenv("GOOGLE_MODEL", "gemini-1.5-flash"),
+                model=model_override or os.getenv("GOOGLE_MODEL", "gemini-1.5-flash"),
                 temperature=float(os.getenv("OPENAI_TEMPERATURE", "0.1")),
                 google_api_key=api_key,
+                max_retries=1,  # waiting and backup-model switching are done by call_with_retry
             )
         if provider == "anthropic":
             from langchain_anthropic import ChatAnthropic
@@ -895,8 +900,14 @@ class CodingAgent:
         function_block: List[str],
         patch_prompt: str,
     ) -> PatchProposal:
+        """Ask the model for a patch; a busy provider is retried, then the backup model is used."""
         del ticket_id, target_file, likely_file, single_problem, context_lines, function_block
-        llm = self._build_langchain_model()
+        return call_with_retry(
+            lambda model: self._generate_patch_once(patch_prompt, model), "Code Development Agent"
+        )
+
+    def _generate_patch_once(self, patch_prompt: str, model_override: Optional[str] = None) -> PatchProposal:
+        llm = self._build_langchain_model(model_override)
 
         try:
             from langchain_core.prompts import ChatPromptTemplate
@@ -1011,7 +1022,15 @@ class CodingAgent:
         updated = self._apply_changes(self._normalize_newlines(file_text), patch)
         return self._restore_newlines(updated, self._get_newline_style(file_text))
 
-    def generate_diff(self, file_path: Path, patch: PatchProposal) -> str:
+    @staticmethod
+    def _display_path(file_path: Path, repo_root: str) -> str:
+        """Path relative to the repository root, with forward slashes; just the file name if outside it."""
+        try:
+            return file_path.resolve().relative_to(Path(repo_root).resolve()).as_posix()
+        except (ValueError, OSError):
+            return file_path.name
+
+    def generate_diff(self, file_path: Path, patch: PatchProposal, display_path: Optional[str] = None) -> str:
         original_text, _ = self._read_text_with_encoding(file_path)
         updated_text = self.apply_changes_for_preview(file_path, patch)
         original_lines = original_text.splitlines(keepends=True)
@@ -1019,8 +1038,8 @@ class CodingAgent:
         return "".join(difflib.unified_diff(
             original_lines,
             updated_lines,
-            fromfile=str(file_path),
-            tofile=str(file_path),
+            fromfile=display_path or str(file_path),
+            tofile=display_path or str(file_path),
         ))
 
     def request_approval(

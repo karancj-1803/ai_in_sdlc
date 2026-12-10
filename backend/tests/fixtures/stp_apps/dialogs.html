@@ -1,0 +1,17 @@
+<!doctype html><html><head><title>Items</title></head><body>
+<h1>Items</h1>
+<ul><li id="item">Report.pdf <button id="remove">Remove</button></li></ul>
+<p id="result" role="status"></p>
+<button id="load">Load details</button><div id="details"></div>
+<script>
+document.getElementById('remove').onclick = () => {
+  if (window.confirm('Remove Report.pdf permanently?')) {
+    document.getElementById('item').remove();
+    document.getElementById('result').textContent = 'Item removed';
+  } else {
+    document.getElementById('result').textContent = 'Removal cancelled';
+  }
+};
+document.getElementById('load').onclick = () =>
+  setTimeout(() => { document.getElementById('details').textContent = 'Details loaded'; }, 1200);
+</script></body></html>

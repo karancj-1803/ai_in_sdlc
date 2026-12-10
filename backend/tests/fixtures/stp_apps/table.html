@@ -1,0 +1,21 @@
+<!doctype html><html><head><title>Users</title></head><body>
+<h1>Users</h1>
+<input id="search" placeholder="Search users" aria-label="Search users">
+<select id="role" aria-label="Role"><option value="">All</option><option>admin</option><option>viewer</option></select>
+<label><input type="checkbox" id="active"> Active only</label>
+<table><tbody id="rows"></tbody></table>
+<script>
+const users=[['Ann','admin',true],['Bob','viewer',true],['Cy','viewer',false]];
+function draw(){
+  const q=search.value.toLowerCase(), r=role.value, a=active.checked, tb=document.getElementById('rows');
+  tb.innerHTML='';
+  users.filter(u=>u[0].toLowerCase().includes(q)&&(!r||u[1]===r)&&(!a||u[2])).forEach(u=>{
+    const tr=document.createElement('tr');
+    tr.innerHTML=`<td class="name">${u[0]}</td><td class="role">${u[1]}</td><td class="status">${u[2]?'active':'inactive'}</td><td><button class="del">Delete</button></td>`;
+    tr.querySelector('.del').onclick=()=>{users.splice(users.findIndex(x=>x[0]===u[0]),1);draw();};
+    tb.appendChild(tr);
+  });
+  if(!tb.children.length) tb.innerHTML='<tr><td>No users found</td></tr>';
+}
+search.addEventListener('input',draw); role.addEventListener('change',draw); active.addEventListener('change',draw); draw();
+</script></body></html>

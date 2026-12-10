@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
 from app.graph.state import AgentState
+from app.agents.llm_retry import call_with_retry, is_transient_llm_error
 from app.utils import log_agent_file, log_agent_terminal
 
 
@@ -77,7 +78,7 @@ def _validate_llm_configuration() -> str:
     return provider
 
 
-def _build_langchain_model() -> Optional[Any]:
+def _build_langchain_model(model_override: Optional[str] = None) -> Optional[Any]:
     provider = _get_llm_provider()
     api_key = _get_api_key(provider)
 
@@ -112,9 +113,10 @@ def _build_langchain_model() -> Optional[Any]:
             from langchain_google_genai import ChatGoogleGenerativeAI
 
             return ChatGoogleGenerativeAI(
-                model=os.getenv("GOOGLE_MODEL", "gemini-1.5-flash"),
+                model=model_override or os.getenv("GOOGLE_MODEL", "gemini-1.5-flash"),
                 temperature=float(os.getenv("OPENAI_TEMPERATURE", "0.2")),
                 google_api_key=api_key,
+                max_retries=1,  # waiting and backup-model switching are done by call_with_retry
             )
 
         if provider == "anthropic":
@@ -455,7 +457,17 @@ def _normalize_analysis_payload(
 def _invoke_llm_analysis(
     raw_data: Dict[str, Any], retrieved_context: list[dict]
 ) -> Optional[Dict[str, Any]]:
-    llm = _build_langchain_model()
+    """Ask the model for the analysis; a busy provider is retried, then the backup model is used."""
+    return call_with_retry(
+        lambda model: _invoke_llm_analysis_once(raw_data, retrieved_context, model),
+        "Jira Analysis Agent",
+    )
+
+
+def _invoke_llm_analysis_once(
+    raw_data: Dict[str, Any], retrieved_context: list[dict], model_override: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    llm = _build_langchain_model(model_override)
     if llm is None:
         return None
 
@@ -610,7 +622,9 @@ Ticket data:
                 payload['ticket_id'] = raw_data.get("Ticket Id")
                 payload["llm_usage"] = usage
                 return payload
-        except Exception:
+        except Exception as exc:
+            if is_transient_llm_error(exc):
+                raise  # busy provider: let call_with_retry wait instead of asking again at once
             pass
 
         response = llm.invoke(prompt.format_messages(ticket_data=ticket_payload))
@@ -632,7 +646,9 @@ Ticket data:
         payload['ticket_id'] = raw_data.get("Ticket Id")
         payload["llm_usage"] = usage
         return payload
-    except Exception:
+    except Exception as exc:
+        if is_transient_llm_error(exc):
+            raise
         return None
 
 

@@ -122,7 +122,7 @@ from app.agents.code_analysis_agent.code_analysis import run_code_analysis
 from app.agents.code_development import run_code_development
 from app.agents.code_review import run_code_review
 from app.agents.stp_preparation import run_stp_preparation
-from app.agents.stp_execution import run_stp_execution
+from app.agents.stp_execution_agent.stp_execution import run_stp_execution
 from app.agents.jira_closure import run_jira_closure
 
 

@@ -12,6 +12,14 @@ from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeo
 
 load_dotenv()
 
+
+def _env_number(name, default, cast):
+    try:
+        return cast(os.getenv(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
 HELP_PORTAL_BASE_URL = os.getenv("HELP_PORTAL_BASE_URL", "").strip()
 DETAIL_PAGE_URL = os.getenv("DETAIL_PAGE_URL", "").strip()
 
@@ -19,11 +27,11 @@ OUTPUT_FILE = "urls.json"
 REPORT_FILE = "urls_report.json"
 HEADER_SELECTOR = "#header"
 FOOTER_SELECTOR = "#footer"
-MAX_PAGES = 3000
-TIMEOUT_MS = 30000
-RETRIES = 2
-DELAY_SECONDS = 0.15
-MAX_DEPTH = 12
+MAX_PAGES = _env_number("HELP_CRAWL_MAX_PAGES", 3000, int)
+TIMEOUT_MS = _env_number("HELP_CRAWL_TIMEOUT_MS", 30000, int)
+RETRIES = _env_number("HELP_CRAWL_RETRIES", 2, int)
+DELAY_SECONDS = _env_number("HELP_CRAWL_DELAY_SECONDS", 0.15, float)
+MAX_DEPTH = _env_number("HELP_CRAWL_MAX_DEPTH", 12, int)
 
 ASSET_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",

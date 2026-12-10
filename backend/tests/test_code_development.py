@@ -111,6 +111,9 @@ class CodeDevelopmentTests(unittest.TestCase):
             self.assertEqual(len(cp["patches"]), 1)
             self.assertEqual(len(cp["patches"][0]["patch"]["changes"]), 2)
             self.assertEqual(len(cp["patched_files"]), 1)
+            # Shown paths are relative to the repo root: no folder from the server's disk leaks out.
+            self.assertEqual(cp["patched_files"][0]["file_path"], "big.js")
+            self.assertNotIn(str(repo), cp["patched_files"][0]["diff"])
             self.assertEqual(cp["remaining_fixes"], [])
             self.assertIn("one; two", cp["summary"])
 

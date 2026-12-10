@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { Card, Sub } from './PanelKit';
+import ThemedSelect from './ThemedSelect';
 
 const formatText = (value) => {
   if (value === null || value === undefined || value === '') return '—';
@@ -26,47 +28,73 @@ const normalizeList = (value) => {
 const listToText = (value) => normalizeList(value).map(formatText).join('\n');
 const textToList = (value) => value.split('\n').map((item) => item.trim()).filter(Boolean);
 
-const DetailRow = ({ label, value }) => (
-  <div className="flex flex-col gap-1 rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-    <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">{label}</div>
-    <div className="text-xs break-words whitespace-pre-wrap text-slate-700 dark:text-slate-200">{formatText(value)}</div>
+const DetailRow = ({ label, value }) => <Sub label={label} value={value} />;
+
+// A main section is a Card (titled header row). Inside it, each subsection has a small muted
+// heading and its content below in body text, so heading and content never look alike.
+const Section = ({ title, children }) => (
+  <Card title={title}>
+    <div className="divide-y divide-line">{children}</div>
+  </Card>
+);
+
+const Subsection = ({ title, children }) => (
+  <div className="py-4 first:pt-0 last:pb-0">
+    <h5 className="text-xs font-semibold uppercase tracking-wider text-fg-muted">{title}</h5>
+    <div className="mt-2 text-sm leading-relaxed text-fg">{children}</div>
   </div>
 );
 
-const TextBlock = ({ title, value }) => (
-  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-    <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">{title}</div>
-    <div className="text-xs leading-relaxed whitespace-pre-wrap text-slate-700 dark:text-slate-200">{formatText(value)}</div>
-  </div>
-);
+const TextValue = ({ value }) => {
+  const text = formatText(value);
+  return text === '—'
+    ? <p className="text-fg-subtle">Not provided</p>
+    : <p className="whitespace-pre-wrap break-words">{text}</p>;
+};
 
-const ListBlock = ({ title, items }) => {
+const ListValue = ({ items }) => {
   const list = normalizeList(items);
+  if (!list.length) return <p className="text-fg-subtle">None</p>;
   return (
-    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-      <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">{title}</div>
-      {list.length > 0 ? (
-        <ul className="list-disc space-y-2 pl-5 text-xs text-slate-700 dark:text-slate-200">
-          {list.map((item, index) => <li key={`${title}-${index}`} className="break-words whitespace-pre-wrap leading-relaxed">{formatText(item)}</li>)}
-        </ul>
-      ) : <div className="text-xs text-slate-500 dark:text-slate-400">—</div>}
-    </div>
+    <ul className="space-y-2">
+      {list.map((item, index) => (
+        <li key={index} className="flex gap-2.5 break-words whitespace-pre-wrap">
+          <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-line-strong" aria-hidden="true" />
+          <span>{formatText(item)}</span>
+        </li>
+      ))}
+    </ul>
   );
 };
 
-const EditTextBlock = ({ title, value, onChange, rows = 4 }) => (
-  <label className="block rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-    <span className="mb-2 block text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-500">{title}</span>
-    <textarea
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-      rows={rows}
-      className="w-full resize-y rounded-md border border-slate-300 bg-white px-2 py-2 text-xs text-slate-700 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-    />
+const fieldClass = 'w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm leading-relaxed text-fg outline-none transition-colors placeholder:text-fg-subtle hover:border-fg-subtle focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]';
+
+// Short values get a single-line input; longer prose and lists get an area that grows with its text.
+const EditTextBlock = ({ title, value, onChange, single = false }) => (
+  <label className="block">
+    <span className="mb-1.5 block text-xs font-semibold text-fg-muted">{title}</span>
+    {single ? (
+      <input type="text" value={value} onChange={(event) => onChange(event.target.value)} className={`${fieldClass} h-10`} />
+    ) : (
+      <textarea
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+       
+        className={`${fieldClass} field-sizing-content min-h-[2.5rem] resize-none`}
+      />
+    )}
   </label>
 );
 
-export default function JiraAnalysisMetadata({ data, onUpdateArtifact }) {
+const CONFIDENCE_LEVELS = ['High', 'Medium', 'Low'];
+const matchLevel = (current) => CONFIDENCE_LEVELS.find((l) => l.toLowerCase() === String(current || '').toLowerCase()) || current || 'Medium';
+const confidenceOptions = (current) => {
+  const level = matchLevel(current);
+  const levels = CONFIDENCE_LEVELS.includes(level) ? CONFIDENCE_LEVELS : [...CONFIDENCE_LEVELS, level];
+  return levels.map((item) => ({ value: item, label: item }));
+};
+
+export default function JiraAnalysisMetadata({ data, onUpdateArtifact, onEditingChange }) {
   const payload = data && typeof data === 'object'
     ? (data.jira_analysis ?? data.analysis_report ?? data)
     : {};
@@ -120,6 +148,12 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact }) {
 
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState({});
+
+  // Tell the inspector while a draft is open so Approve can't ship the saved copy over it.
+  useEffect(() => {
+    onEditingChange?.(isEditing);
+    return () => onEditingChange?.(false);
+  }, [isEditing, onEditingChange]);
 
   const syncDraft = () => {
     setDraft({
@@ -213,100 +247,123 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact }) {
   }
 
   return (
-    <div className="space-y-4 text-slate-700 dark:text-slate-200">
-      <div className="flex justify-end">
+    <div className="space-y-3 text-fg">
+      <div className={`-mx-1 flex min-h-9 items-center justify-between gap-2 px-1 py-1 `}>
+        <span className="text-xs font-medium text-warn" role="status">{isEditing ? 'Unsaved edits. Save or cancel before approving.' : ''}</span>
         {!isEditing ? (
-          <button type="button" onClick={() => { syncDraft(); setIsEditing(true); }} className="rounded-md border border-cyan-300 bg-cyan-50 px-2 py-1 text-[10px] font-medium text-cyan-700 hover:bg-cyan-100 dark:border-cyan-800 dark:bg-cyan-950/50 dark:text-cyan-300 dark:hover:bg-cyan-800/50 transition-all">
+          <button type="button" onClick={() => { syncDraft(); setIsEditing(true); }} className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2">
             Edit analysis 
           </button>
         ) : (
           <div className="flex gap-2">
-            <button type="button" onClick={handleSave} className="rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-[10px] font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300  dark:hover:bg-emerald-800/50 transition-all">Save</button>
-            <button type="button" onClick={() => { syncDraft(); setIsEditing(false); }} className="rounded-md border border-slate-300 bg-slate-100 px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-600/50 transition-all">Cancel</button>
+            <button type="button" onClick={handleSave} className="rounded-full bg-fg px-3 py-1 text-xs font-medium text-bg hover:opacity-90">Save</button>
+            <button type="button" onClick={() => { syncDraft(); setIsEditing(false); }} className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2">Cancel</button>
           </div>
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-2">
+      {isEditing && (
+      <Card title="Overview">
+      <div className="grid grid-cols-2 gap-x-4 gap-y-3">
         <DetailRow label="Ticket ID" value={ticketId} />
         {isEditing ? (
-          <label className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-            <span className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Issue Scope</span>
-            <select value={draft.issueScope} onChange={(event) => updateDraft('issueScope', event.target.value)} className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900">
-              <option value="application">Application</option>
-              <option value="external">External</option>
-            </select>
-          </label>
-        ) : <DetailRow label="Issue Scope" value={toTitleCase(issueScope)} />}
+          <ThemedSelect
+            label="Issue scope"
+            value={draft.issueScope}
+            onChange={(next) => updateDraft('issueScope', next)}
+            options={[{ value: 'application', label: 'Application' }, { value: 'external', label: 'External' }]}
+          />
+        ) : <DetailRow label="Issue scope" value={toTitleCase(issueScope)} />}
       </div>
+      </Card>
+      )}
 
       {isEditing ? (
-        <div className="space-y-4">
-          <label className="block rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-            <span className="mb-2 block text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Route</span>
-            <select value={draft.route} onChange={(event) => updateDraft('route', event.target.value)} className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900">
-              <option value="code_analysis">Code Analysis</option>
-              <option value="jira_closure">Jira Closure</option>
-            </select>
-          </label>
-          <EditTextBlock title="Decision Reason" value={draft.decisionReason} onChange={(value) => updateDraft('decisionReason', value)} />
-          <EditTextBlock title="Reported Problem" value={draft.reportedProblem} onChange={(value) => updateDraft('reportedProblem', value)} />
-          <EditTextBlock title="Affected Area" value={draft.affectedArea} onChange={(value) => updateDraft('affectedArea', value)} />
-          <EditTextBlock title="Business Impact" value={draft.businessImpact} onChange={(value) => updateDraft('businessImpact', value)} />
-          <EditTextBlock title="Actual Output" value={draft.actualOutput} onChange={(value) => updateDraft('actualOutput', value)} />
-          <EditTextBlock title="Expected Output" value={draft.expectedOutput} onChange={(value) => updateDraft('expectedOutput', value)} />
-          <EditTextBlock title="Observed Symptoms (one per line)" value={draft.observedSymptoms} onChange={(value) => updateDraft('observedSymptoms', value)} />
-          <EditTextBlock title="Evidence & Observations (one per line)" value={draft.observations} onChange={(value) => updateDraft('observations', value)} />
-          <EditTextBlock title="Missing Information (one per line)" value={draft.missingInformation} onChange={(value) => updateDraft('missingInformation', value)} />
-          <EditTextBlock title="Likely Root Cause" value={draft.likelyRootCause} onChange={(value) => updateDraft('likelyRootCause', value)} />
-          <EditTextBlock title="Confidence Level" value={draft.rootConfidence} onChange={(value) => updateDraft('rootConfidence', value)} rows={2} />
-          <EditTextBlock title="Confidence Explanation" value={draft.rootConfidenceExplanation} onChange={(value) => updateDraft('rootConfidenceExplanation', value)} />
-          <EditTextBlock title="Supporting Evidence (one per line)" value={draft.supportingEvidence} onChange={(value) => updateDraft('supportingEvidence', value)} />
-          <EditTextBlock title="Alternative Hypotheses (one per line)" value={draft.alternativeHypotheses} onChange={(value) => updateDraft('alternativeHypotheses', value)} />
-          <EditTextBlock title="Recommended Fix" value={draft.primaryRecommendation} onChange={(value) => updateDraft('primaryRecommendation', value)} />
-          <EditTextBlock title="Alternative Actions (one per line)" value={draft.alternativeActions} onChange={(value) => updateDraft('alternativeActions', value)} />
+        <div className="space-y-3">
+          <ThemedSelect
+            label="Route"
+            value={draft.route}
+            onChange={(next) => updateDraft('route', next)}
+            options={[{ value: 'code_analysis', label: 'Code analysis' }, { value: 'jira_closure', label: 'Jira closure' }]}
+          />
+          <EditTextBlock title="Decision reason" value={draft.decisionReason} onChange={(value) => updateDraft('decisionReason', value)} />
+          <EditTextBlock title="Reported problem" value={draft.reportedProblem} onChange={(value) => updateDraft('reportedProblem', value)} />
+          <EditTextBlock single title="Affected area" value={draft.affectedArea} onChange={(value) => updateDraft('affectedArea', value)} />
+          <EditTextBlock title="Business impact" value={draft.businessImpact} onChange={(value) => updateDraft('businessImpact', value)} />
+          <EditTextBlock single title="Actual output" value={draft.actualOutput} onChange={(value) => updateDraft('actualOutput', value)} />
+          <EditTextBlock single title="Expected output" value={draft.expectedOutput} onChange={(value) => updateDraft('expectedOutput', value)} />
+          <EditTextBlock title="Observed symptoms (one per line)" value={draft.observedSymptoms} onChange={(value) => updateDraft('observedSymptoms', value)} />
+          <EditTextBlock title="Evidence & observations (one per line)" value={draft.observations} onChange={(value) => updateDraft('observations', value)} />
+          <EditTextBlock title="Missing information (one per line)" value={draft.missingInformation} onChange={(value) => updateDraft('missingInformation', value)} />
+          <EditTextBlock title="Likely root cause" value={draft.likelyRootCause} onChange={(value) => updateDraft('likelyRootCause', value)} />
+          <ThemedSelect
+            label="Confidence level"
+            value={matchLevel(draft.rootConfidence)}
+            onChange={(next) => updateDraft('rootConfidence', next)}
+            options={confidenceOptions(draft.rootConfidence)}
+          />
+          <EditTextBlock title="Confidence explanation" value={draft.rootConfidenceExplanation} onChange={(value) => updateDraft('rootConfidenceExplanation', value)} />
+          <EditTextBlock title="Supporting evidence (one per line)" value={draft.supportingEvidence} onChange={(value) => updateDraft('supportingEvidence', value)} />
+          <EditTextBlock title="Alternative hypotheses (one per line)" value={draft.alternativeHypotheses} onChange={(value) => updateDraft('alternativeHypotheses', value)} />
+          <EditTextBlock title="Recommended fix" value={draft.primaryRecommendation} onChange={(value) => updateDraft('primaryRecommendation', value)} />
+          <EditTextBlock title="Alternative actions (one per line)" value={draft.alternativeActions} onChange={(value) => updateDraft('alternativeActions', value)} />
           <EditTextBlock title="Risks (one per line)" value={draft.risks} onChange={(value) => updateDraft('risks', value)} />
-          <EditTextBlock title="Validation Steps (one per line)" value={draft.validationSteps} onChange={(value) => updateDraft('validationSteps', value)} />
-          <EditTextBlock title="Expected Results (one per line)" value={draft.expectedResults} onChange={(value) => updateDraft('expectedResults', value)} />
-          <EditTextBlock title="Regression Checks (one per line)" value={draft.regressionChecks} onChange={(value) => updateDraft('regressionChecks', value)} />
+          <EditTextBlock title="Validation steps (one per line)" value={draft.validationSteps} onChange={(value) => updateDraft('validationSteps', value)} />
+          <EditTextBlock title="Expected results (one per line)" value={draft.expectedResults} onChange={(value) => updateDraft('expectedResults', value)} />
+          <EditTextBlock title="Regression checks (one per line)" value={draft.regressionChecks} onChange={(value) => updateDraft('regressionChecks', value)} />
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={handleSave} className="rounded-full bg-fg px-4 py-1.5 text-sm font-medium text-bg hover:opacity-90">Save</button>
+            <button type="button" onClick={() => { syncDraft(); setIsEditing(false); }} className="rounded-full border border-line-strong bg-surface px-4 py-1.5 text-sm font-medium text-fg hover:bg-surface-2">Cancel</button>
+          </div>
         </div>
       ) : (
         <>
-          <TextBlock title="Reported Problem" value={reportedProblem} />
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-            <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Problem Context</div>
-            <div className="space-y-3 text-xs text-slate-700 dark:text-slate-200">
-              <div><span className="font-semibold">Affected area:</span> {formatText(affectedArea)}</div>
-              <div><span className="font-semibold">Business impact:</span> {formatText(businessImpact)}</div>
-              <div><span className="font-semibold">Actual output:</span> {formatText(actualOutput)}</div>
-              <div><span className="font-semibold">Expected output:</span> {formatText(expectedOutput)}</div>
-            </div>
-          </div>
-          <ListBlock title="Observed Symptoms" items={observedSymptoms} />
-          <TextBlock title="Evidence & Observations" value={observations.length ? observations.join('\n\n') : 'Not specified'} />
-          <ListBlock title="Missing Information" items={missingInformation} />
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-            <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Root Cause</div>
-            <div className="space-y-3 text-xs"><div><span className="font-semibold">Most likely root cause:</span> {formatText(likelyRootCause)}</div><div><span className="font-semibold">Confidence:</span> {formatText(rootConfidence)}</div><div><span className="font-semibold">Confidence explanation:</span> {formatText(rootConfidenceExplanation)}</div></div>
-          </div>
-          <ListBlock title="Supporting Evidence" items={supportingEvidence} />
-          <ListBlock title="Alternative Hypotheses" items={alternativeHypotheses} />
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60"><div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Solution Recommendation</div><div className="text-xs"><span className="font-semibold">Recommended fix:</span> {formatText(primaryRecommendation)}</div></div>
-          <ListBlock title="Alternative Actions" items={alternativeActions} />
-          <ListBlock title="Risks" items={risks} />
+          <Section title="Decision">
+            <Subsection title="Next step if approved">
+              <TextValue value={route === 'jira_closure' ? 'Skip code work and go to Jira Closure' : 'Continue to Code Analysis'} />
+            </Subsection>
+            <Subsection title="Recommended fix"><TextValue value={primaryRecommendation} /></Subsection>
+            <Subsection title="Most likely root cause"><TextValue value={likelyRootCause} /></Subsection>
+            <Subsection title="Confidence"><TextValue value={rootConfidence} /></Subsection>
+            <Subsection title="Issue scope"><TextValue value={toTitleCase(issueScope)} /></Subsection>
+            <Subsection title="Why this route"><TextValue value={decisionReason} /></Subsection>
+            <Subsection title="Risks"><ListValue items={risks} /></Subsection>
+          </Section>
 
-          {/* Documentation insights and LLM usage remain read-only. */}
-          <ListBlock title="Relevant Pages" items={relevantPages} />
-          <ListBlock title="Key Findings" items={keyFindings} />
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-            <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Validation Strategy</div>
-            <div className="space-y-3 text-xs">
-              <div><span className="font-semibold">Validation steps:</span><div className="mt-1">{validationSteps.length ? <ul className="list-disc space-y-1 pl-5">{validationSteps.map((item, index) => <li key={`validation-${index}`}>{formatText(item)}</li>)}</ul> : <div>—</div>}</div></div>
-              <div><span className="font-semibold">Expected results:</span><div className="mt-1">{expectedResults.length ? <ul className="list-disc space-y-1 pl-5">{expectedResults.map((item, index) => <li key={`result-${index}`}>{formatText(item)}</li>)}</ul> : <div>—</div>}</div></div>
-              <div><span className="font-semibold">Regression checks:</span><div className="mt-1">{regressionChecks.length ? <ul className="list-disc space-y-1 pl-5">{regressionChecks.map((item, index) => <li key={`regression-${index}`}>{formatText(item)}</li>)}</ul> : <div>—</div>}</div></div>
-            </div>
-          </div>
-          <TextBlock title="Decision Reason" value={decisionReason} />
+          <Section title="Problem">
+            <Subsection title="Reported problem"><TextValue value={reportedProblem} /></Subsection>
+            <Subsection title="Affected area"><TextValue value={affectedArea} /></Subsection>
+            <Subsection title="Business impact"><TextValue value={businessImpact} /></Subsection>
+            <Subsection title="Actual output"><TextValue value={actualOutput} /></Subsection>
+            <Subsection title="Expected output"><TextValue value={expectedOutput} /></Subsection>
+          </Section>
+
+          <Section title="Evidence">
+            <Subsection title="Observed symptoms"><ListValue items={observedSymptoms} /></Subsection>
+            <Subsection title="Evidence and observations"><ListValue items={observations} /></Subsection>
+            <Subsection title="Missing information"><ListValue items={missingInformation} /></Subsection>
+          </Section>
+
+          <Section title="Root cause">
+            <Subsection title="Confidence explanation"><TextValue value={rootConfidenceExplanation} /></Subsection>
+            <Subsection title="Supporting evidence"><ListValue items={supportingEvidence} /></Subsection>
+            <Subsection title="Alternative hypotheses"><ListValue items={alternativeHypotheses} /></Subsection>
+          </Section>
+
+          <Section title="Other options">
+            <Subsection title="Alternative actions"><ListValue items={alternativeActions} /></Subsection>
+          </Section>
+
+          <Section title="Verification plan">
+            <Subsection title="Validation steps"><ListValue items={validationSteps} /></Subsection>
+            <Subsection title="Expected results"><ListValue items={expectedResults} /></Subsection>
+            <Subsection title="Regression checks"><ListValue items={regressionChecks} /></Subsection>
+          </Section>
+
+          <Section title="Documentation">
+            <Subsection title="Relevant pages"><ListValue items={relevantPages} /></Subsection>
+            <Subsection title="Key findings"><ListValue items={keyFindings} /></Subsection>
+          </Section>
         </>
       )}
     </div>

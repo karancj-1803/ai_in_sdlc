@@ -1,83 +1,144 @@
-import React, { useState } from 'react';
-import { Cpu, ArrowRight, Ticket } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowRight, ArrowDown, Workflow, Loader2 } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
+import LandingStory from './LandingStory';
+
+const TICKET_KEY =/^[A-Za-z][A-Za-z0-9_]*-\d+$/;
+const MAX_TICKET_LENGTH = 40;
+
+// Accepts a bare key or a pasted Jira link ("…/browse/PROJ-123"); returns the upper-cased key,
+// or null when the text is not a ticket key at all.
+const toTicketKey = (raw) => {
+  const text = (raw || '').trim();
+  const fromLink = text.match(/\/browse\/([A-Za-z][A-Za-z0-9_]*-\d+)/);
+  const candidate = fromLink ? fromLink[1] : text;
+  return candidate.length <= MAX_TICKET_LENGTH && TICKET_KEY.test(candidate) ? candidate.toUpperCase() : null;
+};
 
 const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
   const [ticketId, setTicketId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const inputRef = useRef(null);
+  // Ready to type on desktop; on touch devices focusing would raise the keyboard over the page.
+  useEffect(() => {
+    if (window.matchMedia('(pointer: fine)').matches) inputRef.current?.focus({ preventScroll: true });
+  }, []);
+  const focusField = () => {
+    const input = inputRef.current;
+    if (!input) return;
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    input.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
+    input.focus({ preventScroll: true });
+  };
+  const [seen] = useState(() => sessionStorage.getItem('hero-seen') === '1');
+  useEffect(() => { sessionStorage.setItem('hero-seen', '1'); }, []);
   const hitlMode = 'STEP_BY_STEP';
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!ticketId.trim()) return;
-    onStartWorkflow(ticketId.trim(), hitlMode);
+    if (busy) return;
+    const key = toTicketKey(ticketId);
+    if (!key) {
+      setError(ticketId.trim()
+        ? 'That is not a Jira ticket key. Use a key like PROJ-123.'
+        : 'Enter a Jira ticket key, like PROJ-123.');
+      inputRef.current?.focus();
+      return;
+    }
+    setError('');
+    setBusy(true);
+    // The app resolves once the backend has answered. On success this page is replaced;
+    // on failure it stays, with what the reviewer typed, so they can correct it.
+    const result = await onStartWorkflow(key, hitlMode);
+    if (result && result.ok === false) {
+      setBusy(false);
+      setError(result.message);
+      inputRef.current?.focus();
+    }
   };
 
   return (
-    <div className="min-h-screen w-screen bg-slate-50 text-slate-900 flex flex-col items-center justify-center p-6 relative overflow-hidden select-none transition-colors duration-300 dark:bg-slate-950 dark:text-slate-100">
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_30%,rgba(14,116,144,0.09),transparent_70%)] pointer-events-none dark:bg-[radial-gradient(circle_at_50%_50%,rgba(56,189,248,0.35),transparent_70%)]" />
-      <div className="absolute inset-0 bg-[linear-gradient(to_right,rgba(148,163,184,0.12)_1px,transparent_1px),linear-gradient(to_bottom,rgba(148,163,184,0.12)_1px,transparent_1px)] bg-[size:4rem_4rem] [mask-image:radial-gradient(ellipse_60%_50%_at_50%_50%,#000_70%,transparent_100%)] pointer-events-none dark:bg-[linear-gradient(to_right,rgba(51,65,85,0.22)_1px,transparent_1px),linear-gradient(to_bottom,rgba(51,65,85,0.22)_1px,transparent_1px)]" />
-      <div className='inline absolute top-8 right-20'>
+    <div data-seen={seen ? '' : undefined} className="dotted-ground flex h-screen w-screen flex-col overflow-y-auto bg-bg text-fg">
+      <header className="mx-auto mt-4 flex w-full max-w-6xl shrink-0 items-center justify-between px-4 sm:px-6">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full border border-line bg-surface text-fg" aria-hidden="true">
+            <Workflow size={16} />
+          </span>
+          <span className="uppercase text-xs font-semibold">AI SDLC Orchestrator</span>
+        </div>
+        <div className="flex items-center gap-3">
           <ThemeToggle theme={theme} setTheme={setTheme} />
         </div>
+      </header>
 
-      <div className="max-w-3xl w-full text-center space-y-8 z-10 relative">
-        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/80 border border-slate-200 text-cyan-600 text-xs font-semibold shadow-sm shadow-cyan-500/10 backdrop-blur-xl dark:bg-slate-900/90 dark:border-slate-800 dark:text-cyan-400 dark:shadow-cyan-950/40">
-          <Cpu className="w-4 h-4 animate-pulse" />
-          <span>Automate Your Entire SDLC Like a Expert</span>
-        </div>
-
-        <div className="space-y-4">
-          <span className="text-xl font-heading md:text-6xl font-extrabold uppercase text-sky-950 tracking-tight leading-tight md:leading-[1.05] dark:text-slate-100">
-            Autonomous SDLC <br /> Multi-Agent Orchestrator
-          </span>
-
-          <p className="text-slate-600 text-sm md:text-base max-w-2xl mx-auto leading-relaxed font-normal mt-4 dark:text-slate-400">
-            Driven by 8 specialized AI agents with continuous test planning, conditional code generation, and step-by-step Human-in-the-Loop guardrails.
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-24 sm:px-6">
+        <section aria-labelledby="hero-title" className="relative flex min-h-[calc(100vh-5.5rem)] flex-col items-center justify-center pb-24 text-center">
+          <h1
+            id="hero-title"
+            style={{ "--i": 0 }}
+            className="anim-rise mx-auto max-w-4xl text-[clamp(2.05rem,6.4vw,4.9rem)] font-semibold leading-[1.02] tracking-[-0.035em]"
+          >
+            Ship the fix.<br />Approve every step.
+          </h1>
+          <p style={{ "--i": 1 }} className="anim-rise mx-auto mt-6 max-w-xl text-base leading-relaxed text-fg-muted sm:text-lg">
+            Eight AI agents work a Jira ticket from ingestion to closure. You approve each
+            step before the next one runs.
           </p>
-        </div>
 
-        <div className="bg-white/85 backdrop-blur-xl border border-slate-200/90 rounded-2xl p-6 shadow-lg shadow-slate-200/70 text-left space-y-5 max-w-xl mx-auto dark:bg-slate-900/90 dark:border-slate-800/90 dark:shadow-slate-950/40">
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-2 uppercase tracking-wider flex items-center justify-between dark:text-slate-300">
-                <span>Enter Jira Ticket ID</span>
-              </label>
-
-              <div className="relative flex items-center">
-                <div className="absolute left-3.5 text-slate-500 pointer-events-none dark:text-slate-400">
-                  <Ticket className="w-5 h-5 text-cyan-800 dark:text-cyan-300" />
-                </div>
-                <input
-                  type="text"
-                  value={ticketId}
-                  onChange={(e) => setTicketId(e.target.value.toUpperCase())}
-                  placeholder="e.g. PROJ-101"
-                  required
-                  className="w-full pl-11 pr-4 py-3.5 bg-slate-100 border border-slate-200 hover:border-slate-300 focus:border-cyan-800 rounded-xl text-base font-mono text-cyan-800 font-bold placeholder-slate-500/40 focus:outline-none focus:ring-2 focus:ring-cyan-100/20 transition-all duration-300 ease-out dark:bg-slate-950 dark:border-slate-800 dark:hover:border-slate-700 dark:text-cyan-300 dark:placeholder-slate-600"
-                />
-              </div>
+          <form onSubmit={handleSubmit} noValidate style={{ "--i": 2 }} className="anim-rise mx-auto mt-9 max-w-xl">
+            <label htmlFor="ticket-id" className="sr-only">Jira ticket ID</label>
+            <div className={`flex flex-col gap-2 rounded-3xl border bg-surface p-1.5 min-[480px]:flex-row min-[480px]:items-center min-[480px]:rounded-fullshadow-raised transition-[border-color,box-shadow] focus-within:shadow-[0_0_0_3px_var(--accent-soft)] ${error ? 'border-danger' : 'border-line-strong focus-within:border-accent'}`}>
+              <input
+                ref={inputRef}
+                id="ticket-id"
+                type="text"
+                value={ticketId}
+                onChange={(e) => { setTicketId(e.target.value); if (error) setError(''); }}
+                placeholder="PROJ-123"
+                maxLength={200}
+                inputMode="text"
+                autoCapitalize="characters"
+                autoComplete="off"
+                spellCheck="false"
+                disabled={busy}
+                aria-invalid={error ? 'true' : undefined}
+                aria-describedby={error ? 'ticket-error' : 'ticket-hint'}
+                style={{ textTransform: 'uppercase' }}
+                className="bare-field h-11 min-w-0 flex-1 bg-transparent pl-5 pr-2 font-mono text-base font-medium text-fg outline-none placeholder:font-sans placeholder:font-normal placeholder:normal-case placeholder:text-fg-subtle disabled:opacity-70"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                aria-busy={busy}
+                className="inline-flex h-11 w-full shrink-0 items-center justify-center gap-2 rounded-full min-[480px]:w-auto bg-accent-solid px-5 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover active:translate-y-px disabled:cursor-wait disabled:opacity-80"
+              >
+                {busy ? 'Starting…' : 'Start run'}
+                {busy
+                  ? <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  : <ArrowRight size={14} aria-hidden="true" />}
+              </button>
             </div>
-
-            <button
-              type="submit"
-              className="w-full py-4 px-6 bg-gradient-to-r from-cyan-500 via-sky-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold text-sm rounded-xl shadow-md shadow-cyan-500/20 flex items-center justify-center gap-2 transition-all duration-300 ease-out transform hover:-translate-y-0.5 active:scale-[0.99]"
-            >
-              <span>Launch Autonomous SDLC Pipeline</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
+            {error ? (
+              <p id="ticket-error" role="alert" className="mt-3 min-h-[2.5rem] px-2 text-sm text-danger">{error}</p>
+            ) : (
+              <p id="ticket-hint" className="mt-3 min-h-[2.5rem] px-2 text-sm text-fg-muted">
+                Paste a ticket key or Jira link. Starting only reads the ticket; nothing in Jira changes.
+              </p>
+            )}
           </form>
-        </div>
+          <button
+            type="button"
+            onClick={() => document.getElementById('story-title')?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })}
+            className="absolute bottom-4 left-1/2 inline-flex -translate-x-1/2 flex-col items-center gap-1 rounded-full px-4 py-2 text-sm text-fg-muted transition-colors hover:text-fg"
+          >
+            Scroll to see how the eight agents work
+            <ArrowDown size={16} aria-hidden="true" className="motion-safe:animate-bounce" />
+          </button>
+        </section>
 
-        <div className="pt-4 flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-500 font-mono dark:text-slate-500">
-          <span className="text-slate-600 dark:text-slate-400">Pipeline Agents:</span>
-          {['1. Jira Ingestion', '2. Jira Analysis', '3. Code Analysis', '4 & 5. Code Development/Review (Conditional)', '6. STP Preparation', '7. STP Execution', '8. Jira Closure'].map((chip, index) => (
-            <React.Fragment key={chip}>
-              <span className="px-2 py-0.5 rounded bg-white/80 border border-slate-200 text-slate-700 hover:bg-cyan-100 hover:border-cyan-400 hover:text-slate-900 transition-all dark:bg-slate-900 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-cyan-900 dark:hover:border-cyan-500 dark:hover:text-white">{chip}</span>
-              {index < 6 && <span className="text-slate-500 dark:text-slate-400">→</span>}
-            </React.Fragment>
-          ))}
-        </div>
-      </div>
+        <LandingStory onStart={focusField} />
+      </main>
     </div>
   );
 };

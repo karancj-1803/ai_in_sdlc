@@ -1,0 +1,20 @@
+<!doctype html><html><head><title>Order</title></head><body>
+<h1>Order wizard</h1>
+<section id="s1"><h2>Step 1</h2>
+  <label>Quantity <input id="qty" type="number" aria-label="Quantity"></label>
+  <label><input type="radio" name="size" value="small"> Small</label>
+  <label><input type="radio" name="size" value="large"> Large</label>
+  <button id="next1">Next</button><p id="err" role="alert"></p></section>
+<section id="s2" hidden><h2>Step 2</h2><p id="summary"></p>
+  <label><input type="checkbox" id="terms"> I accept the terms</label>
+  <button id="confirmBtn">Confirm order</button></section>
+<p id="done" hidden>Order placed</p>
+<script>
+document.getElementById('next1').onclick=()=>{
+  const q=+qty.value, size=document.querySelector('input[name=size]:checked');
+  if(!(q>0)){err.textContent='Quantity must be positive';return;}
+  if(!size){err.textContent='Choose a size';return;}
+  err.textContent=''; s1.hidden=true; s2.hidden=false; summary.textContent=q+' x '+size.value;
+};
+confirmBtn.onclick=()=>{ if(terms.checked){ s2.hidden=true; done.hidden=false; } };
+</script></body></html>

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
-  X, CheckCircle, FileText, CheckSquare,
-  PauseCircle, Clock, Loader2, XCircle
+  X, CheckCircle, FileText, 
+  PauseCircle, Clock, Loader2, XCircle, Lock
 } from 'lucide-react';
 import JiraIngestionMetadata from './JiraIngestionMetadata';
 import JiraAnalysisMetadata from './JiraAnalysisMetadata';
@@ -9,26 +9,47 @@ import CodeAnalysisMetadata from './CodeAnalysisMetadata';
 import CodeDevelopmentMetadata from './CodeDevelopmentMetadata';
 import CodeReviewMetadata from './CodeReviewMetadata';
 import STPPreparationMetadata from './STPPreparationMetadata';
+import STPExecutionMetadata from './STPExecutionMetadata';
 import LlmUsageSummary from './LlmUsageSummary';
+import ElapsedTimer from './ElapsedTimer';
+import ConfirmDialog from './ConfirmDialog';
+import { Card, Field, FieldGrid, humanize } from './PanelKit';
 
-const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, theme }) => {
+const STATUS_CHIP = {
+  PAUSED: { label: 'Needs your approval', Icon: PauseCircle, cls: 'bg-accent-soft text-accent' },
+  FAILED: { label: 'Failed', Icon: XCircle, cls: 'bg-danger-soft text-danger' },
+  COMPLETED: { label: 'Completed', Icon: CheckCircle, cls: 'bg-ok-soft text-ok' },
+  RUNNING: { label: 'Running', Icon: Loader2, cls: 'bg-run-soft text-run', spin: true },
+  DISABLED: { label: 'Locked', Icon: Lock, cls: 'bg-surface-2 text-fg-subtle' },
+  PENDING: { label: 'Pending', Icon: Clock, cls: 'bg-surface-2 text-fg-muted' }
+};
+
+const ARTIFACT_BOX = 'select-text';
+
+const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, nextStepLabel, theme }) => {
   const isVisible = !!selectedNode;
   const isDark = theme === 'dark';
   const [closureConfirmation, setClosureConfirmation] = useState('');
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  // True while a metadata panel has an open edit draft. Approving then would send the
+  // last saved copy and silently drop the draft, so Approve waits for Save or Cancel.
+  const [isEditingArtifact, setIsEditingArtifact] = useState(false);
 
   const nodeId = selectedNode?.id;
   const nodeData = selectedNode?.data || {};
   const completedSteps = graphState?.completed_steps || [];
   const artifactData = graphState?.step_outputs?.[nodeId] || graphState?.[nodeId] || null;
-  const llmUsage = artifactData?.llm_usage || artifactData?.llmUsage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
+  const nestedReview = artifactData?.code_review || artifactData?.review_feedback || artifactData?.review_report;
+  const llmUsage = artifactData?.llm_usage || artifactData?.llmUsage || nestedReview?.llmUsage || nestedReview?.llm_usage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
   const isPaused = graphState?.pending_approval === nodeId;
   const isClosureTerminal = nodeId === 'jira_closure' && completedSteps.includes('jira_closure') && graphState?.current_step === 'completed';
   const isCompleted = (completedSteps.includes(nodeId) && !isPaused) || isClosureTerminal;
-  // A development run that produced no patch ends the workflow with its error in the state.
-  const developmentError = nodeId === 'code_development' && !artifactData && graphState?.current_step === 'code_development'
+  // A step that stops with an error ends the workflow; the error text lives in the state.
+  const stepError = !isPaused && !isCompleted && graphState?.current_step === nodeId
+    && (nodeId !== 'code_development' || !artifactData)
     ? graphState?.error || null
     : null;
-  const isRunning = graphState?.current_step === nodeId && !isPaused && !developmentError;
+  const isRunning = graphState?.current_step === nodeId && !isPaused && !stepError;
   const isUnlocked = (() => {
     if (!graphState) return nodeId === 'jira_ingestion';
     if (nodeId === 'jira_ingestion') return true;
@@ -46,7 +67,7 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
   })();
   const effectiveStatus = isPaused
     ? 'PAUSED'
-    : developmentError
+    : stepError
       ? 'FAILED'
       : isCompleted
       ? 'COMPLETED'
@@ -59,12 +80,13 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
 
   useEffect(() => {
     setClosureConfirmation('');
+    setIsEditingArtifact(false);
   }, [nodeId]);
 
   const normalizeClosureConfirmation = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : '');
 
   const handleApprove = () => {
-    if (!nodeId) return;
+    if (!nodeId || isEditingArtifact) return;
     const confirmationValue = normalizeClosureConfirmation(closureConfirmation);
     const isValidClosureConfirmation = ['finished', 'finish', 'done', 'complete', 'completed', 'ok', 'okay'].includes(confirmationValue);
     if (nodeId === 'jira_closure' && !isValidClosureConfirmation) return;
@@ -95,126 +117,118 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
     );
   };
 
+  const chip = STATUS_CHIP[status] || STATUS_CHIP.PENDING;
+  const ChipIcon = chip.Icon;
+
   return (
-    <div className={`absolute right-0 top-0 bottom-0 w-96 z-30 overflow-hidden transition-all duration-400 ease-out ${isVisible ? 'pointer-events-auto' : 'pointer-events-none'}`}>
-      <div className={`h-full w-full bg-white/95 backdrop-blur-xl border-l border-slate-200 shadow-lg flex flex-col transition-all duration-400 ease-out transform-gpu dark:bg-slate-900/95 dark:border-slate-800 dark:shadow-2xl ${isVisible ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0'}`}>
-        <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/80 transition-all duration-300 ease-out dark:bg-slate-950/60 dark:border-slate-800">
-          <div className="flex items-center gap-2">
-            <FileText className="w-4 h-4 text-cyan-500 transition-all duration-300 dark:text-cyan-400" />
-            <h3 className="text-sm font-semibold text-slate-800 transition-all duration-300 ease-out dark:text-slate-100">{nodeData.label}</h3>
+    <div
+      role="complementary"
+      aria-label="Agent details"
+      inert={!isVisible}
+      onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented && !isEditingArtifact) onClose(); }}
+      className={`absolute inset-x-2 bottom-2 top-[32%] z-30 overflow-hidden rounded-2xl xl:inset-x-auto xl:bottom-3 xl:right-3 xl:top-3 xl:w-96 ${isVisible ? 'pointer-events-auto' : 'pointer-events-none'}`}
+    >
+      <div className={`flex h-full w-full transform-gpu flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-overlay transition-transform duration-300 ease-out ${isVisible ? 'translate-x-0 translate-y-0' : 'translate-y-[110%] xl:translate-y-0 xl:translate-x-[110%]'}`}>
+        <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <FileText size={16} className="shrink-0 text-fg-subtle" aria-hidden="true" />
+            <div className="min-w-0">
+              <h2 className="truncate text-sm font-semibold text-fg">{nodeData.label}</h2>
+              {nodeData.subtitle && <p className="truncate text-xs text-fg-subtle">{nodeData.subtitle}</p>}
+            </div>
           </div>
           <button
-            onClick={onClose}
-            className="p-1 text-slate-500 hover:text-slate-700 rounded-md hover:bg-slate-200 transition-all duration-200 ease-out hover:scale-105 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-slate-800"
+            type="button"
+            onClick={() => (isEditingArtifact ? setConfirmDiscard(true) : onClose())}
+            aria-label="Close details"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-2 hover:text-fg"
           >
-            <X className="w-4 h-4" />
+            <X size={16} aria-hidden="true" />
           </button>
         </div>
 
-        <div className="px-4 py-2 bg-slate-50/40 border-b border-slate-200/60 flex items-center justify-between text-xs transition-all duration-300 ease-out dark:bg-slate-950/40 dark:border-slate-800/60">
-          <span className="text-slate-500 font-mono dark:text-slate-400">Status:</span>
-          {status === 'PAUSED' ? (
-            <span className="text-amber-600 bg-amber-100 border flex items-center gap-1 border-amber-200 px-2 py-0.5 rounded font-semibold animate-pulse transition-all duration-300 ease-out dark:text-amber-400 dark:bg-amber-950/80 dark:border-amber-800">
-              <PauseCircle className="w-3 h-3 text-amber-500 dark:text-amber-300" />Action Required (HITL)
-            </span>
-          ) : status === 'FAILED' ? (
-            <span className="text-rose-600 bg-rose-100 border flex items-center gap-1 border-rose-200 px-2 py-0.5 rounded font-semibold dark:text-rose-400 dark:bg-rose-950/80 dark:border-rose-800">
-              <XCircle className="w-3 h-3" />Failed
-            </span>
-          ) : status === 'COMPLETED' ? (
-            <span className="text-emerald-600 bg-emerald-100 flex items-center gap-1 border border-emerald-200 px-2 py-0.5 rounded font-semibold transition-all duration-300 ease-out dark:text-emerald-400 dark:bg-emerald-950/80 dark:border-emerald-800">
-              <CheckCircle className="w-3 h-3 text-emerald-500 dark:text-emerald-400" />Completed
-            </span>
-          ) : status === 'RUNNING' ? (
-            <span className="text-sky-600 bg-sky-100 border flex items-center gap-1 border-sky-200 px-2 py-0.5 rounded font-semibold transition-all duration-300 ease-out dark:text-sky-400 dark:bg-sky-950/80 dark:border-sky-800">
-              <Loader2 className="w-3 h-3 animate-spin text-sky-500 dark:text-sky-400" />Running Agent...
-            </span>
-          ) : status === 'DISABLED' ? (
-            <span className="text-slate-500 bg-slate-200 flex items-center gap-1 px-2 py-0.5 rounded transition-all duration-300 ease-out dark:text-slate-400 dark:bg-slate-800">
-              <Clock className="w-3 h-3" /> Locked
-            </span>
-          ) : (
-            <span className="text-slate-500 bg-slate-200 flex items-center gap-1 px-2 py-0.5 rounded transition-all duration-300 ease-out dark:text-slate-400 dark:bg-slate-800">
-              <Clock className="w-3 h-3" /> Pending
-            </span>
-          )}
+        <div className="flex items-center justify-between border-b border-line px-4 py-2 text-sm" role="status" aria-live="polite">
+          <span className="text-fg-subtle">Status</span>
+          <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${chip.cls}`}>
+            <ChipIcon size={12} className={chip.spin ? 'animate-spin' : ''} aria-hidden="true" />
+            {chip.label}
+            {status === 'RUNNING' && <ElapsedTimer className="font-mono" />}
+          </span>
         </div>
 
-        <div className="flex-1 p-4 overflow-y-auto space-y-4 transition-all duration-300 ease-out">
-          <div className="transition-all duration-300 ease-out">
-            <div className="mb-1.5">
-              <span className="text-xs font-semibold text-slate-600 uppercase tracking-wider dark:text-slate-300">
-                Agent Output Artifact
-              </span>
-            </div>
-
+        <div key={nodeId} className="anim-fade flex-1 space-y-3 overflow-y-auto bg-bg p-3">
+          <div>
+            {stepError && (
+              <div role="alert" className="mb-3 rounded-lg border border-danger/30 bg-danger-soft p-3 text-xs text-danger">
+                <div className="mb-1 font-semibold">{nodeData.label.replace(/ Agent$/, '')} could not finish</div>
+                <div className="whitespace-pre-wrap break-words">{String(stepError)}</div>
+                <div className="mt-2 text-xs opacity-80">The run has stopped at this step.{nodeId === 'code_development' ? ' Nothing was changed in the repository.' : ''}</div>
+              </div>
+            )}
             {artifactData ? (
               nodeId === 'jira_ingestion' ? (
-                <div className="max-h-[28rem] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/80 p-3 transition-all duration-300 ease-out transform-gpu dark:border-slate-800 dark:bg-slate-950/60">
-                  <JiraIngestionMetadata data={artifactData} onUpdateArtifact={onUpdateJiraIngestionData} />
+                <div className={ARTIFACT_BOX}>
+                  <JiraIngestionMetadata data={artifactData} onUpdateArtifact={onUpdateJiraIngestionData} onEditingChange={setIsEditingArtifact} />
                 </div>
               ) : nodeId === 'jira_analysis' ? (
-                <div className="max-h-[28rem] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/80 p-3 transition-all duration-300 ease-out transform-gpu dark:border-slate-800 dark:bg-slate-950/60">
-                  <JiraAnalysisMetadata data={artifactData} onUpdateArtifact={onUpdateJiraAnalysisData} />
+                <div className={ARTIFACT_BOX}>
+                  <JiraAnalysisMetadata data={artifactData} onUpdateArtifact={onUpdateJiraAnalysisData} onEditingChange={setIsEditingArtifact} />
                 </div>
               ) : nodeId === 'code_analysis' ? (
-                <div className="max-h-[28rem] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/80 p-3 transition-all duration-300 ease-out transform-gpu dark:border-slate-800 dark:bg-slate-950/60">
+                <div className={ARTIFACT_BOX}>
                   <CodeAnalysisMetadata data={artifactData} />
                 </div>
               ) : nodeId === 'code_development' ? (
-                <div className="max-h-[28rem] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/80 p-3 transition-all duration-300 ease-out transform-gpu dark:border-slate-800 dark:bg-slate-950/60">
+                <div className={ARTIFACT_BOX}>
                   <CodeDevelopmentMetadata data={artifactData} />
                 </div>
               ) : nodeId === 'code_review' ? (
-                <div className="max-h-[28rem] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/80 p-3 transition-all duration-300 ease-out transform-gpu dark:border-slate-800 dark:bg-slate-950/60">
+                <div className={ARTIFACT_BOX}>
                   <CodeReviewMetadata data={artifactData} />
                 </div>
               ) : nodeId === 'stp_preparation' ? (
-                <div className="max-h-[28rem] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/80 p-3 transition-all duration-300 ease-out transform-gpu dark:border-slate-800 dark:bg-slate-950/60">
+                <div className={ARTIFACT_BOX}>
                   <STPPreparationMetadata data={artifactData} />
                 </div>
+              ) : nodeId === 'stp_execution' ? (
+                <div className={ARTIFACT_BOX}>
+                  <STPExecutionMetadata data={artifactData} />
+                </div>
+              ) : nodeId === 'jira_closure' ? (
+                <div className={ARTIFACT_BOX}>
+                  <Card title="What closing did">
+                    <FieldGrid cols={1}>
+                      <Field label="Final Jira status">{humanize(String(artifactData.new_status ?? '—'))}</Field>
+                      {artifactData.comment_posted && <Field label="Comment posted">{String(artifactData.comment_posted)}</Field>}
+                    </FieldGrid>
+                  </Card>
+                </div>
               ) : (
-                <pre className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-[11px] font-mono text-slate-700 overflow-x-auto whitespace-pre-wrap max-h-80 border-l-2 border-l-cyan-500 transition-all duration-300 ease-out dark:bg-slate-950/80 dark:border-slate-800 dark:text-slate-300">
+                <pre className="max-h-80 select-text overflow-auto whitespace-pre-wrap rounded-xl border border-line bg-surface p-4 font-mono text-xs text-fg-muted shadow-card">
                   {JSON.stringify(artifactData, null, 2)}
                 </pre>
               )
-            ) : developmentError ? (
-              <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
-                <div className="mb-1 font-semibold">Code development could not produce a patch</div>
-                <div className="whitespace-pre-wrap break-words">{String(developmentError)}</div>
-                <div className="mt-2 text-[11px] opacity-80">The run has ended. Nothing was changed in the repository.</div>
-              </div>
             ) : (
-              <div className="p-6 border border-dashed border-slate-300 rounded-lg text-center text-xs text-slate-500 transition-all duration-300 ease-out dark:border-slate-800 dark:text-slate-500">
-                No artifact generated yet. Trigger node to produce output.
+              <div className="rounded-xl border border-dashed border-line-strong bg-surface p-6 text-center text-sm text-fg-subtle">
+                {stepError ? 'This step produced no output.' : 'Nothing to review yet. Output appears here when this step has run.'}
               </div>
             )}
           </div>
 
           {nodeId === 'code_analysis' && graphState?.needs_code_change !== undefined && (
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1 text-xs transition-all duration-300 ease-out dark:bg-slate-950/60 dark:border-slate-800">
-              <div className="text-slate-600 font-medium dark:text-slate-400">Branching Decision:</div>
+            <div className="rounded-xl border border-line bg-surface p-4 shadow-card space-y-1 text-xs">
+              <div className="text-fg-muted font-medium">Branching Decision:</div>
               <div className="flex items-center justify-between">
-                <span className="text-slate-600 dark:text-slate-300">Needs Code Change:</span>
-                <span className={`font-mono font-bold transition-all duration-300 ${graphState.needs_code_change ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                <span className="text-fg-muted">Needs Code Change:</span>
+                <span className={`font-mono font-bold transition-all duration-300 ${graphState.needs_code_change ? 'text-warn' : 'text-ok'}`}>
                   {graphState.needs_code_change ? 'TRUE (Triggers Dev & Review)' : 'FALSE (Direct to STP)'}
                 </span>
               </div>
             </div>
           )}
 
-          {nodeId === 'stp_execution' && (
-            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg space-y-1 text-xs transition-all duration-300 ease-out dark:bg-emerald-950/30 dark:border-emerald-900/60">
-              <div className="text-emerald-700 font-semibold flex items-center gap-1.5 dark:text-emerald-300">
-                <CheckSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Automated STP Pass Rate
-              </div>
-              <div className="text-slate-600 text-[11px] dark:text-slate-300">
-                3 of 3 Test Scenarios Passed (100% Coverage). Ready for L3 UAT Sign-off.
-              </div>
-            </div>
-          )}
-
-          {(llmUsage || (nodeId === 'jira_closure' && graphState?.run_llm_usage)) && (
+          {/* Jira ingestion only reads the ticket; it makes no model call, so it has no usage to show. */}
+          {nodeId !== 'jira_ingestion' && (llmUsage || (nodeId === 'jira_closure' && graphState?.run_llm_usage)) && (
             <LlmUsageSummary
               usage={
                 nodeId === 'jira_closure'
@@ -227,30 +241,42 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
           )}
         </div>
 
-        <div className="p-4 border-t border-slate-200 bg-slate-50/80 space-y-2 transition-all duration-300 ease-out dark:border-slate-800 dark:bg-slate-950/80">
+        <div className="space-y-2 border-t border-line bg-surface p-4">
           {status === 'PAUSED' && (
             <>
               {nodeId === 'jira_closure' && (
                 <div className="space-y-2">
-                  <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300">Type "finished" to confirm completion</label>
+                  <label htmlFor="closure-confirm" className="block text-sm font-medium text-fg">Type <span className="font-mono">finished</span> to confirm</label>
                   <input
+                    id="closure-confirm"
                     value={closureConfirmation}
                     onChange={(event) => setClosureConfirmation(event.target.value)}
                     placeholder="finished"
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 placeholder:text-slate-400 focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 mt-2"
+                    autoComplete="off"
+                    className="mt-2 h-10 w-full rounded-lg border border-line-strong bg-surface px-3 text-sm text-fg outline-none placeholder:text-fg-subtle focus:border-accent"
                   />
                 </div>
               )}
+              <p id="approve-consequence" className="text-xs leading-5 text-fg-muted">
+                {isEditingArtifact
+                  ? 'You have unsaved edits. Save or cancel them to enable approval.'
+                  : nodeId === 'jira_closure'
+                    ? 'Approving closes the Jira ticket with status OK, posts a summary comment, and ends this run.'
+                    : nextStepLabel
+                      ? <>Approving runs <span className="font-semibold text-fg">{nextStepLabel}</span> next.</>
+                      : 'Approving moves the run to its next step.'}
+              </p>
               <button
                 onClick={handleApprove}
+                aria-describedby="approve-consequence"
                 disabled={
+                  isEditingArtifact ||
                   effectiveStatus !== 'PAUSED' ||
                   (nodeId === 'jira_closure' && !['finished', 'finish', 'done', 'complete', 'completed', 'ok', 'okay'].includes(normalizeClosureConfirmation(closureConfirmation)))
                 }
-                className="w-full py-2.5 px-4 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-medium text-xs rounded-lg shadow-md shadow-cyan-500/20 flex items-center justify-center gap-2 transition-all duration-300 ease-out hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
-              >
-                <CheckCircle className="w-4 h-4 transition-transform duration-300 ease-out" />
-                {nodeId === 'jira_closure' ? 'Approve & Complete' : 'Approve'}
+                className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-accent-solid text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">
+                <CheckCircle size={16} aria-hidden="true" />
+                {nodeId === 'jira_closure' ? 'Approve and complete' : 'Approve and continue'}
               </button>
             </>
           )}
@@ -258,14 +284,23 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
           {nodeId === 'jira_closure' && status === 'COMPLETED' && (
             <button
               onClick={onGoHome}
-              className="w-full py-2.5 px-4 bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-medium text-xs rounded-lg shadow-md shadow-emerald-500/20 flex items-center justify-center gap-2 transition-all duration-300 ease-out hover:scale-[1.01] active:scale-[0.99]"
-            >
-              <CheckCircle className="w-4 h-4 transition-transform duration-300 ease-out" />
-              Completed! Go to Home
+              className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-accent-solid text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover">
+              <CheckCircle size={16} aria-hidden="true" />
+              Run complete. Start another ticket
             </button>
           )}
         </div>
       </div>
+      {confirmDiscard && (
+        <ConfirmDialog
+          title="Discard unsaved edits?"
+          message="Closing this panel will lose the edits you have not saved."
+          confirmLabel="Discard edits"
+          cancelLabel="Keep editing"
+          onConfirm={() => { setConfirmDiscard(false); onClose(); }}
+          onCancel={() => setConfirmDiscard(false)}
+        />
+      )}
     </div>
   );
 };

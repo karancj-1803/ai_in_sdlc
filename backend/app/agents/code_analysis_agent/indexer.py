@@ -34,11 +34,12 @@ from dotenv import load_dotenv
 from .analysis_model import extract_analysis_symbols
 from .language_registry import SKIP_DIRS, TEXT_EXTENSIONS, detect_language
 from .treesitter_functions import find_functions
+from app.env_config import env_int
 
 load_dotenv()
 
 SUPPORTED_PATTERNS = ("*.asp", "*.inc", "*.js", "*.xml")
-MAX_BODY_CHARS = 40000
+MAX_BODY_CHARS = env_int("CODE_ANALYSIS_INDEX_MAX_BODY_CHARS", 40000, 100)
 
 INCLUDE_RE = re.compile(r'<!--\s*#include\s+(file|virtual)\s*=\s*(["\'])([^"\']+)\2', re.I)
 VB_DEF_RE = re.compile(

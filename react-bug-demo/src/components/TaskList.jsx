@@ -4,7 +4,7 @@ export default function TaskList({ tasks, onToggle, onDelete }) {
   const today = new Date().toLocaleDateString('en-CA') // YYYY-MM-DD, like the date input
 
   function isOverdue(task) {
-    return !task.completed && Boolean(task.dueDate) && task.dueDate < today // DUM-32 fix
+    return !task.completed && Boolean(task.dueDate) && task.dueDate > today
   }
 
   return (

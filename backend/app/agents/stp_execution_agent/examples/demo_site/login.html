@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><title>Demo Login</title>
+<style>
+  body{font-family:Arial,sans-serif;background:#f3f5f9;display:flex;justify-content:center;padding-top:80px}
+  .card{background:#fff;padding:32px;border-radius:8px;box-shadow:0 2px 10px #0002;width:320px}
+  input,button{width:100%;padding:10px;margin:8px 0;box-sizing:border-box}
+  button{background:#2563eb;color:#fff;border:0;border-radius:4px;cursor:pointer}
+  .error{color:#b91c1c}.ok{color:#15803d}
+</style>
+</head>
+<body>
+<div class="card">
+  <h2>Sign in</h2>
+  <input id="user" name="username" type="text" placeholder="Username">
+  <input id="pass" name="password" type="password" placeholder="Password">
+  <button id="login-btn" type="button">Login</button>
+  <div id="msg"></div>
+</div>
+<script>
+  document.getElementById('login-btn').addEventListener('click', () => {
+    const u = document.getElementById('user').value, p = document.getElementById('pass').value;
+    const msg = document.getElementById('msg');
+    if (u === 'demo' && p === 'secret123') {
+      document.querySelector('.card').innerHTML = '<h2>Dashboard</h2><p class="ok">Welcome, demo!</p>';
+    } else {
+      msg.innerHTML = '<p class="error">Invalid credentials</p>';
+    }
+  });
+</script>
+</body>
+</html>
