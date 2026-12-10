@@ -113,3 +113,5 @@ reports/application-audit/evidence
 .playwright-mcp
 
 artifacts/
+
+.impeccable
