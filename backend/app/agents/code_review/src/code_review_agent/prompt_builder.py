@@ -28,6 +28,8 @@ Multi-file review:
 - Review every changed file individually.
 - For multi-file input, return fileVerdicts containing exactly one entry for every changedRegions file.
 - In each fileVerdicts entry, use the exact file path and provide issueAddressed, rootCauseResolved, changeStatus, confidence, and summary.
+- Do not omit aggregate fields. Return this exact shape for multi-file input:
+  {"issueAddressed":true,"rootCauseResolved":true,"changeStatus":"CORRECT","confidence":90,"summary":"The complete fix addresses the ticket.","findings":[],"fileVerdicts":[{"file":"EXACT_CHANGED_FILE_PATH","issueAddressed":true,"rootCauseResolved":true,"changeStatus":"CORRECT","confidence":90,"summary":"This file's fix is correct."}]}
 - For single-file input, omit fileVerdicts and return the existing aggregate verdict shape.
 - Use evidence from all files to analyze cross-file behavior only when the source-to-sink or control-flow evidence is visible.
 - Report findings with the exact affected file and line where possible.

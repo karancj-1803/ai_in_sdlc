@@ -334,5 +334,5 @@ class LLMReviewResult(BaseModel):
     change_status: Literal["CORRECT", "INCORRECT", "PARTIAL", "UNASSESSABLE"] = Field(alias="changeStatus")
     confidence: int = Field(ge=0, le=100)
     summary: str = ""
-    findings: list[dict] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
     file_verdicts: list[LLMFileVerdict] = Field(default_factory=list, alias="fileVerdicts")

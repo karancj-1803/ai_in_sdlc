@@ -175,3 +175,37 @@ def test_multi_file_gemini_verdicts_create_one_result_per_file():
     assert report.changed_regions[2].change_status == "PARTIAL"
     assert report.changed_regions[0].overall_result == "PASS_WITH_COMMENTS"
     assert all(item.overall_result == "PASS" for item in report.changed_regions if item.file not in {"api/bookings.php", "src/pages/Booking.jsx"})
+
+
+def test_partial_multi_file_gemini_response_is_normalized_with_exact_paths():
+    review_input = ReviewInput.model_validate({
+        "ticket": {"id": "DUM-32", "summary": "Fix due dates", "description": "Fix task due-date handling."},
+        "changedRegions": [
+            {"file": "src/components/TaskForm.jsx", "lineStart": 8, "lineEnd": 13, "beforeCode": "onAdd(title, null)", "afterCode": "onAdd(title, dueDate)"},
+            {"file": "src/components/TaskList.jsx", "lineStart": 7, "lineEnd": 9, "beforeCode": "dueDate > today", "afterCode": "dueDate < today"},
+        ],
+    })
+
+    class PartialGeminiProvider:
+        model = "mock-gemini"
+
+        def generate(self, system_prompt, prompt):
+            return ({
+                "summary": "The submitted changed files are assessed.",
+                "fileVerdicts": [
+                    {"issueAddressed": True, "rootCauseResolved": True, "changeStatus": "CORRECT", "confidence": 95, "summary": "Form fix is correct."},
+                    {"issueAddressed": True, "rootCauseResolved": True, "changeStatus": "CORRECT", "confidence": 94, "summary": "Overdue fix is correct."},
+                ],
+                "findings": [],
+            }, {"promptTokens": 300, "completionTokens": 100, "totalTokens": 400}, "")
+
+    orchestrator = CodeReviewOrchestrator()
+    orchestrator.provider = PartialGeminiProvider()
+    report = orchestrator.review(review_input)
+
+    assert report.overall_result == "PASS_WITH_COMMENTS"
+    assert [item.file for item in report.changed_regions] == [
+        "src/components/TaskForm.jsx",
+        "src/components/TaskList.jsx",
+    ]
+    assert all(item.change_status == "CORRECT" for item in report.changed_regions)

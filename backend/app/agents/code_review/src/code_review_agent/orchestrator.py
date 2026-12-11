@@ -37,7 +37,11 @@ class CodeReviewOrchestrator:
             gemini_model,
         )
         self.project_root = project_root or Path(__file__).resolve().parents[2]
-        self.provider = GeminiProvider(resolved_api_key, resolved_model) if resolved_api_key else None
+        self.provider = (
+            GeminiProvider(resolved_api_key, resolved_model, response_schema=LLMReviewResult)
+            if resolved_api_key
+            else None
+        )
 
     def review(self, review_input: ReviewInput) -> ReviewReport:
         regions = review_input.changed_regions or [review_input.changed_region]
@@ -181,7 +185,8 @@ class CodeReviewOrchestrator:
             estimated_prompt_tokens = max(1, (len(SYSTEM_PROMPT) + len(prompt)) // 4)
             try:
                 raw, usage_data, usage_message = self.provider.generate(SYSTEM_PROMPT, prompt)
-                llm_result = LLMReviewResult.model_validate(raw)
+                normalized_raw = self._normalize_review_response(raw)
+                llm_result = LLMReviewResult.model_validate(normalized_raw)
                 llm_findings = self._normalize_llm_findings(llm_result.findings, region.file, llm_result.confidence)
 
                 if llm_result.summary and not llm_findings:
@@ -328,7 +333,8 @@ class CodeReviewOrchestrator:
             estimated_prompt_tokens = max(1, (len(SYSTEM_PROMPT) + len(prompt)) // 4)
             try:
                 raw, usage_data, usage_message = self.provider.generate(SYSTEM_PROMPT, prompt)
-                llm_result = LLMReviewResult.model_validate(raw)
+                normalized_raw = self._normalize_review_response(raw, regions)
+                llm_result = LLMReviewResult.model_validate(normalized_raw)
                 llm_findings = self._normalize_llm_findings(
                     llm_result.findings,
                     regions[0].file,
@@ -432,7 +438,10 @@ class CodeReviewOrchestrator:
                 file_overall = "FAIL"
                 file_change_status = "INCORRECT"
             elif llm_result is None:
-                file_overall = "INSUFFICIENT_INPUT"
+                if provider_error.startswith("Insufficient input:"):
+                    file_overall = "INSUFFICIENT_INPUT"
+                else:
+                    file_overall = "REVIEW_INCOMPLETE"
                 file_change_status = "UNASSESSABLE"
             elif verdict:
                 file_change_status = verdict.change_status
@@ -473,6 +482,10 @@ class CodeReviewOrchestrator:
             issue_addressed = any(item.issue_addressed for item in llm_result.file_verdicts) if llm_result and llm_result.file_verdicts else issue_addressed
             root_cause_resolved = all(item.root_cause_resolved for item in llm_result.file_verdicts) if llm_result and llm_result.file_verdicts else root_cause_resolved
             reason = "Fail: at least one changed file was INCORRECT or contains a critical finding."
+        elif any(item.overall_result == "REVIEW_INCOMPLETE" for item in file_results):
+            overall = "REVIEW_INCOMPLETE"
+            change_status = "UNASSESSABLE"
+            reason = provider_error or "Review incomplete: Gemini did not return a usable review."
         elif any(item.overall_result == "INSUFFICIENT_INPUT" for item in file_results):
             overall = "INSUFFICIENT_INPUT"
             change_status = "UNASSESSABLE"
@@ -527,10 +540,14 @@ class CodeReviewOrchestrator:
         except json.JSONDecodeError:
             return {"profile": profile_name, "languageRules": {}}
 
-    def _normalize_llm_findings(self, raw_findings: list[dict], file_path: str, default_confidence: int = 0) -> list[Finding]:
+    def _normalize_llm_findings(self, raw_findings: list[dict] | list[Finding], file_path: str, default_confidence: int = 0) -> list[Finding]:
         result: list[Finding] = []
         for item in raw_findings:
             try:
+                if isinstance(item, Finding):
+                    result.append(item.model_copy(update={"source": "llm"}))
+                    continue
+
                 line = item.get("line")
                 confidence = item.get("confidence")
                 normalized_confidence: float | None = None
@@ -576,16 +593,24 @@ class CodeReviewOrchestrator:
             return "INSUFFICIENT_INPUT", False, False, "UNASSESSABLE", provider_error
 
         if llm_result is not None:
-            critical_llm = [finding for finding in llm_result.findings if finding.get("severity") == "CRITICAL"]
+            critical_llm = []
+            for finding in llm_result.findings:
+                severity = finding.severity if isinstance(finding, Finding) else finding.get("severity")
+                if severity == "CRITICAL":
+                    critical_llm.append(finding)
             if critical_llm:
                 finding = critical_llm[0]
-                title = str(finding.get("title") or "Critical security vulnerability")
-                description = str(finding.get("description") or "The LLM identified a critical security vulnerability.")
+                if isinstance(finding, Finding):
+                    title = str(finding.title or "Critical security vulnerability")
+                    description = str(finding.description or "The LLM identified a critical security vulnerability.")
+                else:
+                    title = str(finding.get("title") or "Critical security vulnerability")
+                    description = str(finding.get("description") or "The LLM identified a critical security vulnerability.")
                 return "FAIL", llm_result.issue_addressed, llm_result.root_cause_resolved, "INCORRECT", f"Fail: critical LLM security finding - {title}. {description}"
 
         if llm_result is None:
-            if provider_error:
-                return "REVIEW_INCOMPLETE", False, False, "UNASSESSABLE", f"Review incomplete: {provider_error}."
+            if provider_error.startswith("Insufficient input:"):
+                return "INSUFFICIENT_INPUT", False, False, "UNASSESSABLE", provider_error
             return "REVIEW_INCOMPLETE", False, False, "UNASSESSABLE", "Review incomplete: Gemini did not return a result."
 
         if llm_result.change_status == "INCORRECT" or not llm_result.issue_addressed:
@@ -602,3 +627,88 @@ class CodeReviewOrchestrator:
             return "PASS_WITH_COMMENTS", True, llm_result.root_cause_resolved, "CORRECT", "Pass with comments: the fix is correct but non-blocking findings remain."
 
         return "PASS", True, llm_result.root_cause_resolved, "CORRECT", "Pass: the modified code addresses the ticket issue and no blocking findings remain."
+
+    def _normalize_review_response(self, raw: object, regions: list | None = None) -> dict:
+        if not isinstance(raw, dict):
+            return {}
+
+        normalized = dict(raw)
+        normalized.setdefault("issueAddressed", False)
+        normalized.setdefault("rootCauseResolved", False)
+        normalized.setdefault("changeStatus", "UNASSESSABLE")
+        normalized.setdefault("confidence", 0)
+        normalized.setdefault("summary", "")
+
+        allowed_statuses = {"CORRECT", "INCORRECT", "PARTIAL", "UNASSESSABLE"}
+        normalized["issueAddressed"] = normalized.get("issueAddressed") is True
+        normalized["rootCauseResolved"] = normalized.get("rootCauseResolved") is True
+        normalized["changeStatus"] = str(normalized.get("changeStatus") or "UNASSESSABLE").upper()
+        if normalized["changeStatus"] not in allowed_statuses:
+            normalized["changeStatus"] = "UNASSESSABLE"
+        try:
+            normalized["confidence"] = max(0, min(100, int(normalized.get("confidence") or 0)))
+        except (TypeError, ValueError):
+            normalized["confidence"] = 0
+
+        raw_findings = normalized.get("findings")
+        findings = []
+        if isinstance(raw_findings, list):
+            for finding in raw_findings:
+                if isinstance(finding, dict):
+                    findings.append(finding)
+                elif isinstance(finding, str) and finding.strip():
+                    findings.append({
+                        "severity": "MEDIUM",
+                        "category": "general",
+                        "title": "LLM review finding",
+                        "description": finding.strip(),
+                        "recommendation": "Review the LLM summary and deterministic findings before merge.",
+                    })
+        normalized["findings"] = findings
+
+        raw_verdicts = normalized.get("fileVerdicts")
+        verdicts = list(raw_verdicts) if isinstance(raw_verdicts, list) else []
+        normalized_verdicts = []
+
+        if regions:
+            for index, region in enumerate(regions):
+                verdict = dict(verdicts[index]) if index < len(verdicts) and isinstance(verdicts[index], dict) else {}
+                verdict.setdefault("file", region.file)
+                verdict.setdefault("issueAddressed", False)
+                verdict.setdefault("rootCauseResolved", False)
+                verdict.setdefault("changeStatus", "UNASSESSABLE")
+                verdict.setdefault("confidence", 0)
+                verdict.setdefault("summary", "")
+                verdict["issueAddressed"] = verdict.get("issueAddressed") is True
+                verdict["rootCauseResolved"] = verdict.get("rootCauseResolved") is True
+                verdict["changeStatus"] = str(verdict.get("changeStatus") or "UNASSESSABLE").upper()
+                if verdict["changeStatus"] not in allowed_statuses:
+                    verdict["changeStatus"] = "UNASSESSABLE"
+                try:
+                    verdict["confidence"] = max(0, min(100, int(verdict.get("confidence") or 0)))
+                except (TypeError, ValueError):
+                    verdict["confidence"] = 0
+                normalized_verdicts.append(verdict)
+
+        normalized["fileVerdicts"] = normalized_verdicts
+
+        if regions:
+            if normalized_verdicts:
+                normalized["issueAddressed"] = all(verdict.get("issueAddressed") is True for verdict in normalized_verdicts)
+                normalized["rootCauseResolved"] = all(verdict.get("rootCauseResolved") is True for verdict in normalized_verdicts)
+                verdict_statuses = [str(verdict.get("changeStatus") or "UNASSESSABLE") for verdict in normalized_verdicts]
+                if "INCORRECT" in verdict_statuses:
+                    normalized["changeStatus"] = "INCORRECT"
+                elif "UNASSESSABLE" in verdict_statuses:
+                    normalized["changeStatus"] = "UNASSESSABLE"
+                elif "PARTIAL" in verdict_statuses:
+                    normalized["changeStatus"] = "PARTIAL"
+                else:
+                    normalized["changeStatus"] = "CORRECT"
+                verdict_confidence = [int(verdict.get("confidence") or 0) for verdict in normalized_verdicts]
+                if not normalized.get("confidence"):
+                    normalized["confidence"] = round(sum(verdict_confidence) / len(verdict_confidence)) if verdict_confidence else 0
+            else:
+                normalized["changeStatus"] = "UNASSESSABLE"
+
+        return normalized

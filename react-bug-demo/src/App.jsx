@@ -12,14 +12,12 @@ export default function App() {
 
   function addTask(title, dueDate) {
     if (title.trim().length > 0) {
-      // DUM-32 starts
       setTasks([...tasks, {
         id: Date.now(),
         title: title.trim(),
-        dueDate: dueDate || null,
+        dueDate: dueDate || null, // DUM-32 fix
         completed: false,
       }])
-      // DUM-32 ends
     }
   }
 

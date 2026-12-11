@@ -5,12 +5,14 @@ export default function TaskForm({ onAdd }) {
   const [dueDate, setDueDate] = useState('')
 
   // DUM-32 starts
+  // DUM-32 starts
   function submit(event) {
     event.preventDefault()
     onAdd(title, dueDate)
     setTitle('')
     setDueDate('')
   }
+  // DUM-32 ends
   // DUM-32 ends
 
   return (
