@@ -5,11 +5,9 @@ export default function TaskList({ tasks, onToggle, onDelete }) {
 
   // DUM-32 starts
   // DUM-32 starts
-  // DUM-32 starts
   function isOverdue(task) {
     return !task.completed && Boolean(task.dueDate) && task.dueDate < today
   }
-  // DUM-32 ends
   // DUM-32 ends
   // DUM-32 ends
 

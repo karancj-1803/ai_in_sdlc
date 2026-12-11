@@ -630,8 +630,17 @@ def _resolve_target_path(file_name: str, repo_root: Path) -> tuple[Path | None, 
         resolved = candidate
 
     if resolved.is_file():
-        return resolved, str(resolved)
-    return None, raw
+        try:
+            display_file = resolved.relative_to(repo_root.resolve()).as_posix()
+        except (ValueError, OSError):
+            display_file = resolved.name
+        return resolved, display_file
+
+    try:
+        display_file = resolved.relative_to(repo_root.resolve()).as_posix()
+    except (ValueError, OSError):
+        display_file = raw.replace("\\", "/").lstrip("./")
+    return None, display_file
 
 
 def _read_applied_source(file_name: str, repo_root: Path) -> tuple[str, str]:

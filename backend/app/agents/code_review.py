@@ -128,14 +128,21 @@ def _extract_changed_region(state: AgentState, root_cause: Dict[str, Any]) -> Di
     review_file = target_file
     if target_file:
         target_path = Path(target_file).expanduser()
-        if not target_path.is_absolute():
-            repo_root = _first_text(os.getenv("BASE_ROOT_DIRECTORY"), state.get("repo_root"), state.get("repository_root"), code_analysis.get("repo_root"), code_analysis.get("repository_root"))
-            if repo_root:
-                target_path = Path(repo_root).expanduser() / target_path
+        repo_root_text = _first_text(os.getenv("BASE_ROOT_DIRECTORY"), state.get("repo_root"), state.get("repository_root"), code_analysis.get("repo_root"), code_analysis.get("repository_root"))
+        repo_root = Path(repo_root_text).expanduser().resolve() if repo_root_text else None
+        if not target_path.is_absolute() and repo_root:
+            target_path = repo_root / target_path
         try:
             if target_path.is_file():
                 full_after_code = target_path.read_text(encoding="utf-8")
-                review_file = str(target_path.resolve())
+                resolved_target = target_path.resolve()
+                if repo_root:
+                    try:
+                        review_file = resolved_target.relative_to(repo_root).as_posix()
+                    except (ValueError, OSError):
+                        review_file = resolved_target.name
+                else:
+                    review_file = str(resolved_target)
         except (OSError, UnicodeDecodeError):
             pass
 
