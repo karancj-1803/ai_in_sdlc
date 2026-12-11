@@ -193,21 +193,6 @@ export default function CodeReviewMetadataPanel({ data }) {
         </div>
       </Card>
 
-      <Card title="LLM usage">
-        <FieldGrid cols={3}>
-          <Field label="Input">{number(inputTokens)}</Field>
-          <Field label="Output">{number(outputTokens)}</Field>
-          <Field label="Total">{number(totalTokens)}</Field>
-        </FieldGrid>
-        <div className="mt-3 space-y-3">
-          <Detail label="Provider" value={llmUsage.provider || llmAnalysis.provider || '—'} />
-          <Detail label="Model" value={llmUsage.model || llmAnalysis.model || '—'} />
-          {usageAvailable !== undefined && <Detail label="Usage available" value={usageAvailable ? 'Yes' : 'No'} />}
-          {(llmUsage.source || usageAvailable === false) && <Detail label="Usage source" value={llmUsage.source || 'estimated'} />}
-          {(llmUsage.callCount ?? llmUsage.call_count) !== undefined && <Detail label="LLM calls" value={llmUsage.callCount ?? llmUsage.call_count} />}
-        </div>
-      </Card>
-
       {providerError && (
         <Card title="Provider / review error">
           <Detail label="Message" value={providerError} />

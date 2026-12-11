@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from code_review_agent.analyzers.static_analyzer import StaticAnalyzer
@@ -270,7 +271,7 @@ class CodeReviewOrchestrator:
                 acceptance_criteria_provided=False,
             ),
             changed_region=ChangedRegionResult(
-                file=region.file,
+                file=self._display_review_file(region.file),
                 extension=extension,
                 function=region.function,
                 line_start=region.line_start,
@@ -439,7 +440,7 @@ class CodeReviewOrchestrator:
                 file_change_status = "CORRECT"
 
             file_results.append(FileReviewResult(
-                file=region.file,
+                file=self._display_review_file(region.file),
                 extension=Path(region.file).suffix.lower(),
                 function=region.function,
                 lineStart=region.line_start,
@@ -480,7 +481,7 @@ class CodeReviewOrchestrator:
                 acceptance_criteria_provided=False,
             ),
             changed_region=ChangedRegionResult(
-                file=first.file,
+                file=self._display_review_file(first.file),
                 extension=Path(first.file).suffix.lower(),
                 function=first.function,
                 line_start=first.line_start,
@@ -686,3 +687,19 @@ class CodeReviewOrchestrator:
                 normalized["changeStatus"] = "UNASSESSABLE"
 
         return normalized
+
+    @staticmethod
+    def _display_review_file(file_name: str) -> str:
+        raw = str(file_name or "").strip()
+        if not raw:
+            return ""
+
+        candidate = Path(raw).expanduser()
+        repo_root_text = os.getenv("BASE_ROOT_DIRECTORY")
+        if candidate.is_absolute() and repo_root_text:
+            try:
+                return candidate.resolve().relative_to(Path(repo_root_text).expanduser().resolve()).as_posix()
+            except (ValueError, OSError):
+                return candidate.name
+
+        return raw.replace("\\", "/").lstrip("./")
