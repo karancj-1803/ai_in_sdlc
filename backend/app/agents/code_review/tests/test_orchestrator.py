@@ -173,7 +173,7 @@ def test_multi_file_gemini_verdicts_create_one_result_per_file():
     ]
     assert report.changed_regions[2].overall_result == "PASS_WITH_COMMENTS"
     assert report.changed_regions[2].change_status == "PARTIAL"
-    assert report.changed_regions[0].overall_result == "PASS_WITH_COMMENTS"
+    assert report.changed_regions[0].overall_result == "PASS"
     assert all(item.overall_result == "PASS" for item in report.changed_regions if item.file not in {"api/bookings.php", "src/pages/Booking.jsx"})
 
 
@@ -209,3 +209,30 @@ def test_partial_multi_file_gemini_response_is_normalized_with_exact_paths():
         "src/components/TaskList.jsx",
     ]
     assert all(item.change_status == "CORRECT" for item in report.changed_regions)
+def test_summary_only_regression():
+    review_input = ReviewInput.model_validate({
+        "ticket": {"id": "REG-1", "summary": "Ensure summary-only regression test", "description": "Validate summary-only behavior."},
+        "changedRegion": {"file": "src/app.js", "lineStart": 1, "lineEnd": 1, "beforeCode": "old", "afterCode": "fixed"},
+    })
+
+    class SummaryOnlyProvider:
+        model = "mock-gemini"
+
+        def generate(self, system_prompt, prompt):
+            return ({
+                "issueAddressed": True,
+                "rootCauseResolved": True,
+                "changeStatus": "CORRECT",
+                "confidence": 95,
+                "summary": "The fix is correct.",
+                "findings": [],
+                "fileVerdicts": [],
+            }, {"promptTokens": 100, "completionTokens": 20, "totalTokens": 120}, "")
+
+    orchestrator = CodeReviewOrchestrator()
+    orchestrator.provider = SummaryOnlyProvider()
+    report = orchestrator.review(review_input)
+
+    assert report.overall_result == "PASS"
+    assert report.review_findings == []
+    assert report.changed_region.file == "src/app.js"

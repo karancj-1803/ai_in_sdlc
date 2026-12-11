@@ -189,19 +189,6 @@ class CodeReviewOrchestrator:
                 llm_result = LLMReviewResult.model_validate(normalized_raw)
                 llm_findings = self._normalize_llm_findings(llm_result.findings, region.file, llm_result.confidence)
 
-                if llm_result.summary and not llm_findings:
-                    llm_findings.append(Finding(
-                        severity="MEDIUM",
-                        category="general",
-                        title="LLM correctness and security analysis",
-                        description=llm_result.summary,
-                        file=region.file or None,
-                        line=region.line_start or None,
-                        recommendation="Review the LLM summary and the deterministic findings before merge.",
-                        source="llm",
-                        confidence=llm_result.confidence / 100,
-                    ))
-
                 if usage_data and any(usage_data.values()):
                     llm_usage = LLMUsage(
                         provider="gemini",
@@ -340,19 +327,6 @@ class CodeReviewOrchestrator:
                     regions[0].file,
                     llm_result.confidence,
                 )
-
-                if llm_result.summary and not llm_findings:
-                    llm_findings.append(Finding(
-                        severity="MEDIUM",
-                        category="general",
-                        title="LLM correctness and security analysis",
-                        description=llm_result.summary,
-                        file=regions[0].file or None,
-                        line=regions[0].line_start or None,
-                        recommendation="Review the LLM summary and deterministic findings before merge.",
-                        source="llm",
-                        confidence=llm_result.confidence / 100,
-                    ))
 
                 if usage_data and any(usage_data.values()):
                     llm_usage = LLMUsage(
