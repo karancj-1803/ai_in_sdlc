@@ -1,0 +1,67 @@
+{
+  "ticketId": "REACT-401",
+  "overallResult": "REVIEW_INCOMPLETE",
+  "confidence": {
+    "score": 30,
+    "reasoning": [
+      "1 deterministic standards finding(s) were analyzed.",
+      "Review incomplete: Gemini server busy."
+    ]
+  },
+  "summary": "Review incomplete: Gemini server busy.",
+  "ticketAlignment": {
+    "issueAddressed": false,
+    "rootCauseResolved": false,
+    "acceptanceCriteriaProvided": false
+  },
+  "changedRegion": {
+    "file": "src/components/CustomerProfile.tsx",
+    "extension": ".tsx",
+    "function": "CustomerProfile",
+    "lineStart": 18,
+    "lineEnd": 32,
+    "changeStatus": "UNASSESSABLE"
+  },
+  "standardsAnalysis": {
+    "profile": "classic-asp-team",
+    "blockingFindings": 0,
+    "findings": [
+      {
+        "severity": "HIGH",
+        "category": "security",
+        "title": "Unsafe React or DOM HTML sink",
+        "description": "Dynamic HTML may allow XSS.",
+        "file": "src/components/CustomerProfile.tsx",
+        "line": 6,
+        "recommendation": "Avoid dangerouslySetInnerHTML or sanitize with a trusted library.",
+        "source": "static",
+        "confidence": null
+      }
+    ]
+  },
+  "reviewFindings": [],
+  "llmUsage": {
+    "provider": "gemini",
+    "model": "gemini-3.6-flash",
+    "promptTokens": 2310,
+    "completionTokens": 0,
+    "totalTokens": 0,
+    "usageAvailable": false,
+    "source": "estimated"
+  },
+  "llmProviderError": "Gemini server busy",
+  "llmAnalysis": {
+    "provider": "gemini",
+    "model": "gemini-3.6-flash",
+    "executed": false,
+    "summary": "",
+    "confidence": 0,
+    "reasoning": [
+      "1 deterministic standards finding(s) were analyzed.",
+      "Review incomplete: Gemini server busy."
+    ],
+    "findings": []
+  },
+  "readyForMerge": false,
+  "finalDecisionReason": "Review incomplete: Gemini server busy."
+}

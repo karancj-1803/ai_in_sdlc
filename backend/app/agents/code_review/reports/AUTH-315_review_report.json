@@ -1,0 +1,77 @@
+{
+  "ticketId": "AUTH-315",
+  "overallResult": "FAIL",
+  "confidence": {
+    "score": 90,
+    "reasoning": [
+      "The developed code correctly addresses the missing signing key by using jsonwebtoken to sign service tokens with RS256, but includes a hardcoded private key literal which represents a security finding."
+    ]
+  },
+  "summary": "The developed code correctly addresses the missing signing key by using jsonwebtoken to sign service tokens with RS256, but includes a hardcoded private key literal which represents a security finding.",
+  "ticketAlignment": {
+    "issueAddressed": true,
+    "rootCauseResolved": true,
+    "acceptanceCriteriaProvided": false
+  },
+  "changedRegion": {
+    "file": "backend/src/auth/tokenService.js",
+    "extension": ".js",
+    "function": "signServiceToken",
+    "lineStart": 12,
+    "lineEnd": 24,
+    "changeStatus": "INCORRECT"
+  },
+  "standardsAnalysis": {
+    "profile": "classic-asp-team",
+    "blockingFindings": 0,
+    "findings": []
+  },
+  "reviewFindings": [
+    {
+      "severity": "CRITICAL",
+      "category": "security",
+      "title": "Hardcoded Private Key / Secret",
+      "description": "The private signing key is hardcoded directly into the source code at line 3 (`const signingKey = \"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC9TESTKEY\\n-----END PRIVATE KEY-----\";`), leading to potential credential exposure in version control and build artifacts.",
+      "file": "backend/src/auth/tokenService.js",
+      "line": 3,
+      "recommendation": "Load the signing key securely from environment variables (e.g., process.env.SIGNING_KEY) or a secure secrets manager rather than hardcoding it.",
+      "source": "llm",
+      "confidence": 0.99
+    }
+  ],
+  "llmUsage": {
+    "provider": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "promptTokens": 2126,
+    "completionTokens": 277,
+    "totalTokens": 2403,
+    "usageAvailable": true,
+    "source": "provider"
+  },
+  "llmProviderError": "",
+  "llmAnalysis": {
+    "provider": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "executed": true,
+    "summary": "The developed code correctly addresses the missing signing key by using jsonwebtoken to sign service tokens with RS256, but includes a hardcoded private key literal which represents a security finding.",
+    "confidence": 90,
+    "reasoning": [
+      "The developed code correctly addresses the missing signing key by using jsonwebtoken to sign service tokens with RS256, but includes a hardcoded private key literal which represents a security finding."
+    ],
+    "findings": [
+      {
+        "severity": "CRITICAL",
+        "category": "security",
+        "title": "Hardcoded Private Key / Secret",
+        "description": "The private signing key is hardcoded directly into the source code at line 3 (`const signingKey = \"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC9TESTKEY\\n-----END PRIVATE KEY-----\";`), leading to potential credential exposure in version control and build artifacts.",
+        "file": "backend/src/auth/tokenService.js",
+        "line": 3,
+        "recommendation": "Load the signing key securely from environment variables (e.g., process.env.SIGNING_KEY) or a secure secrets manager rather than hardcoding it.",
+        "source": "llm",
+        "confidence": 0.99
+      }
+    ]
+  },
+  "readyForMerge": false,
+  "finalDecisionReason": "Fail: critical LLM security finding - Hardcoded Private Key / Secret. The private signing key is hardcoded directly into the source code at line 3 (`const signingKey = \"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC9TESTKEY\\n-----END PRIVATE KEY-----\";`), leading to potential credential exposure in version control and build artifacts."
+}

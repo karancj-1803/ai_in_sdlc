@@ -1,0 +1,5 @@
+import AdminLayout from '../components/AdminLayout.jsx'
+
+export default function AdminDashboard() {
+  return <AdminLayout><div className="page-heading"><div><p className="eyebrow">Operations overview</p><h1>Good morning, Aarav</h1></div><button className="primary-button">Create flight</button></div><section className="metric-grid">{[['12','Flights today'],['284','Bookings'],['₹8.4L','Revenue'],['96%','On-time rate']].map(([value,label]) => <article className="metric-card" key={label}><strong>{value}</strong><span>{label}</span></article>)}</section><section className="admin-grid"><article className="panel"><h3>Today’s departures</h3>{['SW 101 — Mumbai → Delhi','IW 204 — Bengaluru → Mumbai','AS 318 — Mumbai → Goa'].map(item => <div className="panel-row" key={item}><span>{item}</span><strong>On Time</strong></div>)}</article><article className="panel"><h3>Revenue overview</h3><div className="chart-bars"><span style={{height:'45%'}} /><span style={{height:'62%'}} /><span style={{height:'38%'}} /><span style={{height:'78%'}} /><span style={{height:'68%'}} /><span style={{height:'92%'}} /></div></article></section></AdminLayout>
+}

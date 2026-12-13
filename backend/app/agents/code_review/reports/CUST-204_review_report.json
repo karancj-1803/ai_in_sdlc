@@ -1,0 +1,65 @@
+{
+  "ticketId": "CUST-204",
+  "overallResult": "FAIL",
+  "confidence": {
+    "score": 60,
+    "reasoning": [
+      "1 deterministic standards finding(s) were analyzed.",
+      "The developed code reads the customer name from Request.QueryString, but the ticket specifies that the name originates from a confirmation form submission. Because the form markup and HTTP submission method (GET vs. POST) are absent from the provided context, the evidence is insufficient to determine whether Request.QueryString is correct."
+    ]
+  },
+  "summary": "The developed code reads the customer name from Request.QueryString, but the ticket specifies that the name originates from a confirmation form submission. Because the form markup and HTTP submission method (GET vs. POST) are absent from the provided context, the evidence is insufficient to determine whether Request.QueryString is correct.",
+  "ticketAlignment": {
+    "issueAddressed": false,
+    "rootCauseResolved": false,
+    "acceptanceCriteriaProvided": false
+  },
+  "changedRegion": {
+    "file": "pages/customer-confirmation.asp",
+    "extension": ".asp",
+    "function": "RenderConfirmation",
+    "lineStart": 18,
+    "lineEnd": 24,
+    "changeStatus": "UNASSESSABLE"
+  },
+  "standardsAnalysis": {
+    "profile": "classic-asp-team",
+    "blockingFindings": 0,
+    "findings": [
+      {
+        "severity": "HIGH",
+        "category": "security",
+        "title": "Potential Reflected XSS",
+        "description": "Untrusted ASP input reaches an output or HTML sink without a recognized encoding or sanitization call.",
+        "file": "pages/customer-confirmation.asp",
+        "line": 5,
+        "recommendation": "HTML-encode output at the sink and validate input before rendering.",
+        "source": "static"
+      }
+    ]
+  },
+  "reviewFindings": [
+    {
+      "severity": "MEDIUM",
+      "category": "general",
+      "title": "Form submission method cannot be verified from context",
+      "description": "The fix retrieves 'name' exclusively from Request.QueryString. If the confirmation form posts data via HTTP POST, the value will not be present in QueryString, leaving the customer name empty. Without the form implementation or specification of the submission method in the supplied context, correctness cannot be confirmed.",
+      "file": "pages/customer-confirmation.asp",
+      "line": 2,
+      "recommendation": "Verify whether the confirmation form submits via GET or POST, or retrieve the parameter using Request(\"name\") / Request.Form(\"name\") to ensure submitted form values are captured.",
+      "source": "llm"
+    }
+  ],
+  "llmUsage": {
+    "provider": "gemini",
+    "model": "gemini-3.7-flash",
+    "promptTokens": 1076,
+    "completionTokens": 273,
+    "totalTokens": 9404,
+    "usageAvailable": true,
+    "source": "provider"
+  },
+  "llmProviderError": "",
+  "readyForMerge": false,
+  "finalDecisionReason": "Fail: the modified code does not address the ticket issue."
+}

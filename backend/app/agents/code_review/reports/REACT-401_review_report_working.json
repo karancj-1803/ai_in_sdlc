@@ -1,0 +1,54 @@
+{
+  "ticketId": "REACT-401",
+  "overallResult": "FAIL",
+  "confidence": {
+    "score": 95,
+    "reasoning": [
+      "1 deterministic standards finding(s) were analyzed.",
+      "The developed code uses dangerouslySetInnerHTML to render the customer display name instead of standard React text node interpolation. This violates the ticket requirement to render the display name safely as regular text."
+    ]
+  },
+  "summary": "The developed code uses dangerouslySetInnerHTML to render the customer display name instead of standard React text node interpolation. This violates the ticket requirement to render the display name safely as regular text.",
+  "ticketAlignment": {
+    "issueAddressed": false,
+    "rootCauseResolved": false,
+    "acceptanceCriteriaProvided": false
+  },
+  "changedRegion": {
+    "file": "src/components/CustomerProfile.tsx",
+    "extension": ".tsx",
+    "function": "CustomerProfile",
+    "lineStart": 18,
+    "lineEnd": 32,
+    "changeStatus": "INCORRECT"
+  },
+  "standardsAnalysis": {
+    "profile": "classic-asp-team",
+    "blockingFindings": 0,
+    "findings": [
+      {
+        "severity": "HIGH",
+        "category": "security",
+        "title": "Unsafe React or DOM HTML sink",
+        "description": "Dynamic HTML may allow XSS.",
+        "file": "src/components/CustomerProfile.tsx",
+        "line": 6,
+        "recommendation": "Avoid dangerouslySetInnerHTML or sanitize with a trusted library.",
+        "source": "static"
+      }
+    ]
+  },
+  "reviewFindings": [],
+  "llmUsage": {
+    "provider": "gemini",
+    "model": "gemini-3.6-flash",
+    "promptTokens": 2120,
+    "completionTokens": 89,
+    "totalTokens": 3462,
+    "usageAvailable": true,
+    "source": "provider"
+  },
+  "llmProviderError": "",
+  "readyForMerge": false,
+  "finalDecisionReason": "Fail: the modified code does not address the ticket issue."
+}

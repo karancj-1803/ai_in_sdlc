@@ -56,3 +56,12 @@ class AgentState(TypedDict, total=False):
     human_decision: Annotated[Optional[str], take_latest_step]
     approval_next: Annotated[Optional[str], take_latest_step]
     error: Annotated[Optional[str], take_latest_step]
+
+    # Code Review input selection fields (state is the upstream workflow default)
+    code_review_input_mode: str
+    code_review_repository_path: str
+    code_review_codebase_folder: str
+    code_review_base_branch: str
+    code_review_source_branch: str
+    code_review_ticket_json: Optional[Dict[str, Any] | str]
+    code_review_json_report: Optional[Dict[str, Any] | str]

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -59,6 +59,11 @@ class ChangedRegion(BaseModel):
     line_end: int = Field(default=0, ge=0, alias="lineEnd")
     before_code: str = Field(default="", validation_alias=AliasChoices("before_code", "beforeCode", "Before_code", "BeforeCode"))
     after_code: str = Field(default="", validation_alias=AliasChoices("after_code", "afterCode", "Developed_code", "DevelopedCode"))
+    patch: str = ""
+    git_status: str = Field(default="", validation_alias=AliasChoices("git_status", "gitStatus", "status"))
+    additions: int = Field(default=0, ge=0)
+    deletions: int = Field(default=0, ge=0)
+    binary: bool = False
 
     @model_validator(mode="after")
     def validate_lines(self) -> "ChangedRegion":
@@ -72,6 +77,7 @@ class ReviewInput(BaseModel):
 
     ticket: TicketDetails = Field(default_factory=TicketDetails)
     changed_region: ChangedRegion = Field(default_factory=ChangedRegion, alias="changedRegion")
+    changed_regions: list[ChangedRegion] = Field(default_factory=list, alias="changedRegions")
     coding_standards_profile: str = Field(default="classic-asp-team", alias="codingStandardsProfile")
 
     root_cause: RootCauseDetails = Field(default_factory=RootCauseDetails, validation_alias=AliasChoices("root_cause", "rootCause"))
@@ -80,6 +86,12 @@ class ReviewInput(BaseModel):
     minimum_safe_change: str = Field(default="", validation_alias=AliasChoices("minimum_safe_change", "minimumSafeChange"))
     alternative_fix_strategies: list[str] = Field(default_factory=list, validation_alias=AliasChoices("alternative_fix_strategies", "alternativeFixStrategies"))
     potential_risks: list[str] = Field(default_factory=list, validation_alias=AliasChoices("potential_risks", "potentialRisks"))
+    verification_plan: dict[str, Any] = Field(default_factory=dict, validation_alias=AliasChoices("verification_plan", "verificationPlan"))
+    impact_analysis: dict[str, Any] = Field(default_factory=dict, validation_alias=AliasChoices("impact_analysis", "impactAnalysis"))
+    documentation_insights: dict[str, Any] = Field(default_factory=dict, validation_alias=AliasChoices("documentation_insights", "documentationInsights"))
+    evidence_analysis: dict[str, Any] = Field(default_factory=dict, validation_alias=AliasChoices("evidence_analysis", "evidenceAnalysis"))
+    remaining_fixes: list[dict[str, Any]] = Field(default_factory=list, validation_alias=AliasChoices("remaining_fixes", "remainingFixes"))
+    patch_applied: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -184,11 +196,24 @@ class ReviewInput(BaseModel):
             region["after_code"] = region.pop("afterCode", normalized.get("after_code", normalized.get("afterCode", normalized.get("Developed_code", normalized.get("DevelopedCode", "")))))
         normalized["changedRegion"] = region
 
+        if isinstance(normalized.get("changedRegions"), list):
+            if normalized["changedRegions"] and not region:
+                normalized["changedRegion"] = normalized["changedRegions"][0]
+
         return normalized
+
+    @model_validator(mode="after")
+    def synchronize_changed_regions(self) -> "ReviewInput":
+        if self.changed_regions:
+            if not self.changed_region.file:
+                self.changed_region = self.changed_regions[0]
+        elif self.changed_region.file or self.changed_region.before_code or self.changed_region.after_code:
+            self.changed_regions = [self.changed_region]
+        return self
 
 
 class Finding(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     severity: Severity
     category: Literal["security", "coding-standard", "syntax", "validation", "database", "repository-standard", "general"]
@@ -198,6 +223,7 @@ class Finding(BaseModel):
     line: int | None = None
     recommendation: str | None = None
     source: Literal["static", "llm"] = "static"
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class Confidence(BaseModel):
@@ -224,6 +250,20 @@ class ChangedRegionResult(BaseModel):
     change_status: str = Field(alias="changeStatus")
 
 
+class FileReviewResult(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    file: str
+    extension: str
+    function: str
+    line_start: int = Field(default=0, alias="lineStart")
+    line_end: int = Field(default=0, alias="lineEnd")
+    overall_result: OverallResult = Field(alias="overallResult")
+    change_status: str = Field(alias="changeStatus")
+    blocking_findings: int = Field(default=0, alias="blockingFindings")
+    findings: list[Finding] = Field(default_factory=list)
+
+
 class StandardsAnalysis(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -244,6 +284,18 @@ class LLMUsage(BaseModel):
     source: Literal["provider", "estimated", "unavailable"] = "unavailable"
 
 
+class LLMAnalysis(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    provider: str = "gemini"
+    model: str = ""
+    executed: bool = False
+    summary: str = ""
+    confidence: int = Field(default=0, ge=0, le=100)
+    reasoning: list[str] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
+
+
 class ReviewReport(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -257,8 +309,21 @@ class ReviewReport(BaseModel):
     review_findings: list[Finding] = Field(default_factory=list, alias="reviewFindings")
     llm_usage: LLMUsage = Field(alias="llmUsage")
     llm_provider_error: str = Field(default="", alias="llmProviderError")
+    llm_analysis: LLMAnalysis = Field(default_factory=LLMAnalysis, alias="llmAnalysis")
     ready_for_merge: bool = Field(alias="readyForMerge")
     final_decision_reason: str = Field(alias="finalDecisionReason")
+    changed_regions: list[FileReviewResult] = Field(default_factory=list, alias="changedRegions")
+
+
+class LLMFileVerdict(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    file: str
+    issue_addressed: bool = Field(alias="issueAddressed")
+    root_cause_resolved: bool = Field(alias="rootCauseResolved")
+    change_status: Literal["CORRECT", "INCORRECT", "PARTIAL", "UNASSESSABLE"] = Field(alias="changeStatus")
+    confidence: int = Field(default=0, ge=0, le=100)
+    summary: str = ""
 
 
 class LLMReviewResult(BaseModel):
@@ -269,4 +334,5 @@ class LLMReviewResult(BaseModel):
     change_status: Literal["CORRECT", "INCORRECT", "PARTIAL", "UNASSESSABLE"] = Field(alias="changeStatus")
     confidence: int = Field(ge=0, le=100)
     summary: str = ""
-    findings: list[dict] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
+    file_verdicts: list[LLMFileVerdict] = Field(default_factory=list, alias="fileVerdicts")

@@ -1,22 +1,17 @@
+import sys
 from pathlib import Path
-import os
 
 from google import genai
 
-
 project_root = Path(__file__).resolve().parents[1]
-env_path = project_root / ".env"
+package_src = project_root / "src"
+if str(package_src) not in sys.path:
+    sys.path.insert(0, str(package_src))
 
-if env_path.exists():
-    for line in env_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+from code_review_agent.config import get_gemini_config
 
-api_key = os.getenv("GEMINI_API_KEY", "")
-model = os.getenv("GEMINI_MODEL", "gemini-3.7-flash")
+
+api_key, model = get_gemini_config()
 
 if not api_key:
     print("FAIL: GEMINI_API_KEY is not configured")

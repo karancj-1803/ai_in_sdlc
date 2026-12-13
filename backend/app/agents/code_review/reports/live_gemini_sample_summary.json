@@ -1,0 +1,38 @@
+{
+  "mode": "LIVE_GEMINI_ONE_REQUEST_PER_SAMPLE",
+  "retryPolicy": "disabled",
+  "models": "from code-review environment configuration",
+  "stoppedAfterProviderError": true,
+  "results": [
+    {
+      "sample": "path-traversal-sample-input.json",
+      "status": "PROVIDER_UNAVAILABLE",
+      "exitCode": 0,
+      "ticketId": "DOC-510",
+      "reportFile": "C:\\AI_in_SDLC_project\\ai_in_sdlc\\backend\\app\\agents\\code_review\\reports\\DOC-510_review_report.json",
+      "llmUsage": {
+        "provider": "gemini",
+        "model": "gemini-3.5-flash",
+        "promptTokens": 2293,
+        "completionTokens": 0,
+        "totalTokens": 0,
+        "usageAvailable": false,
+        "source": "estimated"
+      },
+      "llmAnalysis": {
+        "provider": "gemini",
+        "model": "gemini-3.5-flash",
+        "executed": false,
+        "summary": "",
+        "confidence": 0,
+        "reasoning": [
+          "Review incomplete: Gemini server busy."
+        ],
+        "findings": []
+      },
+      "llmProviderError": "Gemini server busy",
+      "stdoutError": "",
+      "stderrError": "Report saved to: C:\\AI_in_SDLC_project\\ai_in_sdlc\\backend\\app\\agents\\code_review\\reports\\DOC-510_review_report.json"
+    }
+  ]
+}

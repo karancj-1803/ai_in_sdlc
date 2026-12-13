@@ -4,7 +4,10 @@ import json
 import os
 import re
 import time
-from typing import Any
+from typing import Any, Type
+
+from code_review_agent.config import DEFAULT_GEMINI_MODEL, get_gemini_config
+from pydantic import BaseModel
 
 
 class GeminiProviderError(RuntimeError):
@@ -14,17 +17,29 @@ class GeminiProviderError(RuntimeError):
 class GeminiProvider:
     name = "gemini"
 
-    def __init__(self, api_key: str, model: str = "gemini-3.7-flash") -> None:
-        if not api_key:
+    def __init__(
+        self,
+        api_key: str = "",
+        model: str = "",
+        response_schema: Type[BaseModel] | None = None,
+    ) -> None:
+        resolved_api_key, resolved_model = get_gemini_config(api_key or None, model or None)
+        if not resolved_api_key:
             raise GeminiProviderError("GEMINI_API_KEY is required")
-        self.api_key = api_key
-        self.model = model
+        self.api_key = resolved_api_key
+        self.model = resolved_model or DEFAULT_GEMINI_MODEL
+        self.response_schema = response_schema
+        self.raw_response = ""
+        self.raw_error = ""
 
     def generate(self, system_prompt: str, user_prompt: str) -> tuple[dict[str, Any], dict[str, Any], str]:
+        self.raw_response = ""
+        self.raw_error = ""
         try:
             from google import genai
             from google.genai import types
         except ImportError as exc:
+            self.raw_error = str(exc)
             raise GeminiProviderError("The google-genai package is not installed") from exc
 
         max_retries = self._int_env("CODE_REVIEW_LLM_MAX_RETRIES", 5)
@@ -40,18 +55,22 @@ class GeminiProvider:
                 try:
                     for attempt in range(max_retries + 1):
                         try:
+                            config_kwargs = {
+                                "http_options": types.HttpOptions(
+                                    timeout=60000,
+                                    retry_options=types.HttpRetryOptions(attempts=1),
+                                ),
+                                "system_instruction": system_prompt,
+                                "temperature": 0.1,
+                                "response_mime_type": "application/json",
+                            }
+                            if self.response_schema is not None:
+                                config_kwargs["response_schema"] = self.response_schema
+
                             response = client.models.generate_content(
                                 model=model,
                                 contents=user_prompt,
-                                config=types.GenerateContentConfig(
-                                    httpOptions=types.HttpOptions(
-                                        timeout=60000,
-                                        retryOptions=types.HttpRetryOptions(attempts=1),
-                                    ),
-                                    system_instruction=system_prompt,
-                                    temperature=0.1,
-                                    response_mime_type="application/json",
-                                ),
+                                config=types.GenerateContentConfig(**config_kwargs),
                             )
                             break
                         except Exception as exc:
@@ -66,9 +85,11 @@ class GeminiProvider:
         except GeminiProviderError:
             raise
         except Exception as exc:
+            self.raw_error = str(exc)
             raise GeminiProviderError(self._sanitize_error(exc)) from exc
 
         text = getattr(response, "text", "") or ""
+        self.raw_response = text
         parsed = self._parse_json(text)
         usage = getattr(response, "usage_metadata", None)
         usage_data = {
