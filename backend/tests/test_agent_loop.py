@@ -13,6 +13,11 @@ DONE = submit(location("first.js", 1, 5), location("first.js", 1, 5))
 TICKET = {"summary": "total is wrong"}
 
 
+@pytest.fixture(autouse=True)
+def no_model_retries(monkeypatch):
+    monkeypatch.setenv("LLM_MAX_RETRIES", "0")
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     root = tmp_path / "Proj"
@@ -307,3 +312,12 @@ def test_merged_evidence_keeps_each_explanation_once(index):
 def test_separate_evidence_stays_separate(index):
     ev = _evidence(index, (3, 5), (20, 22))
     assert [(e["start_line"], e["end_line"]) for e in ev] == [(3, 5), (20, 22)]
+
+
+def test_a_busy_model_is_asked_again(index, monkeypatch):
+    monkeypatch.setenv("LLM_MAX_RETRIES", "2")
+    monkeypatch.setenv("LLM_RETRY_BACKOFF_SECONDS", "0")
+    llm = Scripted(read("first.js"), RuntimeError("429 rate limit"), DONE)
+    result = investigate(TICKET, index, llm)
+    assert result["status"] == "probable" and result["errors"] == []
+    assert result["model_calls"] == 2  # the refused request is not counted as an answer

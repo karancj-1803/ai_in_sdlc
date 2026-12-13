@@ -816,3 +816,110 @@ class RejectedAnalysisEditTests(unittest.TestCase):
         self.assertEqual(out["code_patch"]["validation"]["source"], "analysis_fixes_fallback")
         [left] = out["code_patch"]["remaining_fixes"]
         self.assertIn("also reset", left["problem"])
+
+
+class MultiFileAndPromptTests(unittest.TestCase):
+    """What the model is told, and which files are patched, for a bug spread over several files."""
+
+    def setUp(self):
+        self.agent = CodingAgent()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name)
+        (self.repo / "form.js").write_text("send(title, null)\n", encoding="utf-8")
+        (self.repo / "app.js").write_text("const task = { deadline: due }\n", encoding="utf-8")
+        (self.repo / "list.js").write_text("late = due > today\n", encoding="utf-8")
+        self.prompts = {}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _state(self, fixed=("form.js", "app.js")):
+        fixes = {
+            "form.js": {"file": "form.js", "start_line": 1, "end_line": 1, "old_code": "send(title, null)",
+                        "new_code": "send(title, due)", "why": "date is dropped"},
+            "app.js": {"file": "app.js", "start_line": 1, "end_line": 1,
+                       "old_code": "const task = { deadline: due }", "new_code": "const task = { dueDate: due }",
+                       "why": "the list reads dueDate"},
+        }
+        return {
+            "jira_raw_data": {"Summary": "Late tasks", "Description": "Overdue tasks are not red."},
+            "code_analysis_report": {
+                "ticket_id": "T-1", "repo_root": str(self.repo), "code_change_required": True,
+                "problem_summary": "Due dates are lost",
+                "root_cause": {"reason": "three separate mistakes", "file": "form.js", "line_range": "1-1"},
+                "single_problem_file": {"file": "form.js", "line_range": "1-1"},
+                "likely_files": [{"file": name, "line_range": "1-1", "reason": f"look at {name}"}
+                                 for name in ("form.js", "app.js", "list.js")],
+                "fixes": [fixes[name] for name in fixed],
+            },
+        }
+
+    def _run(self, answers, state):
+        def generate(**kwargs):
+            name = kwargs["target_file"].name
+            self.prompts[name] = kwargs["patch_prompt"]
+            if answers[name] is None:
+                return PatchProposal(summary="no change", risk="low", changes=[])
+            old, new = answers[name]
+            return PatchProposal(summary=name, risk="low",
+                                 changes=[PatchChange(operation="replace", old_code=old, new_code=new)])
+        with patch.object(self.agent, "generate_patch", side_effect=generate):
+            return self.agent.execute(state)
+
+    ANSWERS = {"form.js": ("send(title, null)", "send(title, due)"),
+               "app.js": ("const task = { deadline: due }", "const task = { dueDate: due }"),
+               "list.js": ("late = due > today", "late = due < today")}
+
+    def _patched(self, out):
+        return sorted(Path(f["file_path"]).name for f in out["code_patch"]["patched_files"])
+
+    def test_the_model_is_told_the_ticket_and_the_root_cause(self):
+        self._run(self.ANSWERS, self._state())
+        prompt = self.prompts["form.js"]
+        for text in ("Overdue tasks are not red.", "Due dates are lost", "three separate mistakes",
+                     "look at form.js"):
+            self.assertIn(text, prompt)
+        self.assertNotIn(": null\n", prompt)
+
+    def test_an_evidence_file_without_a_suggested_edit_is_still_patched(self):
+        out = self._run(self.ANSWERS, self._state())
+        self.assertEqual(self._patched(out), ["app.js", "form.js", "list.js"])
+
+    def test_every_evidence_file_is_patched_when_analysis_suggested_no_edit(self):
+        out = self._run(self.ANSWERS, self._state(fixed=()))
+        self.assertEqual(self._patched(out), ["app.js", "form.js", "list.js"])
+
+    def test_an_evidence_only_file_that_needs_no_change_is_reported_not_patched(self):
+        out = self._run({**self.ANSWERS, "list.js": None}, self._state())
+        self.assertEqual(self._patched(out), ["app.js", "form.js"])
+        [left] = out["code_patch"]["remaining_fixes"]
+        self.assertEqual(left["file"], "list.js")
+        self.assertIn("no change needed", left["problem"])
+
+    def test_each_file_is_told_about_the_changes_in_the_others(self):
+        self._run(self.ANSWERS, self._state())
+        self.assertIn("const task = { dueDate: due }", self.prompts["form.js"])  # still to come
+        self.assertIn("send(title, due)", self.prompts["list.js"])               # already made
+
+
+class VBScriptHandlingTests(unittest.TestCase):
+    def setUp(self):
+        self.agent = CodingAgent()
+
+    def test_modifiers_and_one_line_ifs_are_not_a_mismatch(self):
+        code = ("Public Function A()\n  If x Then y = 1\n  If x _\n     And z Then\n    y = 2\n"
+                "  End If ' done\nEnd Function\nPrivate Sub B\nEnd Sub\n")
+        self.assertEqual(self.agent.validate_vbscript_structure_text(code)["warnings"], [])
+
+    def test_only_a_mismatch_the_patch_adds_is_reported(self):
+        odd = "Sub A\n  If x Then\n  y = 1\nEnd Sub\n"
+        same = self.agent.validate_structure(Path("a.asp"), odd, odd.replace("y = 1", "y = 2"))
+        self.assertEqual(same["warnings"], [])
+        worse = self.agent.validate_structure(Path("a.asp"), odd, odd.replace("End Sub\n", ""))
+        self.assertEqual(len(worse["warnings"]), 1)
+        self.assertIn("Sub", worse["warnings"][0])
+
+    def test_the_function_containing_the_lines_is_found_not_the_first_one(self):
+        lines = ["Function A()", "  A = 1", "End Function", "Public Sub B", "  x = 1", "End Sub"]
+        out = self.agent.expand_to_function(lines, 5, 5, language=self.agent.language_of("a.asp"))
+        self.assertEqual(out, lines[3:6])

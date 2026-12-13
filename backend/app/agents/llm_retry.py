@@ -44,18 +44,20 @@ def call_with_retry(
     label: str,
     prefix: str = "",
     fallback_env: str = "",
+    use_fallback: bool = True,
 ) -> Any:
     """Run call(model_override); model_override is None for the main model, then the backup model's name.
 
     Only transient errors are retried. Any other error, or the last failure, is raised unchanged.
     prefix: an agent's own setting names (for example "STP_LLM_" reads STP_LLM_MAX_RETRIES first).
     fallback_env: an agent's own backup-model variable, read before LLM_FALLBACK_MODEL.
+    use_fallback: False for a caller whose call() cannot change the model.
     """
     max_retries = _setting(prefix, "MAX_RETRIES", 5)
     backoff = _setting(prefix, "RETRY_BACKOFF_SECONDS", 3)
     max_backoff = _setting(prefix, "MAX_RETRY_BACKOFF_SECONDS", 60)
     fallback = (env_str(fallback_env, "").strip() if fallback_env else "") or env_str("LLM_FALLBACK_MODEL", "").strip()
-    models: list[Optional[str]] = [None] + ([fallback] if fallback else [])
+    models: list[Optional[str]] = [None] + ([fallback] if fallback and use_fallback else [])
 
     for index, model in enumerate(models):
         attempt = 0

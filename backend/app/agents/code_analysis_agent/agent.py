@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from pydantic import ValidationError
 
+from ..llm_retry import call_with_retry
 from .llm import LLMConfigError, build_llm, response_text
 from .prompts import (NO_FIX_RULE, SYSTEM_PROMPT, TOOLS, Findings,
                       repository_map, ticket_message)
@@ -438,7 +439,7 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
             messages.append(HumanMessage(content=BUDGET_NOTE))
         _trim_history(messages)
         try:
-            response = model.invoke(messages)
+            response = call_with_retry(lambda _: model.invoke(messages), "CodeAnalysis", use_fallback=False)
         except Exception as exc:  # noqa: BLE001
             failure = f"LLM call failed: {exc}"
             errors.append(failure)

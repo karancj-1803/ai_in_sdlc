@@ -11,6 +11,11 @@ from app.graph.workflow import route_after_code_analysis
 from fake_llm import Scripted, location, read, submit as final
 
 
+@pytest.fixture(autouse=True)
+def no_model_retries(monkeypatch):
+    monkeypatch.setenv("LLM_MAX_RETRIES", "0")
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     root = tmp_path / "Proj"

@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field, ValidationError
 
+from ..llm_retry import call_with_retry
 from .llm import response_text
 from .prompts import _tool
 
@@ -20,7 +21,7 @@ log = logging.getLogger("code_analysis_agent")
 
 CONTEXT_LINES = 10
 MAX_RANGE_LINES = 60
-MAX_RANGES = 6
+MAX_RANGES = 12
 
 REVIEW_PROMPT = """You are a sceptical reviewer. Another engineer claims to have found the cause of a bug ticket and proposes edits. Try to prove them wrong, using only the ticket and the code below.
 
@@ -49,8 +50,10 @@ def _cited_code(tools: Any, result: Dict[str, Any]) -> str:
     ranges: List[tuple] = []
     for item in (result.get("evidence") or []) + (result.get("fixes") or []):
         ranges.append((item["file"], item["start_line"], item["end_line"]))
+    # one range of every file first, so many citations of one file cannot hide another
+    firsts = list({item[0]: item for item in reversed(ranges)}.values())[::-1]
     seen, parts = set(), []
-    for file, start, end in ranges:
+    for file, start, end in firsts + ranges:
         if (file, start, end) in seen or len(parts) >= MAX_RANGES:
             continue
         seen.add((file, start, end))
@@ -95,8 +98,9 @@ def review_findings(llm: Any, ticket_text: str, result: Dict[str, Any],
     """(review, response). review = {verdict, reasons}; response is the model reply, for token counts."""
     try:
         model = llm.bind_tools([REVIEW_TOOL])
-        response = model.invoke([SystemMessage(content=REVIEW_PROMPT),
-                                 HumanMessage(content=review_message(ticket_text, result, tools))])
+        messages = [SystemMessage(content=REVIEW_PROMPT),
+                    HumanMessage(content=review_message(ticket_text, result, tools))]
+        response = call_with_retry(lambda _: model.invoke(messages), "CodeAnalysisReview", use_fallback=False)
     except Exception as exc:  # noqa: BLE001 - the run goes on without a review
         log.warning("Reviewer call failed: %s", exc)
         return {"verdict": "unsure", "reasons": [f"Reviewer unavailable: {exc}"]}, None

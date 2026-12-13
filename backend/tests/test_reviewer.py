@@ -10,6 +10,11 @@ TICKET = {"summary": "total is wrong"}
 HERE = location("first.js", 1, 5)
 
 
+@pytest.fixture(autouse=True)
+def no_model_retries(monkeypatch):
+    monkeypatch.setenv("LLM_MAX_RETRIES", "0")
+
+
 def verdict(kind, *reasons):
     return call("submit_review", verdict=kind, reasons=list(reasons))
 
@@ -112,3 +117,17 @@ def test_no_defect_answers_are_not_reviewed(index):
 def test_reviewer_tokens_are_counted(index):
     result, _, _ = run(index, finding(), verdict("supported"))
     assert result["review_calls"] == 1 and result["token_usage"]["total"] > 0
+
+
+def test_the_reviewer_sees_every_cited_file(tmp_path):
+    from app.agents.code_analysis_agent.repo_tools import RepoTools
+    from app.agents.code_analysis_agent.reviewer import _cited_code
+
+    names = [f"f{n}.js" for n in range(9)]
+    for name in names:
+        (tmp_path / name).write_text("".join(f"// {name} line {n}\n" for n in range(1, 90)), encoding="utf-8")
+    # one file cited many times must not crowd the others out
+    spans = [("f0.js", n, n) for n in range(1, 80, 12)] + [(name, 1, 2) for name in names[1:]]
+    result = {"evidence": [{"file": f, "start_line": s, "end_line": e} for f, s, e in spans], "fixes": []}
+    shown = _cited_code(RepoTools(tmp_path), result)
+    assert all(f"--- {name} lines" in shown for name in names)
