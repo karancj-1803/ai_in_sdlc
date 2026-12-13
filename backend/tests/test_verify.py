@@ -36,6 +36,19 @@ def test_old_code_outside_the_cited_range_rejected(root):
     assert verify_fix(root, fix(start=5, end=6, old="    return sum(items)"))
 
 
+def test_a_range_that_ends_too_early_still_finds_the_block(root):
+    """Models often cite a block one or two lines short; the text itself settles where it ends."""
+    block = "def total(items):\n    return sum(items)"
+    valid, problems = check_fixes(RepoTools(root), [fix(start=1, end=1, old=block, new=block + " or 0")],
+                                  require_read=False)
+    assert not problems and (valid[0]["start_line"], valid[0]["end_line"]) == (1, 2)
+
+
+def test_a_block_starting_after_the_cited_range_is_still_rejected(root):
+    block = "def other():\n    return 1"
+    assert verify_fix(root, fix(start=1, end=2, old=block, new="def other():\n    return 2"))
+
+
 def test_old_code_matching_twice_is_rejected(root):
     problems = verify_fix(root, fix("b.py", 1, 3, "x = 1", "x = 2"))
     assert problems and "more than once" in problems[0]

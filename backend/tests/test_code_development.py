@@ -793,6 +793,10 @@ class RejectedAnalysisEditTests(unittest.TestCase):
         self.assertEqual(out["code_patch"]["remaining_fixes"], [])
         self.assertIn("the list reads dueDate", self.prompts["app.js"])
 
+    def test_the_model_is_told_why_a_place_has_no_accepted_edit(self):
+        self._run({"form.js": self.FORM, "app.js": self.APP}, self._state())
+        self.assertIn("old_code not found in lines 1-1", self.prompts["app.js"])
+
     def test_a_place_the_model_cannot_patch_is_listed_for_the_reviewer(self):
         out = self._run({"form.js": self.FORM, "app.js": RuntimeError("no answer")}, self._state())
         [left] = out["code_patch"]["remaining_fixes"]

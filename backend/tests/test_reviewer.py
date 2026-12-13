@@ -38,9 +38,17 @@ def run(index, answer, *verdicts, **kwargs):
 def test_refuted_finding_is_not_confirmed(index):
     result, _, _ = run(index, finding(status="confirmed", confidence=99), verdict("refuted", "the lines are never run"))
     assert result["status"] == "inconclusive"
-    assert result["code_change_required"] is False and result["fixes"] == []
+    assert result["fixes"] == []
     assert result["review"]["verdict"] == "refuted"
     assert "never run" in " ".join(result["review"]["reasons"])
+
+
+def test_refuted_finding_still_needs_development(index):
+    """A disputed finding is not proof that the code is fine: the places go on, marked as unaccepted."""
+    result, _, _ = run(index, finding(status="confirmed"), verdict("refuted", "incomplete"))
+    assert result["code_change_required"] is True
+    [place] = result["rejected_fixes"]
+    assert place["file"] == "first.js" and "reviewer" in place["problem"]
 
 
 def test_refutation_reopens_the_investigation_once(index):

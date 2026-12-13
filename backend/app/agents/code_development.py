@@ -219,7 +219,7 @@ class CodingAgent:
             parts.append(f"Lines {fix.get('start_line')}-{fix.get('end_line')}: replace with\n{fix.get('new_code')}{why}")
         for place in unchecked:
             parts.append(f"Lines {place.get('start_line')}-{place.get('end_line')}: also has to change, but the "
-                         f"suggested edit did not match the file.\nWhy: {place.get('why')}\n"
+                         f"suggested edit was not accepted ({place.get('problem')}).\nWhy: {place.get('why')}\n"
                          f"Suggested code, check it against the file:\n{place.get('new_code', '')}")
         if not parts:
             problem = report.get("single_problem_file")

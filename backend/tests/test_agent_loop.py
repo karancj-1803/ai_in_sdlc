@@ -198,6 +198,22 @@ def test_a_rejected_fix_keeps_its_place_in_the_findings(index):
     [lost] = result["rejected_fixes"]
     assert (lost["file"], lost["start_line"], lost["end_line"]) == ("second.js", 3, 3)
     assert lost["why"] == "why" and "not found" in lost["problem"]
+    assert result["affected_files"] == ["first.js", "second.js"]
+
+
+def test_a_rejected_fix_keeps_the_result_from_being_confirmed(index):
+    answer = dict(call_chain=["total"], alternatives=[{"cause": "a", "why_rejected": "b"}],
+                  validation_steps=["run it"], status="confirmed")
+    here = location("first.js", 1, 5)
+    supported = call("submit_review", verdict="supported", reasons=["ok"])
+    whole = submit(here, here, **answer)
+    partial = submit(here, here, fixes=[fix("first.js", 1), fix("second.js", 3, old="// not in the file")],
+                     **answer)
+    reads = [read("first.js"), read("second.js")]
+    good = investigate(TICKET, index, Scripted(reads, whole), reviewer=Scripted(supported))
+    lost = investigate(TICKET, index, Scripted(reads, partial), reviewer=Scripted(supported))
+    assert lost["status"] == "probable" and lost["confidence"] < 85
+    assert lost["confidence"] < good["confidence"]
 
 
 def test_a_fix_that_changes_nothing_is_not_a_place_to_patch(index):

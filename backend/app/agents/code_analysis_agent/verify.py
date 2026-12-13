@@ -107,6 +107,9 @@ def check_fix(tools: RepoTools, fix: Dict[str, Any], require_read: bool = True) 
     wanted = _key(old.splitlines())
     window = _key(lines[start - 1:end])
     at = [i for i in range(len(window) - len(wanted) + 1) if window[i:i + len(wanted)] == wanted]
+    if not at:  # the range often ends early: a block that starts inside it may run past its end
+        window = _key(lines[start - 1:end + len(wanted) - 1])
+        at = [i for i in range(len(window) - len(wanted) + 1) if window[i:i + len(wanted)] == wanted]
     if not at:
         return out, [f"{rel}: old_code not found in lines {start}-{end}. "
                      "Copy it exactly from read_file output, without line numbers."]

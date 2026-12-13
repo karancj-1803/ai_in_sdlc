@@ -165,7 +165,9 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
         if fid and fid not in functions:
             functions.append(fid)
     files = [f for f in dict.fromkeys(tools.resolve(f) for f in _strs(answer.get("affected_files"))) if f]
-    for f in [primary.get("file")] + [e["file"] for e in evidence]:
+    # A place whose edit failed the check still has to change, so it counts as affected.
+    rejected = rejected_places(tools, answer.get("fixes") or []) if propose_fix else []
+    for f in [primary.get("file")] + [e["file"] for e in evidence] + [r["file"] for r in rejected]:
         if f and f not in files:
             files.append(f)
 
@@ -175,6 +177,8 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
     conf = _score(evidence=bool(evidence), primary=bool(primary), fixes=fixes, propose_fix=propose_fix,
                   chain=bool(chain), verdict=review["verdict"], read_anything=bool(tools.read_ranges),
                   no_defect=no_defect)
+    if rejected:  # some of the change is unchecked, so the finding cannot be "confirmed"
+        conf = min(conf, 84)
     # A located defect with no checked fix is still a finding: Code Development writes the fix, and the
     # fixes here are only a recommendation (and its fallback), so their absence does not demote the finding.
     refuted = review["verdict"] == "refuted" and claimed in ("confirmed", "probable")
@@ -261,6 +265,16 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
         root_cause = str(answer.get("root_cause") or "").strip()
         validation_steps = _strs(answer.get("validation_steps"))
 
+    # A refuted finding is disputed, not disproved: the code still has to change. No edit survives as
+    # checked, but every place is passed on so a change across several files is not cut down to one.
+    disputed = bool(refuted and primary and evidence and propose_fix)
+    accepted = status in ("confirmed", "probable")
+    if disputed:
+        rejected = [{"file": f["file"], "start_line": f["start_line"], "end_line": f["end_line"],
+                     "why": f.get("why", ""), "new_code": f.get("new_code", ""),
+                     "problem": "the independent reviewer did not accept the findings"}
+                    for f in fixes] + rejected
+
     return {
         "status": status,
         "confidence": conf,
@@ -278,14 +292,13 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
                    "affected_screens": _strs(impact.get("affected_screens")),
                    "notes": str(impact.get("notes") or "").strip()},
         "validation_steps": validation_steps,
-        "fixes": fixes if status in ("confirmed", "probable") else [],
+        "fixes": fixes if accepted else [],
         "fix_problems": fix_problems,
         # Places whose edit failed the check: Code Development still has to deal with them.
-        "rejected_fixes": (rejected_places(tools, answer.get("fixes") or [])
-                           if propose_fix and status in ("confirmed", "probable") else []),
+        "rejected_fixes": rejected if accepted or disputed else [],
         "review": {"verdict": review["verdict"], "reasons": list(review["reasons"])},
         # The problem is located and a change is needed; the fixes are optional recommendations.
-        "code_change_required": bool(propose_fix and primary and status in ("confirmed", "probable")),
+        "code_change_required": bool(propose_fix and primary and (accepted or disputed)),
         "investigation_checklist": investigation_checklist,
         "evidence_strength": evidence_strength,
     }

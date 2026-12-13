@@ -37,6 +37,8 @@ export default function CodeAnalysisMetadata({ data, canEdit = false, guidance =
   const risks = normalizeList(payload.potential_risks);
   const alternativeFixes = normalizeList(payload.alternative_fix_strategies);
   const fixes = Array.isArray(payload.fixes) ? payload.fixes.filter((f) => f && typeof f === 'object') : [];
+  const rejected = Array.isArray(payload.rejected_fixes) ? payload.rejected_fixes.filter((f) => f && typeof f === 'object') : [];
+  const disputed = payload.review?.verdict === 'refuted' && payload.code_change_required === true;
   const confidence = typeof payload.confidence === 'number' ? `${Math.round(payload.confidence * 100)}%` : '—';
   const needsChange = payload.code_change_required ?? payload.needs_code_change;
 
@@ -48,6 +50,28 @@ export default function CodeAnalysisMetadata({ data, canEdit = false, guidance =
           <div className="mt-1">{formatText(payload.decision_reason)}</div>
           <div className="mt-1">Approving this step ends the run. Start the ticket again once the cause is fixed.</div>
         </div>
+      )}
+
+      {disputed && (
+        <div role="alert" className="rounded-xl border border-line bg-warn-soft p-4 text-sm leading-relaxed break-words text-warn shadow-card">
+          <div className="font-semibold">The independent reviewer did not accept these findings.</div>
+          <div className="mt-1">A code change is still expected. Read the reviewer notes before approving.</div>
+        </div>
+      )}
+
+      {rejected.length > 0 && (
+        <Section title={`Edits that still need attention (${rejected.length})`}>
+          <p className="text-xs leading-5 text-fg-muted">These places also have to change, but analysis has no accepted edit for them. Code Development writes it.</p>
+          <div className="mt-2 space-y-2">
+            {rejected.map((item, index) => (
+              <div key={`${item.file}-${index}`} className="border-t border-line pt-2.5 first:border-t-0 first:pt-0">
+                <div className="break-all font-mono text-xs font-semibold text-fg">{`${item.file}:${item.start_line}-${item.end_line}`}</div>
+                {item.why && <div className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-fg-muted">{item.why}</div>}
+                {item.problem && <div className="mt-1 break-words text-xs text-warn">{item.problem}</div>}
+              </div>
+            ))}
+          </div>
+        </Section>
       )}
 
       {canEdit && payload.investigation_status !== 'analysis_failed' && onGuidanceChange ? (
