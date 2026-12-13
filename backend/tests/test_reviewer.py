@@ -131,3 +131,24 @@ def test_the_reviewer_sees_every_cited_file(tmp_path):
     result = {"evidence": [{"file": f, "start_line": s, "end_line": e} for f, s, e in spans], "fixes": []}
     shown = _cited_code(RepoTools(tmp_path), result)
     assert all(f"--- {name} lines" in shown for name in names)
+
+
+def test_the_reviewer_is_told_about_places_whose_edit_failed_the_check(tmp_path):
+    """DUM-32: one of three edits failed its check, so the reviewer saw two and called the cause incomplete."""
+    from app.agents.code_analysis_agent.repo_tools import RepoTools
+    from app.agents.code_analysis_agent.reviewer import review_message
+
+    (tmp_path / "App.jsx").write_text("".join(f"// App line {n}\n" for n in range(1, 40)), encoding="utf-8")
+    result = {"evidence": [], "fixes": [], "rejected_fixes": [
+        {"file": "App.jsx", "start_line": 18, "end_line": 20, "why": "store it as dueDate",
+         "new_code": "dueDate: dueDate || null,", "problem": "App.jsx: old_code not found in lines 18-20."}]}
+    seen = review_message("due dates are not saved", result, RepoTools(tmp_path))
+    pending = seen.split("PLACES STILL TO BE EDITED:")[1]
+    assert "App.jsx lines 18-20" in pending and "dueDate: dueDate || null," in pending
+    assert "App line 18" in seen  # the reviewer can read the code there
+
+
+def test_a_missing_edit_alone_is_not_grounds_for_refuting():
+    from app.agents.code_analysis_agent.reviewer import REVIEW_PROMPT
+
+    assert "missing edit is not a reason to refute" in REVIEW_PROMPT

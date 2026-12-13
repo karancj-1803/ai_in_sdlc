@@ -99,3 +99,9 @@ li {
 .overdue {
     color: #b83b3b;
 }
+
+.due-date {
+    font-size: 14px;
+    color: #6c757d;
+}
+
