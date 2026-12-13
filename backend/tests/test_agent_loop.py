@@ -225,3 +225,69 @@ def test_a_rejected_fix_dropped_from_the_second_try_is_still_reported(index):
     result = investigate(TICKET, index, Scripted([read("first.js"), read("second.js")], bad, gave_up))
     assert [f["file"] for f in result["fixes"]] == ["first.js"]
     assert [f["file"] for f in result["rejected_fixes"]] == ["second.js"]
+
+
+# ---- the same edit listed twice ---------------------------------------------------------------
+def test_the_same_fix_listed_twice_is_reported_once(index):
+    twice = submit(location("first.js", 1, 5), location("first.js", 1, 5),
+                   fixes=[fix("first.js", 1), fix("first.js", 1)])
+    result = investigate(TICKET, index, Scripted(read("first.js"), twice))
+    assert len(result["fixes"]) == 1
+
+
+def test_a_rejected_place_listed_twice_is_reported_once(index):
+    bad = fix("second.js", 3, old="// not in the file")
+    twice = submit(location("first.js", 1, 5), location("first.js", 1, 5),
+                   fixes=[fix("first.js", 1), bad, dict(bad)])
+    result = investigate(TICKET, index, Scripted([read("first.js"), read("second.js")], twice))
+    assert len(result["rejected_fixes"]) == 1
+
+
+def test_a_good_fix_sent_again_with_the_correction_is_not_doubled(index):
+    bad = submit(location("first.js", 1, 5), location("first.js", 1, 5),
+                 fixes=[fix("first.js", 1), fix("second.js", 3, old="// not in the file")])
+    # The model sends everything again, and its line numbers for the first fix drift.
+    again = submit(location("first.js", 1, 5), location("first.js", 1, 5),
+                   fixes=[{**fix("first.js", 1), "start_line": 1, "end_line": 3}, fix("second.js", 3)])
+    llm = Scripted([read("first.js"), read("second.js")], bad, again)
+    result = investigate(TICKET, index, llm)
+    assert sorted((f["file"], f["start_line"]) for f in result["fixes"]) == [("first.js", 1), ("second.js", 3)]
+
+
+def test_code_fix_suggestion_has_each_edit_once(index):
+    twice = submit(location("first.js", 1, 5), location("first.js", 1, 5),
+                   fixes=[fix("first.js", 1), fix("first.js", 1)])
+    result = investigate(TICKET, index, Scripted(read("first.js"), twice))
+    text = "\n\n".join(f"{f['file']}:{f['start_line']}-{f['end_line']}\n{f['new_code']}" for f in result["fixes"])
+    assert text.count("// first.js line 1 fixed") == 1
+
+
+# ---- the same code cited twice as evidence ---------------------------------------------------
+def _evidence(index, *spans, explanations=None):
+    items = [{**location("first.js", s, e), "explanation": (explanations or ["why"] * len(spans))[i]}
+             for i, (s, e) in enumerate(spans)]
+    done = call("submit_findings", status="probable", confidence=80, root_cause="cause",
+                primary_location=location("first.js", spans[0][0], spans[0][1]), evidence=items,
+                proposed_fix={"strategy": "s", "minimum_safe_change": "m", "code_change": "c"},
+                fixes=[fix("first.js", 1)])
+    return investigate(TICKET, index, Scripted(read("first.js", 1, 40), done))["evidence"]
+
+
+def test_evidence_inside_other_evidence_is_merged(index):
+    ev = _evidence(index, (5, 7), (3, 12))
+    assert [(e["start_line"], e["end_line"]) for e in ev] == [(3, 12)]
+
+
+def test_overlapping_evidence_becomes_one_span(index):
+    ev = _evidence(index, (3, 8), (6, 12))
+    assert [(e["start_line"], e["end_line"]) for e in ev] == [(3, 12)]
+
+
+def test_merged_evidence_keeps_each_explanation_once(index):
+    ev = _evidence(index, (3, 8), (6, 12), (4, 5), explanations=["a", "b", "a"])
+    assert len(ev) == 1 and ev[0]["explanation"] == "a b"
+
+
+def test_separate_evidence_stays_separate(index):
+    ev = _evidence(index, (3, 5), (20, 22))
+    assert [(e["start_line"], e["end_line"]) for e in ev] == [(3, 5), (20, 22)]

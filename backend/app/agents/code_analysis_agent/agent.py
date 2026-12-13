@@ -104,7 +104,7 @@ def _score(*, evidence: bool, primary: bool, fixes: list, propose_fix: bool, cha
 def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose_fix: bool,
              review: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     review = review or NOT_REVIEWED
-    evidence: List[Dict[str, Any]] = []
+    spans: List[Dict[str, Any]] = []  # verified evidence, overlapping citations of one file merged
     dropped = 0
     for item in answer.get("evidence") or []:
         if not isinstance(item, dict):
@@ -114,12 +114,29 @@ def finalize(answer: Dict[str, Any], index: RepoIndex, tools: RepoTools, propose
             dropped += 1
             continue
         file, s, e = checked
+        note = str(item.get("explanation") or "").strip()
+        # The model often cites the same code twice (a line, then the function around it).
+        same = [m for m in spans if m["file"] == file and s <= m["end"] and m["start"] <= e]
+        if not same:
+            spans.append({"file": file, "start": s, "end": e, "notes": [note] if note else []})
+            continue
+        first = same[0]
+        first["start"], first["end"] = min([s] + [m["start"] for m in same]), max([e] + [m["end"] for m in same])
+        for m in same[1:]:  # the new span may bridge several earlier ones
+            first["notes"] += [n for n in m["notes"] if n not in first["notes"]]
+            spans.remove(m)
+        if note and note not in first["notes"]:
+            first["notes"].append(note)
+
+    evidence: List[Dict[str, Any]] = []
+    for m in spans:
+        file, s, e = m["file"], m["start"], m["end"]
         src = tools.lines(file)
         evidence.append({
             "file": file, "start_line": s, "end_line": e,
             "function": index.function_at(file, s),
             "snippet": "\n".join(src[s - 1:min(e, s + 24)]),
-            "explanation": str(item.get("explanation") or "").strip(),
+            "explanation": " ".join(m["notes"]),
         })
 
     primary = {}

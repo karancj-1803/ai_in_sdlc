@@ -131,8 +131,24 @@ def check_fix(tools: RepoTools, fix: Dict[str, Any], require_read: bool = True) 
     return out, []
 
 
+def _once_per_place(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One edit per (file, start_line, end_line); the first one wins.
+
+    Each fix is checked alone, so the model listing the same edit twice passes the check twice.
+    Two edits to the very same lines cannot both be applied, so a repeat is only noise.
+    """
+    seen: set = set()
+    out: List[Dict[str, Any]] = []
+    for item in items:
+        place = (item.get("file"), item.get("start_line"), item.get("end_line"))
+        if place not in seen:
+            seen.add(place)
+            out.append(item)
+    return out
+
+
 def check_fixes(tools: RepoTools, fixes: List[Dict[str, Any]], require_read: bool = True):
-    """(valid fixes with recomputed lines, problems for the rest)."""
+    """(valid fixes with recomputed lines, problems for the rest). Each place appears once."""
     valid: List[Dict[str, Any]] = []
     problems: List[str] = []
     for item in fixes or []:
@@ -141,7 +157,7 @@ def check_fixes(tools: RepoTools, fixes: List[Dict[str, Any]], require_read: boo
             problems.extend(errors)
         else:
             valid.append(checked)
-    return valid, problems
+    return _once_per_place(valid), problems
 
 
 def rejected_places(tools: RepoTools, fixes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -169,7 +185,7 @@ def rejected_places(tools: RepoTools, fixes: List[Dict[str, Any]]) -> List[Dict[
             start = end = 1
         places.append({"file": rel, "start_line": start, "end_line": end, "why": str(item.get("why") or ""),
                        "new_code": str(item.get("new_code") or ""), "problem": errors[0]})
-    return places
+    return _once_per_place(places)
 
 
 def merge_fixes(tools: RepoTools, earlier: List[Dict[str, Any]],
