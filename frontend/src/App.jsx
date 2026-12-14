@@ -406,8 +406,9 @@ export default function App() {
   // Show a run the backend already holds: used on reload and to re-sync after a failed approve.
   const applyRunState = (data) => {
     const completed = Array.from(new Set(data.completed_steps || []));
-    const closureDone = completed.includes('jira_closure') &&
-      (data.current_step === 'completed' || data.current_step === 'jira_closure');
+    // A run paused at closure has current_step 'jira_closure'; only 'completed' means it was approved.
+    // (pending_approval cannot tell: the backend keeps the last value after the run ends.)
+    const closureDone = completed.includes('jira_closure') && data.current_step === 'completed';
     const finalized = {
       ...data,
       completed_steps: completed,
@@ -632,13 +633,14 @@ export default function App() {
     const normalizedDecision = 'approved';
     const isFinalClosureApproval = nodeId === 'jira_closure';
 
-    const optimisticState = graphState
+    // Closing writes to Jira, so the screen only shows it done once the backend says so.
+    const optimisticState = graphState && !isFinalClosureApproval
       ? {
         ...graphState,
-        current_step: isFinalClosureApproval ? 'completed' : nextNodeId || nodeId,
+        current_step: nextNodeId || nodeId,
         pending_approval: null,
         completed_steps: Array.from(new Set([...(graphState.completed_steps || []), nodeId])),
-        next_nodes: isFinalClosureApproval ? [] : graphState?.next_nodes || [],
+        next_nodes: graphState?.next_nodes || [],
         logs: [...(graphState.logs || []), `[${new Date().toLocaleTimeString()}] Approved '${nodeId}' and moved to next step.`]
       }
       : null;
@@ -647,11 +649,7 @@ export default function App() {
       setGraphState(optimisticState);
       syncNodesWithState(optimisticState, optimisticState.next_nodes || []);
 
-      if (isFinalClosureApproval) {
-        const finalClosureNode = INITIAL_NODES.find((node) => node.id === 'jira_closure');
-        setSelectedNode(finalClosureNode || null);
-        setCurrentRunningNode(null);
-      } else if (nextNodeId) {
+      if (nextNodeId) {
         const nextNodeMatch = INITIAL_NODES.find((node) => node.id === nextNodeId);
         setSelectedNode(nextNodeMatch || null);
         setCurrentRunningNode(nextNodeId);
@@ -678,7 +676,8 @@ export default function App() {
           jira_analysis_edits: jiraAnalysisEdits,
           code_analysis_guidance: codeAnalysisGuidance,
           code_development_edits: codeDevelopmentEdits,
-          stp_new_test_cases: stpNewTestCases
+          stp_new_test_cases: stpNewTestCases,
+          jira_closure_notes: modifiedData?.jira_closure_notes || null
         })
       });
 
@@ -692,7 +691,7 @@ export default function App() {
       }
 
       const finalClosureCompleted = nodeId === 'jira_closure' &&
-        (data.current_step === 'completed' || data.current_step === 'jira_closure') &&
+        data.current_step === 'completed' &&
         Array.from(new Set(data.completed_steps || [])).includes('jira_closure');
 
       const finalizedData = {
@@ -847,6 +846,7 @@ export default function App() {
             selectedNode={selectedNode}
             graphState={graphState}
             onApproveStep={handleApproveStep}
+            isSubmitting={isWorkflowRunning}
             onGoHome={clearWorkflowState}
             onClose={() => {
               // Hand focus back to the node that opened the panel so keyboard users keep their place.

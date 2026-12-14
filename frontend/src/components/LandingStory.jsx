@@ -14,7 +14,7 @@ const Closure = () => (
   <Card title="What closing does">
     <FieldGrid cols={2}>
       <Field label="Ticket" mono>{DEMO_ID}</Field>
-      <Field label="Status">Closed</Field>
+      <Field label="Status">Fixed</Field>
       <Field label="Summary comment">Posted to the ticket</Field>
       <Field label="Run">Ends here</Field>
     </FieldGrid>

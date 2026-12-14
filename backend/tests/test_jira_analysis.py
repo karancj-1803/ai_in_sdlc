@@ -4,7 +4,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.agents.jira_analysis import run_jira_analysis, extract_llm_usage
-from app.agents.jira_closure import run_jira_closure
 from app.agents.code_analysis_agent.code_analysis import run_code_analysis
 from app.agents.jira_ingestion import cleanup_ticket_attachments
 
@@ -225,16 +224,6 @@ class JiraAnalysisAgentTests(unittest.TestCase):
         issue_summary = result["analysis_report"]["issue_summary"]
         self.assertEqual(issue_summary["actual_output"], "Login request returns Invalid Credentials after reset.")
         self.assertEqual(issue_summary["expected_output"], "User should be able to sign in successfully after resetting their password.")
-
-    def test_run_jira_closure_marks_ticket_ok_and_home_ready(self):
-        state = {"ticket_id": "PROJ-555", "l3_approval_status": "APPROVED"}
-
-        result = run_jira_closure(state)
-
-        self.assertEqual(result["jira_closure_status"]["new_status"], "OK")
-        self.assertIn("Workflow marked OK and ready for home return.", result["jira_closure_status"]["comment_posted"])
-        self.assertNotIn("UAT", "\n".join(result["logs"]))
-        self.assertEqual(result["pending_approval"], "jira_closure")
 
     def test_run_jira_analysis_routes_application_issue_to_code_analysis(self):
         state = {

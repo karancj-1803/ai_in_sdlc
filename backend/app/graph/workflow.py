@@ -51,7 +51,8 @@ def _snapshot_agent_input(agent_name: str, state: AgentState):
         return {
             "ticket_id": ticket_id,
             "stp_execution_report": state.get("stp_execution_report"),
-            "l3_approval_status": state.get("l3_approval_status"),
+            "code_patch": state.get("code_patch"),
+            "review_feedback": state.get("review_feedback"),
         }
     if agent_name == "human_approval":
         return {
@@ -153,6 +154,9 @@ def wrap_agent_node(agent_name: str, node_fn):
             if isinstance(result, dict):
                 if agent_name == "jira_closure":
                     run_usage = state.get("run_llm_usage") or result.get("run_llm_usage") or {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0, "by_agent": {}}
+                    own_usage = result.get("llm_usage")
+                    if own_usage and own_usage.get("total_tokens"):
+                        run_usage = merge_llm_usage(run_usage, agent_name, normalize_llm_usage(own_usage))
                     result["run_llm_usage"] = run_usage
                     result["llm_usage"] = {"overall": run_usage, "by_agent": run_usage.get("by_agent") or {}}
                     closure_status = result.get("jira_closure_status")

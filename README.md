@@ -15,7 +15,7 @@ A typical run follows these stages:
 5. **Code Review** - provides review feedback for the proposed change.
 6. **STP Preparation** - generates a Software Test Plan and test cases, including an Excel workbook for STP execution.
 7. **STP Execution** - creates an execution report for the generated test plan.
-8. **Jira Closure** - produces a final workflow summary and closure result.
+8. **Jira Closure** - drafts a short summary (problem, root cause, fix, tests, result). The reviewer adds any notes, approves it and types `finished`; the comment is then posted to the ticket. The ticket moves to `Fixed` (`JIRA_FIXED_STATUS`) only when code was changed, review passed and all tests passed. The Jira account needs permission to add comments and change the status.
 
 The workflow pauses after agent stages for human review. Users can inspect generated artifacts, edit supported Jira analysis or ingestion data, approve or reject a stage, and resume execution.
 
@@ -324,7 +324,8 @@ Example:
   "decision": "approved",
   "approval_text": null,
   "jira_ingestion_edits": null,
-  "jira_analysis_edits": null
+  "jira_analysis_edits": null,
+  "jira_closure_notes": null
 }
 ```
 

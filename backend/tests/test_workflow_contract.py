@@ -131,17 +131,20 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertTrue(usage["usage_available"])
 
     def test_closure_result_is_json_serializable(self):
-        result = run_jira_closure({
-            "ticket_id": "TEST-1",
-            "l3_approval_status": "APPROVED",
-            "run_llm_usage": {
-                "input_tokens": 736,
-                "output_tokens": 509,
-                "total_tokens": 1245,
-                "call_count": 1,
-                "by_agent": {},
-            },
-        })
+        from unittest.mock import patch
+
+        with patch("app.agents.jira_closure.build_llm", side_effect=RuntimeError("no model in tests")):
+            result = run_jira_closure({
+                "ticket_id": "TEST-1",
+                "l3_approval_status": "APPROVED",
+                "run_llm_usage": {
+                    "input_tokens": 736,
+                    "output_tokens": 509,
+                    "total_tokens": 1245,
+                    "call_count": 1,
+                    "by_agent": {},
+                },
+            })
         json.dumps(result)
 
 

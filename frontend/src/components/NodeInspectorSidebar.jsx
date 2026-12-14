@@ -13,7 +13,7 @@ import STPExecutionMetadata from './STPExecutionMetadata';
 import LlmUsageSummary from './LlmUsageSummary';
 import ElapsedTimer from './ElapsedTimer';
 import ConfirmDialog from './ConfirmDialog';
-import { Card, Field, FieldGrid, humanize } from './PanelKit';
+import { Card, Field, FieldGrid } from './PanelKit';
 
 const STATUS_CHIP = {
   PAUSED: { label: 'Needs your approval', Icon: PauseCircle, cls: 'bg-accent-soft text-accent' },
@@ -26,10 +26,22 @@ const STATUS_CHIP = {
 
 const ARTIFACT_BOX = 'select-text';
 
-const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, nextStepLabel, theme }) => {
+// The words the backend accepts as closure confirmation.
+const CLOSURE_WORDS = ['finished', 'done', 'complete', 'completed', 'ok', 'okay'];
+
+// Same layout the backend puts on the ticket (add_developer_notes).
+const withNotes = (comment, notes) => {
+  const points = notes.split('\n').map((line) => line.trim().replace(/^[-*• ]+/, '')).filter(Boolean);
+  return points.length ? [comment, 'Developer notes:', ...points.map((point) => `- ${point}`)].join('\n') : comment;
+};
+
+const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, nextStepLabel, theme, isSubmitting }) => {
   const isVisible = !!selectedNode;
   const isDark = theme === 'dark';
   const [closureConfirmation, setClosureConfirmation] = useState('');
+  // Closing takes two steps: approve the summary (with any notes), then type "finished".
+  const [closureNotes, setClosureNotes] = useState('');
+  const [summaryApproved, setSummaryApproved] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   // True while a metadata panel has an open edit draft. Approving then would send the
   // last saved copy and silently drop the draft, so Approve waits for Save or Cancel.
@@ -85,6 +97,7 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
 
   useEffect(() => {
     setClosureConfirmation('');
+    setSummaryApproved(false);
     setIsEditingArtifact(false);
   }, [nodeId]);
 
@@ -94,6 +107,8 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
     setGuidance('');
     setPatchEdits(null);
     setNewTestCases([]);
+    setClosureNotes('');
+    setSummaryApproved(false);
   }, [graphState?.ticket_id]);
 
   useEffect(() => {
@@ -105,10 +120,10 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
 
   const normalizeClosureConfirmation = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : '');
 
+  const isValidClosureConfirmation = CLOSURE_WORDS.includes(normalizeClosureConfirmation(closureConfirmation));
+
   const handleApprove = () => {
-    if (!nodeId || isEditingArtifact) return;
-    const confirmationValue = normalizeClosureConfirmation(closureConfirmation);
-    const isValidClosureConfirmation = ['finished', 'finish', 'done', 'complete', 'completed', 'ok', 'okay'].includes(confirmationValue);
+    if (!nodeId || isEditingArtifact || isSubmitting) return;
     if (nodeId === 'jira_closure' && !isValidClosureConfirmation) return;
 
     const jiraIngestionArtifact = nodeId === 'jira_ingestion'
@@ -138,7 +153,7 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
     onApproveStep(
       nodeId,
       nodeId === 'jira_closure'
-        ? { confirmation: closureConfirmation.trim() }
+        ? { confirmation: closureConfirmation.trim(), jira_closure_notes: closureNotes.trim() || null }
         : stepEdits
           ? stepEdits
           : jiraIngestionEdits || jiraAnalysisEdits
@@ -226,10 +241,22 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
                 </div>
               ) : nodeId === 'jira_closure' ? (
                 <div className={ARTIFACT_BOX}>
-                  <Card title="What closing did">
+                  <Card title={artifactData.posted ? 'Posted to Jira' : 'Summary to post'}>
                     <FieldGrid cols={1}>
-                      <Field label="Final Jira status">{humanize(String(artifactData.new_status ?? '—'))}</Field>
-                      {artifactData.comment_posted && <Field label="Comment posted">{String(artifactData.comment_posted)}</Field>}
+                      <Field label="Jira status">
+                        {artifactData.posted
+                          ? String(artifactData.new_status)
+                          : artifactData.target_status
+                            ? `${artifactData.current_status} → ${artifactData.target_status}`
+                            : `${artifactData.current_status} (unchanged)`}
+                      </Field>
+                      <Field label={artifactData.posted ? 'Comment posted' : 'Comment'}>
+                        <span className="block whitespace-pre-wrap break-words">
+                          {artifactData.posted
+                            ? String(artifactData.comment_posted)
+                            : withNotes(String(artifactData.comment || ''), closureNotes)}
+                        </span>
+                      </Field>
                     </FieldGrid>
                   </Card>
                 </div>
@@ -272,26 +299,57 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
         </div>
 
         <div className="space-y-2 border-t border-line bg-surface p-4">
-          {status === 'PAUSED' && (
+          {status === 'PAUSED' && nodeId === 'jira_closure' && !summaryApproved && (
+            <>
+              <label htmlFor="closure-notes" className="block text-sm font-medium text-fg">Add your own points (optional)</label>
+              <textarea
+                id="closure-notes"
+                value={closureNotes}
+                onChange={(event) => setClosureNotes(event.target.value)}
+                placeholder="One point per line"
+                maxLength={1000}
+                rows={3}
+                className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none placeholder:text-fg-subtle focus:border-accent"
+              />
+              <p className="text-xs leading-5 text-fg-muted">Nothing is sent to Jira yet. Next you type finished to post it.</p>
+              <button
+                type="button"
+                onClick={() => setSummaryApproved(true)}
+                className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-accent-solid text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover">
+                <CheckCircle size={16} aria-hidden="true" />
+                Approve
+              </button>
+            </>
+          )}
+
+          {status === 'PAUSED' && (nodeId !== 'jira_closure' || summaryApproved) && (
             <>
               {nodeId === 'jira_closure' && (
                 <div className="space-y-2">
-                  <label htmlFor="closure-confirm" className="block text-sm font-medium text-fg">Type <span className="font-mono">finished</span> to confirm</label>
+                  <label htmlFor="closure-confirm" className="block text-sm font-medium text-fg">Type <span className="font-mono">finished</span> and press Enter</label>
                   <input
                     id="closure-confirm"
                     value={closureConfirmation}
                     onChange={(event) => setClosureConfirmation(event.target.value)}
+                    onKeyDown={(event) => { if (event.key === 'Enter') handleApprove(); }}
                     placeholder="finished"
                     autoComplete="off"
+                    autoFocus
+                    disabled={isSubmitting}
                     className="mt-2 h-10 w-full rounded-lg border border-line-strong bg-surface px-3 text-sm text-fg outline-none placeholder:text-fg-subtle focus:border-accent"
                   />
+                  <button type="button" onClick={() => setSummaryApproved(false)} disabled={isSubmitting} className="text-xs font-medium text-accent hover:underline disabled:opacity-60">
+                    Back to notes
+                  </button>
                 </div>
               )}
               <p id="approve-consequence" className="text-xs leading-5 text-fg-muted">
                 {isEditingArtifact
                   ? 'You have unsaved edits. Save or cancel them to enable approval.'
                   : nodeId === 'jira_closure'
-                    ? 'Approving closes the Jira ticket with status OK, posts a summary comment, and ends this run.'
+                    ? artifactData?.target_status
+                      ? `This posts the comment to Jira, moves the ticket to ${artifactData.target_status}, and ends this run.`
+                      : 'This posts the comment to Jira, leaves the status unchanged, and ends this run.'
                     : nextStepLabel
                       ? <>Approving runs <span className="font-semibold text-fg">{nextStepLabel}</span> next.</>
                       : 'Approving moves the run to its next step.'}
@@ -301,12 +359,13 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
                 aria-describedby="approve-consequence"
                 disabled={
                   isEditingArtifact ||
+                  isSubmitting ||
                   effectiveStatus !== 'PAUSED' ||
-                  (nodeId === 'jira_closure' && !['finished', 'finish', 'done', 'complete', 'completed', 'ok', 'okay'].includes(normalizeClosureConfirmation(closureConfirmation)))
+                  (nodeId === 'jira_closure' && !isValidClosureConfirmation)
                 }
                 className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-accent-solid text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">
                 <CheckCircle size={16} aria-hidden="true" />
-                {nodeId === 'jira_closure' ? 'Approve and complete' : 'Approve and continue'}
+                {nodeId === 'jira_closure' ? (isSubmitting ? 'Posting to Jira…' : 'Post to Jira and finish') : 'Approve and continue'}
               </button>
             </>
           )}

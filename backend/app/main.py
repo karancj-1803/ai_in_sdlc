@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from langgraph.types import Command
 from uuid import uuid4
+from datetime import datetime
 
 from app.graph.state import AgentState
 from app.graph.workflow import build_sdlc_graph, normalize_human_decision
@@ -21,6 +22,8 @@ from app.agents.stp_execution_agent.stp_execution import artifacts_root
 
 from app.agents.jira_analysis import run_jira_analysis
 from app.agents.code_development import CodingAgent, PatchProposal
+from app.agents.jira_closure import add_developer_notes
+from app.jira_publish import JiraPublishError, publish_closure
 from app.approval_edits import (
     ApprovalEditError,
     apply_code_analysis_guidance,
@@ -207,6 +210,8 @@ class ApproveWorkflowRequest(BaseModel):
     # Test cases added by hand while reviewing the STP:
     # [{"description", "precondition", "steps": [...], "expected_result", "priority"}]
     stp_new_test_cases: List[Dict[str, object]] | None = None
+    # The reviewer's own points, added under the closure summary on the ticket.
+    jira_closure_notes: str | None = None
 
 
 def _approval_repo_root(current_values: Dict[str, object]) -> Path:
@@ -285,6 +290,31 @@ def apply_approved_code_patch(current_values: Dict[str, object], ticket_id: str)
     updated_patch["status"] = "APPLIED"
     updated_patch["patched_file"] = str(targets[0][0])
     return updated_patch
+
+
+def publish_approved_closure(
+    current_values: Dict[str, object], ticket_id: str, thread_id: str, notes: str | None = None
+) -> Dict[str, object]:
+    """Post the approved summary to Jira. Raises before the run resumes, so a failure can be retried."""
+    status = current_values.get("jira_closure_status")
+    if not isinstance(status, dict) or not status.get("comment"):
+        raise HTTPException(status_code=409, detail="The closure summary is missing from this run.")
+    try:
+        published = publish_closure(
+            ticket_id,
+            add_developer_notes(str(status["comment"]), notes),
+            thread_id[:8],
+            status.get("target_status"),
+        )
+    except JiraPublishError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    return {
+        **status,
+        "posted": True,
+        "comment_posted": published["comment"],
+        "new_status": published["status"],
+        "posted_at": datetime.now().isoformat(),
+    }
 
 
 @app.get("/")
@@ -372,6 +402,18 @@ def approve_workflow(req: ApproveWorkflowRequest):
         existing_step_outputs["code_development"] = applied_patch
         update_payload["code_patch"] = applied_patch
         update_payload["step_outputs"] = existing_step_outputs
+    if normalized_decision == "approved" and pending == "jira_closure":
+        if normalize_human_decision(req.approval_text) != "approved":
+            raise HTTPException(status_code=409, detail="Type 'finished' to post the summary and end the run.")
+        # pending_approval outlives the run, so only a graph still paused for approval may be published.
+        if current_state.next != ("human_approval",):
+            raise HTTPException(status_code=409, detail="This run has already ended; nothing was posted to Jira.")
+        ticket_id = current_values.get("ticket_id")
+        if ticket_id != req.ticket_id:
+            raise HTTPException(status_code=409, detail="This run belongs to a different ticket.")
+        closure = publish_approved_closure(current_values, ticket_id, thread_id, req.jira_closure_notes)
+        update_payload["jira_closure_status"] = closure
+        update_payload["step_outputs"] = {**dict(current_values.get("step_outputs") or {}), "jira_closure": closure}
     if req.jira_ingestion_edits:
         current_state = graph.get_state(config)
         existing_raw_data = dict((current_state.values or {}).get("jira_raw_data") or {})

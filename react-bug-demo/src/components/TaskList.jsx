@@ -6,7 +6,6 @@ export default function TaskList({ tasks, onToggle, onDelete }) {
   function isOverdue(task) {
     return !task.completed && Boolean(task.dueDate) && task.dueDate > today
   }
-
   return (
     <ul>
       {tasks.map(task => (
