@@ -54,7 +54,7 @@ Approved code patches are applied only after confirmation and only when the targ
 - LangGraph
 - Pydantic
 - LangChain provider integrations
-- Google, OpenAI, Azure OpenAI, Anthropic, or Groq models
+- Gemini, OpenAI, Azure OpenAI, Anthropic, or Groq models
 - Jira REST API
 - python-dotenv
 - Playwright and Beautiful Soup for optional help-portal crawling
@@ -162,11 +162,16 @@ The ingestion node retrieves REST API issue data and downloads HTTPS attachments
 Choose one provider and set its matching key:
 
 ```dotenv
-API_PROVIDER=google
-LLM_PROVIDER=google
+API_PROVIDER=gemini
+LLM_PROVIDER=gemini
 LLM_MODEL=gemini-2.0-flash
-GOOGLE_API_KEY=your-google-api-key
+GEMINI_API_KEY=your-gemini-api-key
 ```
+
+Agents use centralized primary-model selection: `LLM_MODEL` overrides the model for the
+selected provider. If blank, they use that provider's shared `*_MODEL` setting or provider
+default. Code Review and STP Preparation remain Gemini-only; they use `LLM_MODEL` when Gemini
+is selected and otherwise use `GEMINI_MODEL`.
 
 Supported provider environment variables include:
 
@@ -174,9 +179,21 @@ Supported provider environment variables include:
 |---|---|---|
 | OpenAI | `openai` | `OPENAI_API_KEY` |
 | Azure OpenAI | `azure` | `AZURE_OPENAI_API_KEY` |
-| Google Gemini | `google` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` |
+| Gemini | `gemini` | `GEMINI_API_KEY` |
 | Anthropic | `anthropic` | `ANTHROPIC_API_KEY` |
 | Groq | `groq` | `GROQ_API_KEY` |
+
+Jira Analysis and Code Development use the shared provider key. Code Analysis uses
+`CODE_ANALYSIS_API_KEY` exclusively and does not fall back to a shared key. Set that dedicated
+key for the provider selected by `API_PROVIDER`/`LLM_PROVIDER`.
+The former `CODE_REVIEW_GEMINI_API_KEY` and `STP_PREPARATION_AGENT_API_KEY` settings are no
+longer used; move those credentials to the shared Gemini key if needed.
+
+The shared provider utility handles provider, credential, and primary-model resolution for LLM-backed agents.
+Jira Analysis, Code Analysis, Code Development, Jira Closure, and STP Execution use the selected
+provider (STP Execution supports Gemini, OpenAI, Azure OpenAI, Anthropic, and Groq). Code Review,
+and STP Preparation currently remain Gemini-specific and use the shared Gemini model when
+Gemini is selected.
 
 Azure OpenAI also requires:
 
@@ -186,7 +203,7 @@ AZURE_OPENAI_DEPLOYMENT=your-deployment-name
 AZURE_OPENAI_API_VERSION=2024-02-01
 ```
 
-STP preparation uses `STP_PREPARATION_AGENT_API_KEY` when configured. Otherwise, keep the STP and provider configuration consistent with the Google setup described in `.env.example`.
+Code Review and STP Preparation currently use Gemini and the shared Gemini key above.
 
 ### 4. Configure repository and code-analysis access
 
@@ -420,7 +437,8 @@ Verify:
 - `API_PROVIDER` and `LLM_PROVIDER` match.
 - The matching API key variable is populated.
 - `LLM_MODEL` is valid for the provider.
-- STP preparation has `STP_PREPARATION_AGENT_API_KEY` or the required Google key.
+- Code Analysis has `CODE_ANALYSIS_API_KEY` set; other agents use the matching shared provider key.
+- Code Review and STP Preparation have the shared Gemini key configured.
 
 ### Code analysis cannot find the repository
 

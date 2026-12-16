@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 from code_review_agent.analyzers.static_analyzer import StaticAnalyzer
-from code_review_agent.config import DEFAULT_GEMINI_MODEL, get_gemini_config
+from code_review_agent.config import get_gemini_config
 from code_review_agent.models import (
     ChangedRegionResult,
     Confidence,
@@ -28,7 +28,7 @@ class CodeReviewOrchestrator:
     def __init__(
         self,
         gemini_api_key: str = "",
-        gemini_model: str = DEFAULT_GEMINI_MODEL,
+        gemini_model: str | None = None,
         project_root: Path | None = None,
         *,
         api_key: str | None = None,

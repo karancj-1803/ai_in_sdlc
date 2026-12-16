@@ -8,9 +8,10 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List
 
-from app.agents.code_analysis_agent.llm import build_llm, get_provider, response_text
+from app.agents.code_analysis_agent.llm import response_text
 from app.env_config import env_str
 from app.graph.state import AgentState
+from app.llm.provider import build_chat_model, get_provider, resolve_model
 from app.utils import normalize_llm_usage
 
 LINE_LIMIT = 160
@@ -79,9 +80,14 @@ def _rewrite(llm: Any, facts: Dict[str, str]):
     """One small model call to make the three lines readable. Returns (lines, usage, error)."""
     usage = None
     try:
-        model = llm or build_llm()
+        model = llm or build_chat_model(timeout=120, max_retries=3)
         response = model.invoke(PROMPT.format(**facts))
-        usage = normalize_llm_usage(response, provider=get_provider(), model=env_str("LLM_MODEL", ""))
+        provider = get_provider()
+        usage = normalize_llm_usage(
+            response,
+            provider=provider,
+            model=resolve_model(provider),
+        )
         match = re.search(r"\{.*\}", response_text(response), re.DOTALL)
         data = json.loads(match.group(0)) if match else None
         if not isinstance(data, dict):

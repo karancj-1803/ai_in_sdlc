@@ -19,6 +19,7 @@ from app.agents.llm_retry import call_with_retry, is_transient_llm_error
 from app.agents.stp_placeholders import unknown_placeholders
 from app.agents.stp_live_outline import live_outline_section
 from app.env_config import env_int, env_path
+from app.llm.provider import build_provider_client, resolve_model
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -81,14 +82,13 @@ class Scenario:
 
 load_dotenv()
 
-DEFAULT_STP_MODEL = "gemini-3.5-flash-lite"
 MAX_EVIDENCE_ITEMS = env_int("STP_MAX_EVIDENCE_ITEMS", 4, 0)
 MAX_SNIPPET_CHARS = env_int("STP_MAX_SNIPPET_CHARS", 600, 50)
 MAX_DIFF_CHARS = env_int("STP_MAX_DIFF_CHARS", 3000, 100)
 
 
 def _stp_model() -> str:
-    return os.getenv("GOOGLE_MODEL", DEFAULT_STP_MODEL).strip() or DEFAULT_STP_MODEL
+    return resolve_model("gemini")
 
 
 def _truncate(text: Any, limit: int) -> str:
@@ -291,12 +291,7 @@ def _generate_stp_plan(requirement: str) -> dict[str, Any]:
 
 
 def _get_client() -> genai.Client:
-    api_key = os.getenv("STP_PREPARATION_AGENT_API_KEY")
-    if not api_key:
-        raise RuntimeError(
-            "STP_PREPARATION_AGENT_API_KEY is not configured. Add it to .env or the environment."
-        )
-    return genai.Client(api_key=api_key)
+    return build_provider_client("gemini")
 
 
 class STPValidationError(ValueError):
@@ -560,15 +555,15 @@ REQUIREMENT:
                 )
 
     try:
-        # Waits and retries while Gemini is busy, then hands over to STP_FALLBACK_MODEL (shared helper).
+        # Waits and retries while Gemini is busy, then uses the shared fallback model if configured.
         response, validated, model = call_with_retry(
-            attempt, "STP Preparation Agent", prefix="STP_LLM_", fallback_env="STP_FALLBACK_MODEL"
+            attempt, "STP Preparation Agent", prefix="STP_LLM_"
         )
     finally:
         client.close()
 
     if with_usage:
-        usage = normalize_llm_usage(response, provider="google", model=model)
+        usage = normalize_llm_usage(response, provider="gemini", model=model)
         return validated, usage
     return validated
 
@@ -865,7 +860,7 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
             "step_outputs": {"stp_preparation": stp_plan},
             "pending_approval": "stp_preparation",
             "approval_next": "stp_execution",
-            "llm_usage": stp_plan.get("llm_usage") or normalize_llm_usage(provider="google", model=_stp_model()),
+            "llm_usage": stp_plan.get("llm_usage") or normalize_llm_usage(provider="gemini", model=_stp_model()),
             "error": None,
         }
     except Exception as exc:

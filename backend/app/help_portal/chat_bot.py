@@ -3,8 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.help_portal.retriever import HelpPortalRetriever
-
-from langchain_google_genai import ChatGoogleGenerativeAI
+from app.llm.provider import build_chat_model
 
 
 class RAGChatService:
@@ -13,10 +12,7 @@ class RAGChatService:
 
         self.retriever = HelpPortalRetriever()
 
-        self.llm = ChatGoogleGenerativeAI(
-            model="gemini-3.6-flash",
-            temperature=0.2,
-        )
+        self.llm = build_chat_model(temperature=0.2)
 
     def _build_context(
         self,

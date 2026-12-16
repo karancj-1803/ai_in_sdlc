@@ -9,6 +9,13 @@ from pydantic import BaseModel, Field
 
 from app.graph.state import AgentState
 from app.agents.llm_retry import call_with_retry, is_transient_llm_error
+from app.llm.provider import (
+    LLMConfigError,
+    build_chat_model,
+    get_provider,
+    resolve_api_key,
+    required_api_key_env_names,
+)
 from app.utils import log_agent_file, log_agent_terminal
 
 
@@ -24,37 +31,18 @@ def _is_rag_enabled() -> bool:
 
 
 def _get_llm_provider() -> str:
-    return (
-        (os.getenv("API_PROVIDER") or os.getenv("LLM_PROVIDER") or "google")
-        .strip()
-        .lower()
-    )
+    return get_provider()
 
 
 def _get_api_key(provider: str) -> Optional[str]:
-    provider_aliases = {
-        "openai": ["OPENAI_API_KEY", "API_KEY"],
-        "azure": ["AZURE_OPENAI_API_KEY", "API_KEY"],
-        "google": ["GOOGLE_API_KEY", "API_KEY"],
-        "anthropic": ["ANTHROPIC_API_KEY", "API_KEY"],
-        "groq": ["GROQ_API_KEY", "API_KEY"],
-    }
-    for env_name in provider_aliases.get(provider, ["API_KEY"]):
-        value = os.getenv(env_name)
-        if value and value.strip():
-            return value.strip()
-    return None
+    try:
+        return resolve_api_key(provider)
+    except LLMConfigError:
+        return None
 
 
 def _get_required_env_names(provider: str) -> list[str]:
-    provider_aliases = {
-        "openai": ["OPENAI_API_KEY", "API_KEY"],
-        "azure": ["AZURE_OPENAI_API_KEY", "API_KEY"],
-        "google": ["GOOGLE_API_KEY", "API_KEY"],
-        "anthropic": ["ANTHROPIC_API_KEY", "API_KEY"],
-        "groq": ["GROQ_API_KEY", "API_KEY"],
-    }
-    return provider_aliases.get(provider, ["API_KEY"])
+    return list(required_api_key_env_names(provider))
 
 
 def _validate_llm_configuration() -> str:
@@ -67,79 +55,25 @@ def _validate_llm_configuration() -> str:
             f"Missing LLM API key for provider '{provider}'. Set one of: {', '.join(env_names)}."
         )
 
-    if provider == "azure":
-        endpoint = os.getenv("AZURE_OPENAI_ENDPOINT")
-        deployment = os.getenv("AZURE_OPENAI_DEPLOYMENT")
-        if not endpoint or not deployment:
-            raise ValueError(
-                "Azure provider is selected but AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_DEPLOYMENT are not configured."
-            )
+    if provider == "azure" and (
+        not os.getenv("AZURE_OPENAI_ENDPOINT")
+        or not os.getenv("AZURE_OPENAI_DEPLOYMENT")
+    ):
+        raise LLMConfigError(
+            "Azure provider is selected but AZURE_OPENAI_ENDPOINT and "
+            "AZURE_OPENAI_DEPLOYMENT are not configured."
+        )
 
     return provider
 
 
 def _build_langchain_model(model_override: Optional[str] = None) -> Optional[Any]:
     provider = _get_llm_provider()
-    api_key = _get_api_key(provider)
-
-    if not api_key:
-        return None
-
-    try:
-        if provider == "openai":
-            from langchain_openai import ChatOpenAI
-
-            return ChatOpenAI(
-                model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-                temperature=float(os.getenv("OPENAI_TEMPERATURE", "0.2")),
-                api_key=api_key,
-            )
-
-        if provider == "azure":
-            from langchain_openai import AzureChatOpenAI
-
-            endpoint = os.getenv("AZURE_OPENAI_ENDPOINT")
-            deployment = os.getenv("AZURE_OPENAI_DEPLOYMENT")
-            if not endpoint or not deployment:
-                return None
-            return AzureChatOpenAI(
-                azure_deployment=deployment,
-                azure_endpoint=endpoint,
-                api_key=api_key,
-                temperature=float(os.getenv("OPENAI_TEMPERATURE", "0.2")),
-            )
-
-        if provider in {"google", "gemini"}:
-            from langchain_google_genai import ChatGoogleGenerativeAI
-
-            return ChatGoogleGenerativeAI(
-                model=model_override or os.getenv("GOOGLE_MODEL", "gemini-1.5-flash"),
-                temperature=float(os.getenv("OPENAI_TEMPERATURE", "0.2")),
-                google_api_key=api_key,
-                max_retries=1,  # waiting and backup-model switching are done by call_with_retry
-            )
-
-        if provider == "anthropic":
-            from langchain_anthropic import ChatAnthropic
-
-            return ChatAnthropic(
-                model=os.getenv("ANTHROPIC_MODEL", "claude-3-haiku-20240307"),
-                temperature=float(os.getenv("OPENAI_TEMPERATURE", "0.2")),
-                api_key=api_key,
-            )
-
-        if provider == "groq":
-            from langchain_groq import ChatGroq
-
-            return ChatGroq(
-                model=os.getenv("GROQ_MODEL", "llama-3.1-8b-instant"),
-                temperature=float(os.getenv("OPENAI_TEMPERATURE", "0.2")),
-                api_key=api_key,
-            )
-    except Exception:
-        return None
-
-    return None
+    return build_chat_model(
+        model_override=model_override if provider == "gemini" else None,
+        temperature=float(os.getenv("OPENAI_TEMPERATURE", "0.2")),
+        max_retries=1,
+    )
 
 
 class IssueSummary(BaseModel):

@@ -88,7 +88,7 @@ class JiraClosureDraftTests(unittest.TestCase):
             self.assertEqual(status["fix"], "Replaced CInt with CLng (orders/Calc.asp)")
 
     def test_missing_model_configuration_still_drafts(self):
-        with patch("app.agents.jira_closure.build_llm", side_effect=RuntimeError("no key")):
+        with patch("app.agents.jira_closure.build_chat_model", side_effect=RuntimeError("no key")):
             status = run_jira_closure(fixed_state())["jira_closure_status"]
         self.assertEqual(status["root_cause"], "CInt overflows above 32767")
 

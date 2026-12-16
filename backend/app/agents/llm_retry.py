@@ -5,7 +5,7 @@ Settings (all optional):
   LLM_MAX_RETRIES=5                  waits and tries again this many times per model
   LLM_RETRY_BACKOFF_SECONDS=3        first wait, doubled each time
   LLM_MAX_RETRY_BACKOFF_SECONDS=60   longest single wait
-  LLM_FALLBACK_MODEL=                backup Google model, used when the main one stays busy
+  LLM_FALLBACK_MODEL=                backup Gemini model, used when the main one stays busy
 """
 from __future__ import annotations
 

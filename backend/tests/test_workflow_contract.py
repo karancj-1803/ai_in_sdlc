@@ -116,7 +116,7 @@ class WorkflowContractTests(unittest.TestCase):
         rejected_state = {"pending_approval": "code_development"}
         self.assertIsNotNone(rejected_state)
 
-    def test_normalizes_google_usage_metadata_object(self):
+    def test_normalizes_gemini_usage_metadata_object(self):
         class UsageMetadata:
             prompt_token_count = 736
             candidates_token_count = 509
@@ -124,7 +124,7 @@ class WorkflowContractTests(unittest.TestCase):
         class Response:
             usage_metadata = UsageMetadata()
 
-        usage = normalize_llm_usage(Response(), provider="google", model="gemini-3.5-flash-lite")
+        usage = normalize_llm_usage(Response(), provider="gemini", model="gemini-3.5-flash-lite")
         self.assertEqual(usage["input_tokens"], 736)
         self.assertEqual(usage["output_tokens"], 509)
         self.assertEqual(usage["total_tokens"], 1245)

@@ -8,6 +8,7 @@ from typing import Any, Dict, List
 from dotenv import load_dotenv
 
 from app.graph.state import AgentState
+from app.llm.provider import resolve_api_key, resolve_model
 from app.utils import normalize_llm_usage
 
 
@@ -265,8 +266,8 @@ def run_code_review(state: AgentState) -> Dict[str, Any]:
 
     try:
         review_input = _build_review_input(state)
-        api_key = os.getenv("CODE_REVIEW_GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
-        model = os.getenv("CODE_REVIEW_GEMINI_MODEL") or os.getenv("GEMINI_MODEL") or os.getenv("GOOGLE_MODEL") or "gemini-3.5-flash-lite"
+        api_key = resolve_api_key("gemini")
+        model = resolve_model("gemini")
         review_root = _CODE_REVIEW_ROOT
 
         orchestrator_module = importlib.import_module("code_review_agent.orchestrator")
@@ -280,8 +281,8 @@ def run_code_review(state: AgentState) -> Dict[str, Any]:
         aliased_usage = review_feedback.get("llmUsage") or review_feedback.get("llm_usage") or {}
         canonical_usage = normalize_llm_usage(
             aliased_usage,
-            provider="google",
-            model=os.getenv("CODE_REVIEW_GEMINI_MODEL", "gemini-3.7-flash"),
+            provider="gemini",
+            model=model,
         )
         review_feedback["llm_usage"] = canonical_usage
         review_feedback["is_passed"] = report.ready_for_merge

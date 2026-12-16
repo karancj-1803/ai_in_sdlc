@@ -6,7 +6,6 @@ Gemini (free) for OpenAI or Anthropic is a one-line config change
 """
 import json
 import logging
-import os
 import re
 import time
 from abc import ABC, abstractmethod
@@ -14,6 +13,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from app.agents.llm_retry import call_with_retry, is_transient_llm_error
+from app.llm.provider import build_provider_client
 
 logger = logging.getLogger(__name__)
 
@@ -132,16 +132,12 @@ def _format_count(count):
 class GeminiClient(LLMClient):
     def __init__(self, model, **kw):
         super().__init__(model, **kw)
-        from google import genai
-
-        key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-        if not key:
-            raise RuntimeError("Set GEMINI_API_KEY (free key: https://aistudio.google.com/apikey)")
-        self._genai = genai
         from google.genai import types
 
         # 60s hard timeout so a hung request can never freeze the run
-        self._client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=60000))
+        self._client = build_provider_client(
+            "gemini", http_options=types.HttpOptions(timeout=60000)
+        )
 
     def _complete(self, system, prompt):
         from google.genai import types
@@ -164,12 +160,12 @@ class GeminiClient(LLMClient):
         )
 
 
-class OpenAIClient(LLMClient):
+class OpenAICompatibleClient(LLMClient):
+    provider = "openai"
+
     def __init__(self, model, **kw):
         super().__init__(model, **kw)
-        from openai import OpenAI
-
-        self._client = OpenAI()  # reads OPENAI_API_KEY
+        self._client = build_provider_client(self.provider)
 
     def _complete(self, system, prompt):
         resp = self._client.chat.completions.create(
@@ -187,12 +183,22 @@ class OpenAIClient(LLMClient):
         )
 
 
+class OpenAIClient(OpenAICompatibleClient):
+    provider = "openai"
+
+
+class AzureClient(OpenAICompatibleClient):
+    provider = "azure"
+
+
+class GroqClient(OpenAICompatibleClient):
+    provider = "groq"
+
+
 class AnthropicClient(LLMClient):
     def __init__(self, model, **kw):
         super().__init__(model, **kw)
-        import anthropic
-
-        self._client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY
+        self._client = build_provider_client("anthropic")
 
     def _complete(self, system, prompt):
         resp = self._client.messages.create(
@@ -219,7 +225,13 @@ class AnthropicClient(LLMClient):
 
 
 def create_llm(provider: str, model: str, min_interval_sec: float = 0.0) -> LLMClient:
-    providers = {"gemini": GeminiClient, "openai": OpenAIClient, "anthropic": AnthropicClient}
+    providers = {
+        "gemini": GeminiClient,
+        "openai": OpenAIClient,
+        "azure": AzureClient,
+        "anthropic": AnthropicClient,
+        "groq": GroqClient,
+    }
     if provider not in providers:
         raise ValueError(f"Unknown provider '{provider}'. Choose from {list(providers)}")
     return providers[provider](model, min_interval_sec=min_interval_sec)

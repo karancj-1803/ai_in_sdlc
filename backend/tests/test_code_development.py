@@ -354,7 +354,7 @@ class CodeDevelopmentTests(unittest.TestCase):
             (repo / "calc.js").write_text("a = 1\ntotal = 1\n", encoding="utf-8")
             fixes = [{"file": "calc.js", "start_line": 2, "end_line": 2, "old_code": "total = 1",
                       "new_code": "total = 2", "why": "w", "syntax": "ok", "warnings": []}]
-            env = {"BASE_ROOT_DIRECTORY": str(repo), "LLM_PROVIDER": "google"}
+            env = {"BASE_ROOT_DIRECTORY": str(repo), "LLM_PROVIDER": "gemini"}
             agent = CodingAgent()
             agent.last_llm_usage = {"total_tokens": 999, "call_count": 5}  # left over from an earlier run
             with patch.dict("os.environ", env, clear=True):
@@ -362,7 +362,7 @@ class CodeDevelopmentTests(unittest.TestCase):
             usage = out["code_patch"]["llm_usage"]
             self.assertEqual((usage["total_tokens"], usage["call_count"]), (0, 0))
             self.assertTrue(usage["usage_available"])  # known to be zero: no model was called
-            self.assertEqual(usage["provider"], "google")
+            self.assertEqual(usage["provider"], "gemini")
 
     def test_vbscript_structure_check_is_not_run_on_other_languages(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -710,7 +710,7 @@ class ModelWritesTheFixTests(unittest.TestCase):
         fixes = [self._fix(), {"file": "other.js", "start_line": 1, "end_line": 1, "old_code": "z = 1",
                                "new_code": "z = 2", "why": "w", "syntax": "ok", "warnings": []}]
         usage = {"input_tokens": 100, "output_tokens": 10, "total_tokens": 110, "call_count": 1,
-                 "usage_available": True, "source": "provider", "provider": "google", "model": "m"}
+                 "usage_available": True, "source": "provider", "provider": "gemini", "model": "m"}
         with self._model(self._proposal(), self._proposal(old="z = 1", new="z = 9"), usage=usage), \
                 patch.dict("os.environ", {}, clear=True):
             out = self.agent.execute(self._state(fixes=fixes))

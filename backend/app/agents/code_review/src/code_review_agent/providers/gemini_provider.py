@@ -45,7 +45,7 @@ class GeminiProvider:
         max_retries = self._int_env("CODE_REVIEW_LLM_MAX_RETRIES", 5)
         backoff = self._int_env("CODE_REVIEW_LLM_RETRY_BACKOFF_SECONDS", 3)
         max_backoff = self._int_env("CODE_REVIEW_LLM_MAX_RETRY_BACKOFF_SECONDS", 60)
-        fallback = os.getenv("CODE_REVIEW_GEMINI_FALLBACK_MODEL", "").strip()
+        fallback = os.getenv("LLM_FALLBACK_MODEL", "").strip()
         models = [self.model] + ([fallback] if fallback and fallback != self.model else [])
 
         response = None

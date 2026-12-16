@@ -1,3 +1,6 @@
+import os
+from unittest.mock import patch
+
 from code_review_agent.models import ChangedRegion, Finding, ReviewInput, TicketDetails, LLMReviewResult
 from code_review_agent.orchestrator import CodeReviewOrchestrator
 
@@ -35,6 +38,22 @@ def test_missing_developed_code_returns_insufficient_input():
     assert report.overall_result == "INSUFFICIENT_INPUT"
     assert report.ready_for_merge is False
     assert "Developed_code" in report.llm_provider_error
+
+
+def test_orchestrator_uses_shared_model_by_default():
+    with patch.dict(
+        os.environ,
+        {
+            "API_PROVIDER": "gemini",
+            "LLM_MODEL": "shared-model",
+            "GEMINI_MODEL": "provider-model",
+        },
+        clear=False,
+    ), patch("code_review_agent.orchestrator.GeminiProvider") as provider:
+        CodeReviewOrchestrator(api_key="shared-key")
+
+    provider.assert_called_once()
+    assert provider.call_args.args[:2] == ("shared-key", "shared-model")
 
 
 def test_critical_llm_security_finding_fails():

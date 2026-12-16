@@ -78,11 +78,11 @@ class JiraAnalysisAgentTests(unittest.TestCase):
                 "completion_tokens": 64,
                 "total_tokens": 192,
                 "model": "gpt-4o-mini",
-                "provider": "google"
+                "provider": "gemini"
             }
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="google"), patch(
+        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
             "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
@@ -158,7 +158,7 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             }
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="google"), patch(
+        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
             "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
@@ -216,7 +216,7 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             }
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="google"), patch(
+        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
             "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
@@ -258,7 +258,7 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             },
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="google"), patch(
+        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
             "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
@@ -300,7 +300,7 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             },
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="google"), patch(
+        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
             "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
@@ -345,7 +345,7 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             },
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="google"), patch(
+        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
             "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
@@ -426,7 +426,7 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             },
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="google"), patch(
+        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
             "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
@@ -495,7 +495,7 @@ class JiraAnalysisAgentTests(unittest.TestCase):
         }]
 
         with patch.dict("os.environ", {"RAG": "1"}), patch(
-            "app.agents.jira_analysis._validate_llm_configuration", return_value="google"
+            "app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"
         ), patch(
             "app.agents.jira_analysis.retrieve_help_context", return_value=retrieved_docs
         ), patch("app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response) as mock_llm:
@@ -534,7 +534,7 @@ class JiraAnalysisAgentTests(unittest.TestCase):
         }
 
         with patch.dict("os.environ", {"RAG": "0"}), patch(
-            "app.agents.jira_analysis._validate_llm_configuration", return_value="google"
+            "app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"
         ), patch(
             "app.agents.jira_analysis.retrieve_help_context"
         ) as mock_retrieve, patch(
@@ -558,7 +558,7 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             }
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="google"), patch(
+        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
             "app.agents.jira_analysis.retrieve_help_context", return_value=[]
         ), patch("app.agents.jira_analysis._invoke_llm_analysis", side_effect=RuntimeError("LLM unavailable")):
             result = run_jira_analysis(state)
@@ -634,7 +634,7 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             },
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="google"), patch(
+        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
             "app.agents.jira_analysis.retrieve_help_context", return_value=[]
         ), patch("app.agents.jira_analysis._invoke_llm_analysis", return_value=None):
             result = run_jira_analysis(state)
@@ -664,7 +664,7 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             "jira_decision": None,
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="google"), patch(
+        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
             "app.agents.jira_analysis.retrieve_help_context", return_value=[]
         ), patch("app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response):
             result = run_jira_analysis(state)

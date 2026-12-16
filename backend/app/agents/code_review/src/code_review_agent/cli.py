@@ -32,7 +32,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--source-branch", default=None, help="Local/source branch name")
     parser.add_argument("--ticket-json", default=None, help="Optional ticket metadata JSON file")
     parser.add_argument("--api-key", default=None, help="Gemini API key (or set GEMINI_API_KEY)")
-    parser.add_argument("--model", default=None, help="Gemini model (or set GEMINI_MODEL)")
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Gemini model override (otherwise use shared LLM_MODEL or GEMINI_MODEL)",
+    )
     parser.add_argument("--reports-dir", default="reports", help="Folder for generated reports")
     parser.add_argument("--debug-input", action="store_true", help="Print the complete normalized review input before LLM analysis")
     return parser

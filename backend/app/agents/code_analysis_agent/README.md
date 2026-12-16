@@ -40,7 +40,7 @@ is unset or empty. The per-project subfolder is always added because the indexer
 replaces its whole output folder. Changing `BASE_ROOT_DIRECTORY`
 therefore automatically switches to that project's index.
 
-    API_PROVIDER=openai|azure|google|anthropic
+    API_PROVIDER=openai|azure|gemini|anthropic
     <PROVIDER>_API_KEY=...          (or API_KEY)
     LLM_MODEL=<a currently available model name>   (or <PROVIDER>_MODEL; no stale defaults)
     CODE_ANALYSIS_MAX_TURNS=30      (optional, model calls per ticket)

@@ -35,22 +35,23 @@ def load_code_review_env(project_root: Path | None = None) -> None:
 
 
 def get_gemini_config(api_key: str | None = None, model: str | None = None) -> tuple[str, str]:
-    """Resolve explicit provider settings, code-review settings, then generic settings."""
+    """Resolve explicit arguments, then the shared provider configuration."""
     load_code_review_env()
 
     resolved_api_key = (
         api_key
-        or os.getenv("CODE_REVIEW_GEMINI_API_KEY")
         or os.getenv("GEMINI_API_KEY")
-        or os.getenv("GOOGLE_API_KEY")
         or ""
     )
 
+    configured_provider = (
+        os.getenv("API_PROVIDER") or os.getenv("LLM_PROVIDER") or "gemini"
+    ).strip().lower()
+    shared_model = os.getenv("LLM_MODEL", "").strip() if configured_provider == "gemini" else ""
     resolved_model = (
         model
-        or os.getenv("CODE_REVIEW_GEMINI_MODEL")
+        or shared_model
         or os.getenv("GEMINI_MODEL")
-        or os.getenv("GOOGLE_MODEL")
         or DEFAULT_GEMINI_MODEL
     )
 

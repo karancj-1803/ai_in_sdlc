@@ -22,8 +22,8 @@ Set credentials:
 
 ```powershell
 Copy-Item .env.example .env
-# Edit .env and set GEMINI_API_KEY and GEMINI_MODEL
-# GEMINI_MODEL defaults to gemini-3.5-flash-lite
+# Edit .env and set the shared Gemini key and model
+# GEMINI_MODEL defaults to gemini-3.5-flash-lite; LLM_MODEL overrides it when Gemini is selected
 ```
 
 ## Run

@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
 from app.agents.llm_retry import call_with_retry
+from app.llm.provider import build_chat_model, get_provider, resolve_model
 from app.agents.code_analysis_agent.indexer import RepositoryIndexer
 from app.agents.code_analysis_agent.language_registry import detect_language
 from app.agents.code_checks import structure_warnings
@@ -895,71 +896,13 @@ class CodingAgent:
                 aligned.append(old_indent + line[len(line_indent):])
         return "\n".join(aligned)
 
-    def _get_api_key(self, provider: str) -> Optional[str]:
-        aliases = {
-            "openai": ["OPENAI_API_KEY", "API_KEY"],
-            "azure": ["AZURE_OPENAI_API_KEY", "API_KEY"],
-            "google": ["GOOGLE_API_KEY", "API_KEY"],
-            "anthropic": ["ANTHROPIC_API_KEY", "API_KEY"],
-            "groq": ["GROQ_API_KEY", "API_KEY"],
-        }
-        for name in aliases.get(provider, ["API_KEY"]):
-            value = os.getenv(name)
-            if value and value.strip():
-                return value.strip()
-        return None
-
     def _build_langchain_model(self, model_override: Optional[str] = None) -> Any:
-        provider = (os.getenv("API_PROVIDER") or os.getenv("LLM_PROVIDER") or "").strip().lower()
-        if not provider:
-            raise ValueError("LLM_PROVIDER or API_PROVIDER is required for code patch generation.")
-
-        api_key = self._get_api_key(provider)
-        if not api_key:
-            raise ValueError(f"Missing API key for code patch provider '{provider}'.")
-
-        if provider == "openai":
-            from langchain_openai import ChatOpenAI
-            return ChatOpenAI(
-                model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-                temperature=float(os.getenv("OPENAI_TEMPERATURE", "0.1")),
-                api_key=api_key,
-            )
-        if provider == "azure":
-            from langchain_openai import AzureChatOpenAI
-            endpoint = os.getenv("AZURE_OPENAI_ENDPOINT")
-            deployment = os.getenv("AZURE_OPENAI_DEPLOYMENT")
-            if not endpoint or not deployment:
-                raise ValueError("Azure code patch generation requires AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_DEPLOYMENT.")
-            return AzureChatOpenAI(
-                azure_deployment=deployment,
-                azure_endpoint=endpoint,
-                api_key=api_key,
-                temperature=float(os.getenv("OPENAI_TEMPERATURE", "0.1")),
-            )
-        if provider in {"google", "gemini"}:
-            from langchain_google_genai import ChatGoogleGenerativeAI
-            return ChatGoogleGenerativeAI(
-                model=model_override or os.getenv("GOOGLE_MODEL", "gemini-1.5-flash"),
-                temperature=float(os.getenv("OPENAI_TEMPERATURE", "0.1")),
-                google_api_key=api_key,
-                max_retries=1,  # waiting and backup-model switching are done by call_with_retry
-            )
-        if provider == "anthropic":
-            from langchain_anthropic import ChatAnthropic
-            return ChatAnthropic(
-                model=os.getenv("ANTHROPIC_MODEL", "claude-3-haiku-20240307"),
-                temperature=float(os.getenv("OPENAI_TEMPERATURE", "0.1")),
-                api_key=api_key,
-            )
-        if provider == "groq":
-            from langchain_groq import ChatGroq
-            return ChatGroq(
-                model=os.getenv("GROQ_MODEL", "llama-3.1-8b-instant"),
-                temperature=float(os.getenv("OPENAI_TEMPERATURE", "0.1")),
-                api_key=api_key,
-            )
-        raise ValueError(f"Unsupported code patch provider: {provider}")
+        provider = get_provider()
+        return build_chat_model(
+            model_override=model_override if provider == "gemini" else None,
+            temperature=float(os.getenv("OPENAI_TEMPERATURE", "0.1")),
+            max_retries=1,
+        )
 
     def generate_patch(
         self,
@@ -979,6 +922,8 @@ class CodingAgent:
 
     def _generate_patch_once(self, patch_prompt: str, model_override: Optional[str] = None) -> PatchProposal:
         llm = self._build_langchain_model(model_override)
+        provider = get_provider()
+        model_name = resolve_model(provider, model_override)
 
         try:
             from langchain_core.prompts import ChatPromptTemplate
@@ -997,7 +942,9 @@ class CodingAgent:
                 result = (prompt | structured_model).invoke({"patch_request": patch_prompt})
                 raw_response = result.get("raw") if isinstance(result, dict) else None
                 if raw_response is not None:
-                    self.last_llm_usage = normalize_llm_usage(raw_response, provider=(os.getenv("API_PROVIDER") or os.getenv("LLM_PROVIDER") or "unknown"), model=os.getenv("LLM_MODEL", ""))
+                    self.last_llm_usage = normalize_llm_usage(
+                        raw_response, provider=provider, model=model_name
+                    )
                 if isinstance(result, dict) and "parsed" in result:
                     parsed = result["parsed"]
                     if isinstance(parsed, PatchProposal):
@@ -1010,7 +957,9 @@ class CodingAgent:
                     return PatchProposal.model_validate(result)
 
             response = llm.invoke(prompt.format_messages(patch_request=patch_prompt))
-            self.last_llm_usage = normalize_llm_usage(response, provider=(os.getenv("API_PROVIDER") or os.getenv("LLM_PROVIDER") or "unknown"), model=os.getenv("LLM_MODEL", ""))
+            self.last_llm_usage = normalize_llm_usage(
+                response, provider=provider, model=model_name
+            )
             content = getattr(response, "content", str(response))
             if not isinstance(content, str):
                 raise ValueError("The code patch model returned non-text content.")

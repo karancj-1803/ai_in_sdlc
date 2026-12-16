@@ -3,6 +3,7 @@ python-docx>=1.1
 python-dotenv>=1.0
 google-genai>=1.0
 
-# Optional - only needed when you switch providers
+# Optional - only needed when you switch providers (Azure uses the OpenAI SDK).
 # openai>=1.50
 # anthropic>=0.40
+# groq>=0.11

@@ -30,20 +30,20 @@ class CodeReviewRetryTests(unittest.TestCase):
 
     def test_retries_a_busy_model_until_it_recovers(self):
         busy = RuntimeError("503 UNAVAILABLE high demand")
-        result, call, sleep = self._run([busy, busy, _ok()], {"CODE_REVIEW_LLM_MAX_RETRIES": "3", "CODE_REVIEW_GEMINI_FALLBACK_MODEL": ""})
+        result, call, sleep = self._run([busy, busy, _ok()], {"CODE_REVIEW_LLM_MAX_RETRIES": "3", "LLM_FALLBACK_MODEL": ""})
         self.assertEqual(result[0], {"ok": True})
         self.assertEqual(call.call_count, 3)
         self.assertEqual(sleep.call_count, 2)
 
     def test_switches_to_backup_model_after_retries(self):
         busy = RuntimeError("503 UNAVAILABLE")
-        result, call, _ = self._run([busy, busy, _ok()], {"CODE_REVIEW_LLM_MAX_RETRIES": "1", "CODE_REVIEW_GEMINI_FALLBACK_MODEL": "backup"})
+        result, call, _ = self._run([busy, busy, _ok()], {"CODE_REVIEW_LLM_MAX_RETRIES": "1", "LLM_FALLBACK_MODEL": "backup"})
         self.assertEqual(result[0], {"ok": True})
         self.assertEqual(call.call_args_list[-1].kwargs["model"], "backup")
 
     def test_gives_up_with_clear_error_when_still_busy(self):
         busy = RuntimeError("503 UNAVAILABLE")
-        result, call, _ = self._run(busy, {"CODE_REVIEW_LLM_MAX_RETRIES": "2", "CODE_REVIEW_GEMINI_FALLBACK_MODEL": ""})
+        result, call, _ = self._run(busy, {"CODE_REVIEW_LLM_MAX_RETRIES": "2", "LLM_FALLBACK_MODEL": ""})
         self.assertIsInstance(result, gp.GeminiProviderError)
         self.assertIn("busy", str(result))
         self.assertEqual(call.call_count, 3)
