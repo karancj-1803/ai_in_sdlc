@@ -120,6 +120,26 @@ class CodeAnalysisContractTests(unittest.TestCase):
 
             self.assertEqual(_artifact_folder(), (explicit / "ProjectA_artifacts").resolve())
 
+    def test_relative_artifact_folder_resolves_from_repository_root(self):
+        os.environ["BASE_ROOT_DIRECTORY"] = str(Path("ProjectA"))
+        os.environ["CODE_ANALYSIS_ARTIFACTS_FOLDER"] = (
+            "backend/app/agents/code_analysis_agent/artifacts"
+        )
+        os.environ["PROJECT_NAME"] = "ProjectA"
+
+        self.assertEqual(
+            _artifact_folder(),
+            (
+                Path(__file__).resolve().parents[2]
+                / "backend"
+                / "app"
+                / "agents"
+                / "code_analysis_agent"
+                / "artifacts"
+                / "ProjectA_artifacts"
+            ).resolve(),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

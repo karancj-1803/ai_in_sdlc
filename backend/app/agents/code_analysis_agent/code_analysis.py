@@ -18,6 +18,8 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.env_config import env_path
+
 from .agent import investigate
 from .artifact_manager import ensure_artifacts
 from .llm import get_provider
@@ -194,9 +196,8 @@ def _project_name(workspace_root: Path) -> str:
 
 
 def _artifact_folder(state: Optional[Dict[str, Any]] = None) -> Path:
-    configured = (os.getenv("CODE_ANALYSIS_ARTIFACTS_FOLDER") or "").strip()
     project_name = _project_name(_workspace_root(state))
-    root = Path(configured) if configured else DEFAULT_ARTIFACTS_ROOT
+    root = env_path("CODE_ANALYSIS_ARTIFACTS_FOLDER", DEFAULT_ARTIFACTS_ROOT)
     # Always a per-project subfolder: the indexer replaces its whole output folder.
     return (root / f"{project_name}_artifacts").resolve()
 

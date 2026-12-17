@@ -46,4 +46,28 @@ def env_bool(name: str, default: bool) -> bool:
 
 def env_path(name: str, default: Path) -> Path:
     value = env_str(name, "")
-    return Path(value).expanduser().resolve() if value else default
+    if not value:
+        return default
+
+    path = Path(value.replace("\\", "/")).expanduser()
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    return path.resolve()
+
+
+def env_model_reference(name: str, default: str | Path) -> str:
+    value = env_str(name, "")
+    if not value:
+        return str(default)
+
+    normalized_value = value.replace("\\", "/")
+    path = Path(normalized_value).expanduser()
+    if path.is_absolute():
+        return str(path.resolve())
+
+    project_relative_path = (PROJECT_ROOT / path).resolve()
+    if project_relative_path.exists() or normalized_value.startswith(
+        ("backend/", "./", "../")
+    ):
+        return str(project_relative_path)
+    return value

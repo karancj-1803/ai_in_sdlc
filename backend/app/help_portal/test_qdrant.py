@@ -1,6 +1,9 @@
+from pathlib import Path
+
 from sentence_transformers import SentenceTransformer
 from qdrant_client import QdrantClient
 
+from app.env_config import env_model_reference, env_path
 
 # =====================================================
 # CONFIG
@@ -8,9 +11,12 @@ from qdrant_client import QdrantClient
 
 COLLECTION_NAME = "help_portal_knowledge"
 
-MODEL_PATH = "C:\\Users\\2000207829\\Downloads\\jira-agent-main\\jira-agent-main\\backend\\app\\help_portal\\model\\all-MiniLM-L6-v2"
-
-QDRANT_PATH = "C:\\Users\\2000207829\\Downloads\\jira-agent-main\\jira-agent-main\\backend\\app\\help_portal\\qdrant_db"
+HELP_PORTAL_DIR = Path(__file__).resolve().parent
+MODEL_PATH = env_model_reference(
+    "EMBEDDING_MODEL_URL",
+    HELP_PORTAL_DIR / "model" / "all-MiniLM-L6-v2",
+)
+QDRANT_PATH = str(env_path("QDRANT_URL", HELP_PORTAL_DIR / "qdrant_db"))
 
 
 # =====================================================

@@ -39,7 +39,35 @@ class EnvConfigTests(unittest.TestCase):
         default = Path("/tmp/default")
         self.assertEqual(cfg.env_path("P", default), default)
         with patch.dict(os.environ, {"P": "."}, clear=True):
-            self.assertEqual(cfg.env_path("P", default), Path(".").resolve())
+            self.assertEqual(cfg.env_path("P", default), cfg.PROJECT_ROOT)
+
+    @patch.dict(os.environ, {"P": "backend\\app\\help_portal\\qdrant_db"}, clear=True)
+    def test_relative_paths_resolve_from_project_root_across_separators(self):
+        self.assertEqual(
+            cfg.env_path("P", Path("unused")),
+            (cfg.PROJECT_ROOT / "backend" / "app" / "help_portal" / "qdrant_db").resolve(),
+        )
+
+    @patch.dict(os.environ, {"MODEL": "backend/app/help_portal/model/all-MiniLM-L6-v2"}, clear=True)
+    def test_relative_model_directory_resolves_from_project_root(self):
+        self.assertEqual(
+            cfg.env_model_reference("MODEL", "fallback"),
+            str(cfg.PROJECT_ROOT / "backend" / "app" / "help_portal" / "model" / "all-MiniLM-L6-v2"),
+        )
+
+    @patch.dict(os.environ, {"MODEL": "sentence-transformers/all-MiniLM-L6-v2"}, clear=True)
+    def test_model_identifier_is_preserved(self):
+        self.assertEqual(
+            cfg.env_model_reference("MODEL", "fallback"),
+            "sentence-transformers/all-MiniLM-L6-v2",
+        )
+
+    @patch.dict(os.environ, {"MODEL": "backend/not-installed/model"}, clear=True)
+    def test_missing_repository_relative_model_stays_a_path(self):
+        self.assertEqual(
+            cfg.env_model_reference("MODEL", "fallback"),
+            str(cfg.PROJECT_ROOT / "backend" / "not-installed" / "model"),
+        )
 
 
 class PlannerFallbackSwitchTests(unittest.TestCase):

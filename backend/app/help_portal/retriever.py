@@ -1,21 +1,24 @@
 from __future__ import annotations
 
 import logging
-import os
+from pathlib import Path
 
 from sentence_transformers import SentenceTransformer
 from qdrant_client import QdrantClient
-from dotenv import load_dotenv
+
+from app.env_config import env_model_reference, env_path, env_str
 
 logger = logging.getLogger(__name__)
 
-load_dotenv()
-
-COLLECTION_NAME = os.getenv('QDRANT_COLLECTION_NAME')
-
-MODEL_PATH = os.getenv('EMBEDDING_MODEL_URL')
-
-QDRANT_PATH = os.getenv('QDRANT_URL')
+HELP_PORTAL_DIR = Path(__file__).resolve().parent
+COLLECTION_NAME = env_str("QDRANT_COLLECTION_NAME", "help_portal_knowledge_with_url")
+MODEL_PATH = env_model_reference(
+    "EMBEDDING_MODEL_URL",
+    HELP_PORTAL_DIR / "model" / "all-MiniLM-L6-v2",
+)
+QDRANT_PATH = str(
+    env_path("QDRANT_URL", HELP_PORTAL_DIR / "qdrant_db")
+)
 
 
 class HelpPortalRetriever:

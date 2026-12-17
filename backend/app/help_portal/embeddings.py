@@ -8,8 +8,13 @@ from typing import Any
 from sentence_transformers import SentenceTransformer
 from tqdm import tqdm
 
+from app.env_config import env_model_reference
 
-MODEL_PATH = r"C:\Users\2000207829\Downloads\jira-agent-main\jira-agent-main\backend\app\help_portal\model\all-MiniLM-L6-v2"
+HELP_PORTAL_DIR = Path(__file__).resolve().parent
+MODEL_PATH = env_model_reference(
+    "EMBEDDING_MODEL_URL",
+    HELP_PORTAL_DIR / "model" / "all-MiniLM-L6-v2",
+)
 
 BATCH_SIZE = 64
 
@@ -213,9 +218,10 @@ def generate_embedding_points(
 
 if __name__ == "__main__":
 
+    output_dir = HELP_PORTAL_DIR / "output"
     points = generate_embedding_points(
-        chunks_path="C:\\Users\\2000207829\\Downloads\\jira-agent-main\\jira-agent-main\\backend\\app\\help_portal\\output\\chunks_with_url.json",
-        output_path="app/help_portal/output/embedding_points.json",
+        chunks_path=output_dir / "chunks_with_url.json",
+        output_path=output_dir / "embedding_points.json",
     )
 
     print(

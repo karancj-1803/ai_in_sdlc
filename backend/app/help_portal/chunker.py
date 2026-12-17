@@ -284,9 +284,9 @@ if __name__ == "__main__":
         level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
     )
 
-    knowledge_base_path = Path("C:\\Users\\2000207829\\Downloads\\jira-agent-main\\jira-agent-main\\backend\\OLD FILES\\knowledge_base_with_url.json")
-
-    output_path = Path("app/help_portal/output/chunks_with_url.json")
+    backend_root = Path(__file__).resolve().parents[2]
+    knowledge_base_path = backend_root / "OLD FILES" / "knowledge_base_with_url.json"
+    output_path = Path(__file__).resolve().parent / "output" / "chunks_with_url.json"
 
     logger.info("Running chunker")
 
