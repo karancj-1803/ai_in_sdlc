@@ -2,6 +2,8 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import interrupt, Command
 from langgraph.errors import GraphInterrupt
+from time import perf_counter
+from datetime import datetime, timezone
 
 from app.graph.state import AgentState
 from app.utils import log_agent_file, log_agent_terminal, merge_llm_usage, normalize_llm_usage
@@ -150,7 +152,9 @@ def wrap_agent_node(agent_name: str, node_fn):
             log_agent_terminal(agent_name, "start", ticket_id)
             log_agent_file(agent_name, "start", ticket_id, input_data=agent_input)
         try:
+            started_at = perf_counter()
             result = node_fn(state)
+            duration_ms = max(0, round((perf_counter() - started_at) * 1000))
             if isinstance(result, dict):
                 if agent_name == "jira_closure":
                     run_usage = state.get("run_llm_usage") or result.get("run_llm_usage") or {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0, "by_agent": {}}
@@ -175,6 +179,19 @@ def wrap_agent_node(agent_name: str, node_fn):
                         result["llm_usage"] = agent_usage
                         run_usage = merge_llm_usage(state.get("run_llm_usage"), agent_name, agent_usage)
                         result["run_llm_usage"] = run_usage
+                result["agent_durations"] = {
+                    **(state.get("agent_durations") or {}),
+                    agent_name: duration_ms,
+                }
+            elif agent_name == "human_approval" and isinstance(result, Command):
+                update = dict(getattr(result, "update", None) or {})
+                update["agent_durations"] = {
+                    **(state.get("agent_durations") or {}),
+                    agent_name: duration_ms,
+                }
+                if update.get("current_step") == "completed" or update.get("human_decision") == "rejected":
+                    update["run_finished_at"] = datetime.now(timezone.utc).isoformat()
+                result = Command(goto=result.goto, update=update)
             if agent_name == "human_approval":
                 decision = _human_approval_decision(result)
                 if decision in {"approved", "rejected"}:

@@ -19,6 +19,13 @@ def merge_approval_queue(left: Optional[List[str]], right: Optional[List[str]]) 
     return ordered
 
 
+def merge_agent_durations(left: Optional[Dict[str, int]], right: Optional[Dict[str, int]]) -> Dict[str, int]:
+    res = dict(left or {})
+    if right:
+        res.update(right)
+    return res
+
+
 def take_latest_step(left: Optional[str], right: Optional[str]) -> str:
     return right if right is not None else (left or "")
 
@@ -42,6 +49,9 @@ class AgentState(TypedDict, total=False):
     jira_closure_status: Optional[Dict[str, Any]]
     llm_usage: Optional[Dict[str, Any]]
     run_llm_usage: Optional[Dict[str, Any]]
+    agent_durations: Annotated[Dict[str, int], merge_agent_durations]
+    run_started_at: str
+    run_finished_at: Optional[str]
     
     # Progress & Logging with reducers for parallel branch support
     logs: Annotated[List[str], operator.add]

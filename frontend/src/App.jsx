@@ -96,7 +96,7 @@ const INITIAL_NODES = [
       label: 'Jira Closure Agent',
       icon: 'check-circle',
       status: 'PENDING',
-      subtitle: 'Update status & deploy to UAT',
+      subtitle: 'Update status',
       secondaryTargetHandleId: 'right-target',
       secondaryTargetHandlePosition: 'right'
     }
@@ -479,6 +479,7 @@ export default function App() {
     const startState = {
       ticket_id: cleanTicketId,
       hitl_mode: selectedHitlMode,
+      run_started_at: new Date().toISOString(),
       current_step: startNode,
       completed_steps: [],
       next_nodes: [startNode],
@@ -789,6 +790,8 @@ export default function App() {
           onRestart={() => requestLeave('restart')}
           onResetToLanding={() => requestLeave('reset')}
           isWorkflowRunning={isWorkflowRunning}
+          currentRunningNode={currentRunningNode}
+          runMetrics={graphState}
           currentStep={graphState?.current_step}
           completedCount={completedCount}
           totalSteps={INITIAL_NODES.length}

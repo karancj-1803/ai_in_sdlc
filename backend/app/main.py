@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from langgraph.types import Command
 from uuid import uuid4
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.graph.state import AgentState
 from app.graph.workflow import build_sdlc_graph, normalize_human_decision
@@ -327,10 +327,24 @@ def read_root():
     }
 
 
+def _finalize_run_if_terminal(result, config):
+    snapshot = graph.get_state(config)
+    if snapshot.next or result.get("run_finished_at"):
+        return result
+
+    finished_at = datetime.now(timezone.utc).isoformat()
+    graph.update_state(config, {"run_finished_at": finished_at})
+    result["run_finished_at"] = finished_at
+    return result
+
+
 @app.get("/api/v1/{ticket_id}")
 def run_agentic_workflow(ticket_id: str):
     reset_ticket_log_file(ticket_id)
-    state = {"ticket_id": ticket_id}
+    state = {
+        "ticket_id": ticket_id,
+        "run_started_at": datetime.now(timezone.utc).isoformat(),
+    }
     thread_id = str(uuid4())
     config = {
         "configurable": {
@@ -338,6 +352,7 @@ def run_agentic_workflow(ticket_id: str):
         }
     }
     result = graph.invoke(state, config=config)
+    result = _finalize_run_if_terminal(result, config)
     result["thread_id"] = thread_id
     result["ticket_id"] = ticket_id
     return result
@@ -472,6 +487,7 @@ def approve_workflow(req: ApproveWorkflowRequest):
 
     command = Command(resume=normalized_decision, update=update_payload) if update_payload else Command(resume=normalized_decision)
     result = graph.invoke(command, config=config)
+    result = _finalize_run_if_terminal(result, config)
     result["thread_id"] = thread_id
     result["ticket_id"] = req.ticket_id
     return result

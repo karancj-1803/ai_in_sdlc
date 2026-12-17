@@ -87,8 +87,25 @@ class WorkflowContractTests(unittest.TestCase):
               "current_step": "code_development", "completed_steps": ["code_development"], "error": None}
         with patch.object(workflow, "run_code_development", lambda state: ok):
             graph, config = self._graph_ready_for_development("dev-ok")
-            graph.invoke(Command(resume="approved"), config=config)
+            result = graph.invoke(Command(resume="approved"), config=config)
         self.assertEqual(graph.get_state(config).next, ("human_approval",))
+        self.assertIn("code_development", result["agent_durations"])
+        self.assertGreaterEqual(result["agent_durations"]["code_development"], 0)
+
+    def test_terminal_approval_records_run_finished_at(self):
+        from app.graph import workflow
+        from unittest.mock import patch
+
+        with patch.object(workflow, "interrupt", return_value="approved"):
+            wrapped = workflow.wrap_agent_node("human_approval", workflow.human_approval)
+            with patch.object(workflow, "log_agent_terminal"), patch.object(workflow, "log_agent_file"):
+                result = wrapped({
+                    "pending_approval": "jira_closure",
+                    "approval_next": None,
+                })
+
+        self.assertEqual(result.update["current_step"], "completed")
+        self.assertIsNotNone(result.update["run_finished_at"])
 
     def test_application_workflow_approval_sequence(self):
         jira_analysis_state = {
