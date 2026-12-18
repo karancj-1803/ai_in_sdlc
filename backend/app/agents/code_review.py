@@ -8,6 +8,7 @@ from typing import Any, Dict, List
 from dotenv import load_dotenv
 
 from app.graph.state import AgentState
+from app.agents.rerun_context import rerun_prompt_context
 from app.llm.provider import resolve_api_key, resolve_model
 from app.utils import normalize_llm_usage
 
@@ -266,6 +267,14 @@ def run_code_review(state: AgentState) -> Dict[str, Any]:
 
     try:
         review_input = _build_review_input(state)
+        rerun_context = rerun_prompt_context(state, "code_review")
+        if rerun_context:
+            ticket = review_input.ticket.model_copy(update={
+                "description": "\n\n".join(
+                    part for part in (review_input.ticket.description, rerun_context) if part
+                )
+            })
+            review_input = review_input.model_copy(update={"ticket": ticket})
         api_key = resolve_api_key("gemini")
         model = resolve_model("gemini")
         review_root = _CODE_REVIEW_ROOT

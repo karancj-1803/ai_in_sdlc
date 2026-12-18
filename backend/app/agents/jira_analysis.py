@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
 from app.graph.state import AgentState
+from app.agents.rerun_context import rerun_prompt_context
 from app.agents.llm_retry import call_with_retry, is_transient_llm_error
 from app.llm.provider import (
     LLMConfigError,
@@ -389,17 +390,18 @@ def _normalize_analysis_payload(
 
 
 def _invoke_llm_analysis(
-    raw_data: Dict[str, Any], retrieved_context: list[dict]
+    raw_data: Dict[str, Any], retrieved_context: list[dict], rerun_context: str = ""
 ) -> Optional[Dict[str, Any]]:
     """Ask the model for the analysis; a busy provider is retried, then the backup model is used."""
     return call_with_retry(
-        lambda model: _invoke_llm_analysis_once(raw_data, retrieved_context, model),
+        lambda model: _invoke_llm_analysis_once(raw_data, retrieved_context, model, rerun_context),
         "Jira Analysis Agent",
     )
 
 
 def _invoke_llm_analysis_once(
-    raw_data: Dict[str, Any], retrieved_context: list[dict], model_override: Optional[str] = None
+    raw_data: Dict[str, Any], retrieved_context: list[dict], model_override: Optional[str] = None,
+    rerun_context: str = "",
 ) -> Optional[Dict[str, Any]]:
     llm = _build_langchain_model(model_override)
     if llm is None:
@@ -434,6 +436,8 @@ def _invoke_llm_analysis_once(
 
         if documentation_context:
             ticket_payload["Documentation context"] = documentation_context
+        if rerun_context:
+            ticket_payload["Rerun review context"] = rerun_context
 
         prompt = ChatPromptTemplate.from_messages(
             [
@@ -679,7 +683,12 @@ def run_jira_analysis(state: AgentState) -> Dict[str, Any]:
             f"[{timestamp}] [Jira Analysis Agent] Raw Jira payload keys: {', '.join(sorted(jira_raw_data.keys())) if isinstance(jira_raw_data, dict) and jira_raw_data else 'none'}.",
         ]
 
-        raw_llm_analysis = _invoke_llm_analysis(jira_raw_data, retrieved_context)
+        rerun_context = rerun_prompt_context(state, "jira_analysis")
+        raw_llm_analysis = (
+            _invoke_llm_analysis(jira_raw_data, retrieved_context, rerun_context)
+            if rerun_context
+            else _invoke_llm_analysis(jira_raw_data, retrieved_context)
+        )
         if not isinstance(raw_llm_analysis, dict):
             raise ValueError(
                 f"LLM did not return a valid Jira analysis object for provider '{provider}'. "
@@ -691,7 +700,6 @@ def run_jira_analysis(state: AgentState) -> Dict[str, Any]:
             "llm_analysis",
             ticket_id,
             input_data={"jira_raw_data": jira_raw_data},
-            output_data={"raw_llm_analysis": raw_llm_analysis},
         )
         llm_analysis = _normalize_analysis_payload(raw_llm_analysis, retrieved_context)
         new_logs.append(
@@ -761,12 +769,6 @@ def run_jira_analysis(state: AgentState) -> Dict[str, Any]:
             "jira_analysis",
             "final_result",
             ticket_id,
-            output_data={
-                "analysis_report": analysis_report,
-                "issue_scope": issue_scope,
-                "route": route,
-                "decision_reason": decision_reason,
-            },
         )
 
         return {

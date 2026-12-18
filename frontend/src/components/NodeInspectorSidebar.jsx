@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-  X, CheckCircle, FileText, 
+  X, CheckCircle, FileText, RotateCcw,
   PauseCircle, Clock, Loader2, XCircle, Lock
 } from 'lucide-react';
 import JiraIngestionMetadata from './JiraIngestionMetadata';
@@ -13,6 +13,7 @@ import STPExecutionMetadata from './STPExecutionMetadata';
 import LlmUsageSummary from './LlmUsageSummary';
 import ElapsedTimer from './ElapsedTimer';
 import ConfirmDialog from './ConfirmDialog';
+import RerunDialog from './RerunDialog';
 import { Card, Field, FieldGrid } from './PanelKit';
 
 const STATUS_CHIP = {
@@ -35,7 +36,7 @@ const withNotes = (comment, notes) => {
   return points.length ? [comment, 'Developer notes:', ...points.map((point) => `- ${point}`)].join('\n') : comment;
 };
 
-const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, nextStepLabel, theme, isSubmitting }) => {
+const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerunStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, nextStepLabel, theme, isSubmitting }) => {
   const isVisible = !!selectedNode;
   const isDark = theme === 'dark';
   const [closureConfirmation, setClosureConfirmation] = useState('');
@@ -43,6 +44,7 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
   const [closureNotes, setClosureNotes] = useState('');
   const [summaryApproved, setSummaryApproved] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [showRerunDialog, setShowRerunDialog] = useState(false);
   // True while a metadata panel has an open edit draft. Approving then would send the
   // last saved copy and silently drop the draft, so Approve waits for Save or Cancel.
   const [isEditingArtifact, setIsEditingArtifact] = useState(false);
@@ -55,12 +57,15 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
   const nodeId = selectedNode?.id;
   const nodeData = selectedNode?.data || {};
   const completedSteps = graphState?.completed_steps || [];
-  const artifactData = graphState?.step_outputs?.[nodeId] || graphState?.[nodeId] || null;
+  const isRerunning = graphState?.rerunning_step === nodeId;
+  const artifactData = isRerunning ? null : graphState?.step_outputs?.[nodeId] || graphState?.[nodeId] || null;
   const nestedReview = artifactData?.code_review || artifactData?.review_feedback || artifactData?.review_report;
-  const llmUsage = artifactData?.llm_usage || artifactData?.llmUsage || nestedReview?.llmUsage || nestedReview?.llm_usage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
+  const llmUsage = isRerunning
+    ? null
+    : artifactData?.llm_usage || artifactData?.llmUsage || nestedReview?.llmUsage || nestedReview?.llm_usage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
   const isPaused = graphState?.pending_approval === nodeId;
   const isClosureTerminal = nodeId === 'jira_closure' && completedSteps.includes('jira_closure') && graphState?.current_step === 'completed';
-  const isCompleted = (completedSteps.includes(nodeId) && !isPaused) || isClosureTerminal;
+  const isCompleted = (completedSteps.includes(nodeId) && !isPaused && graphState?.current_step !== nodeId) || isClosureTerminal;
   // A step that stops with an error ends the workflow; the error text lives in the state.
   const stepError = !isPaused && !isCompleted && graphState?.current_step === nodeId
     && (nodeId !== 'code_development' || !artifactData)
@@ -99,6 +104,7 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
     setClosureConfirmation('');
     setSummaryApproved(false);
     setIsEditingArtifact(false);
+    setShowRerunDialog(false);
   }, [nodeId]);
 
   // These drafts survive a refused approval, so the reviewer can fix them. They are cleared once
@@ -161,6 +167,33 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
           : null
     );
   };
+
+  const handleRerun = async (reason) => {
+    if (!nodeId || isEditingArtifact || isSubmitting) return;
+    setShowRerunDialog(false);
+    const succeeded = await onRerunStep(nodeId, reason || null);
+    if (succeeded) {
+      setPatchEdits(null);
+      setNewTestCases([]);
+      setIsEditingArtifact(false);
+      if (nodeId === 'jira_closure') {
+        setClosureConfirmation('');
+        setSummaryApproved(false);
+      }
+    }
+  };
+
+  const rerunButton = (
+    <button
+      type="button"
+      onClick={() => setShowRerunDialog(true)}
+      disabled={isEditingArtifact || isSubmitting || effectiveStatus !== 'PAUSED'}
+      className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-full border border-line-strong bg-surface px-3 text-sm font-semibold text-fg transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
+    >
+      <RotateCcw size={16} aria-hidden="true" />
+      Rerun
+    </button>
+  );
 
   const chip = STATUS_CHIP[status] || STATUS_CHIP.PENDING;
   const ChipIcon = chip.Icon;
@@ -267,12 +300,16 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
               )
             ) : (
               <div className="rounded-xl border border-dashed border-line-strong bg-surface p-6 text-center text-sm text-fg-subtle">
-                {stepError ? 'This step produced no output.' : 'Nothing to review yet. Output appears here when this step has run.'}
+                {isRerunning
+                  ? 'Rerunning this step. Previous output is hidden until the new result is ready.'
+                  : stepError
+                    ? 'This step produced no output.'
+                    : 'Nothing to review yet. Output appears here when this step has run.'}
               </div>
             )}
           </div>
 
-          {nodeId === 'code_analysis' && graphState?.needs_code_change !== undefined && (
+          {!isRerunning && nodeId === 'code_analysis' && graphState?.needs_code_change !== undefined && (
             <div className="rounded-xl border border-line bg-surface p-4 shadow-card space-y-1 text-xs">
               <div className="text-fg-muted font-medium">Branching Decision:</div>
               <div className="flex items-center justify-between">
@@ -312,13 +349,17 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
                 className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none placeholder:text-fg-subtle focus:border-accent"
               />
               <p className="text-xs leading-5 text-fg-muted">Nothing is sent to Jira yet. Next you type finished to post it.</p>
-              <button
-                type="button"
-                onClick={() => setSummaryApproved(true)}
-                className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-accent-solid text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover">
-                <CheckCircle size={16} aria-hidden="true" />
-                Approve
-              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSummaryApproved(true)}
+                  disabled={isSubmitting}
+                  className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-accent-solid text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">
+                  <CheckCircle size={16} aria-hidden="true" />
+                  Approve
+                </button>
+                {rerunButton}
+              </div>
             </>
           )}
 
@@ -354,19 +395,22 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
                       ? <>Approving runs <span className="font-semibold text-fg">{nextStepLabel}</span> next.</>
                       : 'Approving moves the run to its next step.'}
               </p>
-              <button
-                onClick={handleApprove}
-                aria-describedby="approve-consequence"
-                disabled={
-                  isEditingArtifact ||
-                  isSubmitting ||
-                  effectiveStatus !== 'PAUSED' ||
-                  (nodeId === 'jira_closure' && !isValidClosureConfirmation)
-                }
-                className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-accent-solid text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">
-                <CheckCircle size={16} aria-hidden="true" />
-                {nodeId === 'jira_closure' ? (isSubmitting ? 'Posting to Jira…' : 'Post to Jira and finish') : 'Approve and continue'}
-              </button>
+              <div className="flex gap-2">
+                <button
+                  onClick={handleApprove}
+                  aria-describedby="approve-consequence"
+                  disabled={
+                    isEditingArtifact ||
+                    isSubmitting ||
+                    effectiveStatus !== 'PAUSED' ||
+                    (nodeId === 'jira_closure' && !isValidClosureConfirmation)
+                  }
+                  className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-accent-solid px-3 text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">
+                  <CheckCircle size={16} aria-hidden="true" />
+                  {nodeId === 'jira_closure' ? (isSubmitting ? 'Posting to Jira…' : 'Post to Jira and finish') : 'Approve'}
+                </button>
+                {rerunButton}
+              </div>
             </>
           )}
 
@@ -388,6 +432,14 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
           cancelLabel="Keep editing"
           onConfirm={() => { setConfirmDiscard(false); onClose(); }}
           onCancel={() => setConfirmDiscard(false)}
+        />
+      )}
+      {showRerunDialog && (
+        <RerunDialog
+          agentLabel={nodeData.label.replace(/ Agent$/, '')}
+          isSubmitting={isSubmitting}
+          onSubmit={handleRerun}
+          onCancel={() => { if (!isSubmitting) setShowRerunDialog(false); }}
         />
       )}
     </div>

@@ -65,6 +65,9 @@ class AgentState(TypedDict, total=False):
     pending_approval: Annotated[Optional[str], take_latest_step]
     human_decision: Annotated[Optional[str], take_latest_step]
     approval_next: Annotated[Optional[str], take_latest_step]
+    rerun_agent: str
+    rerun_feedback: str
+    rerun_previous_output: Optional[Any]
     error: Annotated[Optional[str], take_latest_step]
 
     # Code Review input selection fields (state is the upstream workflow default)

@@ -28,6 +28,7 @@ from app.utils import normalize_llm_usage
 
 try:  # inside the real project
     from app.graph.state import AgentState  # type: ignore
+    from app.agents.rerun_context import rerun_prompt_context  # type: ignore
 except Exception:  # standalone / tests
     AgentState = dict  # type: ignore
 
@@ -381,6 +382,9 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
     )
     jira_context = _format_jira_analysis_context(analysis)
     extra = "\n".join(part for part in (jira_context, _ticket_activity(jira)) if part)
+    rerun_context = rerun_prompt_context(state, "code_analysis")
+    if rerun_context:
+        extra = "\n".join(part for part in (extra, rerun_context) if part)
     provider = get_provider()
 
     try:

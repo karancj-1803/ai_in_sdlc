@@ -172,16 +172,20 @@ const getWorkflowNodeStatus = (nodeId, state = {}) => {
   const needsCodeChange = state?.needs_code_change;
 
   if (pendingApproval === nodeId) return 'PAUSED';
+  // A step that stops with an error in the state (and no result to approve) has failed;
+  // code development additionally counts as failed only while it has produced no patch.
+  // A rerun can leave the step in completed_steps from its earlier execution, so
+  // the active step takes precedence until the rerun finishes or pauses for approval.
+  if (currentStep === nodeId) {
+    if (state?.error && (nodeId !== 'code_development' || !state?.code_patch)) return 'FAILED';
+    return 'RUNNING';
+  }
   if (completed.has(nodeId)) {
     if ((nodeId === 'code_development' || nodeId === 'code_review') && needsCodeChange === false) {
       return 'SKIPPED';
     }
     return 'COMPLETED';
   }
-  // A step that stops with an error in the state (and no result to approve) has failed;
-  // code development additionally counts as failed only while it has produced no patch.
-  if (currentStep === nodeId && state?.error && (nodeId !== 'code_development' || !state?.code_patch)) return 'FAILED';
-  if (currentStep === nodeId) return 'RUNNING';
 
   if (nodeId === 'jira_ingestion') return 'PENDING';
   if (nodeId === 'jira_analysis') return completed.has('jira_ingestion') ? 'PENDING' : 'DISABLED';
@@ -387,6 +391,11 @@ export default function App() {
       approve: {
         title: 'Workflow update failed',
         message: 'The step could not be advanced. The screen has been re-synced with the backend, so you can review and approve again.',
+        dismissible: true
+      },
+      rerun: {
+        title: 'Could not rerun agent',
+        message: 'The agent could not be rerun. The screen has been re-synced with the backend, so you can review the current output again.',
         dismissible: true
       },
       resume: {
@@ -741,6 +750,63 @@ export default function App() {
     }
   };
 
+  const handleRerunStep = async (nodeId, rerunReason = null) => {
+    if (!ticketId || !nodeId || graphState?.pending_approval !== nodeId || isWorkflowRunning) return false;
+
+    const runningState = {
+      ...graphState,
+      current_step: nodeId,
+      rerunning_step: nodeId,
+      pending_approval: null,
+      next_nodes: [nodeId],
+      error: null
+    };
+    setGraphState(runningState);
+    syncNodesWithState(runningState, [nodeId]);
+    setSelectedNode(INITIAL_NODES.find((node) => node.id === nodeId) || null);
+    setCurrentRunningNode(nodeId);
+    setIsWorkflowRunning(true);
+
+    try {
+      const currentThreadId = threadId || ticketId;
+      const res = await fetch(`${API_BASE_URL}/api/v1/rerun`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ticket_id: ticketId,
+          thread_id: currentThreadId,
+          rerun_reason: rerunReason
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.detail || 'Failed to rerun agent');
+
+      applyRunState(data);
+      return true;
+    } catch (err) {
+      console.error('Failed to rerun agent:', err);
+      showFriendlyError('rerun', describeError(err));
+      const runId = threadId || ticketId;
+      if (runId) {
+        try {
+          applyRunState(await fetchRun(runId));
+        } catch (resyncErr) {
+          console.error('Could not re-sync the run after rerun:', resyncErr);
+        }
+      }
+      return false;
+    } finally {
+      setGraphState((prevState) => (
+        prevState?.rerunning_step === nodeId
+          ? { ...prevState, rerunning_step: null }
+          : prevState
+      ));
+      setCurrentRunningNode(null);
+      setIsWorkflowRunning(false);
+    }
+  };
+
   const handleNodeClick = (event, node) => {
     setSelectedNode(node);
   };
@@ -849,6 +915,7 @@ export default function App() {
             selectedNode={selectedNode}
             graphState={graphState}
             onApproveStep={handleApproveStep}
+            onRerunStep={handleRerunStep}
             isSubmitting={isWorkflowRunning}
             onGoHome={clearWorkflowState}
             onClose={() => {

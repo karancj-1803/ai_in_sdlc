@@ -14,6 +14,7 @@ from google import genai
 from openpyxl import Workbook, load_workbook
 
 from app.graph.state import AgentState
+from app.agents.rerun_context import rerun_prompt_context
 from app.utils import log_agent_file, log_agent_terminal, normalize_llm_usage
 from app.agents.llm_retry import call_with_retry, is_transient_llm_error
 from app.agents.stp_placeholders import unknown_placeholders
@@ -279,8 +280,12 @@ def _build_requirement_from_state(state: AgentState) -> str:
     return "\n".join(requirement_lines)
 
 
-def _generate_stp_plan(requirement: str) -> dict[str, Any]:
-    generated = generate_stp_data(requirement, with_usage=True)
+def _generate_stp_plan(requirement: str, rerun_context: str = "") -> dict[str, Any]:
+    generated = (
+        generate_stp_data(requirement, with_usage=True, rerun_context=rerun_context)
+        if rerun_context
+        else generate_stp_data(requirement, with_usage=True)
+    )
     if isinstance(generated, tuple):
         data, usage = generated
     else:
@@ -399,7 +404,7 @@ def validate_stp_data(data: Any) -> dict[str, Any]:
     return data
 
 
-def generate_stp_data(requirement: str, with_usage: bool = False):    
+def generate_stp_data(requirement: str, with_usage: bool = False, rerun_context: str = ""):
     model = _stp_model()
     live_outline = live_outline_section()
     prompt = f"""
@@ -521,6 +526,7 @@ The JSON must have exactly this structure:
 {live_outline}
 REQUIREMENT:
 {requirement}
+{rerun_context}
 """
 
     max_validation_retries = _get_retry_setting("STP_LLM_MAX_VALIDATION_RETRIES", 3)
@@ -821,7 +827,7 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
     )
 
     try:
-        stp_plan = _generate_stp_plan(requirement)
+        stp_plan = _generate_stp_plan(requirement, rerun_prompt_context(state, "stp_preparation"))
         output_path = generate_workbook(
             requirement=requirement,
             output_path=_ticket_output_path(ticket_id),
@@ -841,15 +847,11 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
                 f"[{timestamp}] [STP Preparation Agent] STP workbook generated successfully at {output_path}.",
             ]
         )
-        log_agent_terminal("stp_preparation", "complete", ticket_id)
+        log_agent_terminal("stp_preparation", "drafted", ticket_id)
         log_agent_file(
             "stp_preparation",
             "final_result",
             ticket_id,
-            output_data={
-                "stp_plan": stp_plan,
-                "output_path": str(output_path),
-            },
         )
 
         return {

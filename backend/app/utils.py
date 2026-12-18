@@ -90,6 +90,14 @@ def log_agent_terminal(agent_name: str, stage: str, ticket_id: str | None = None
         logger.info("[%s] %s approved | ticket=%s", datetime.now().strftime("%H:%M:%S"), agent, ticket_label)
         return
 
+    if stage == "drafted":
+        logger.info("[%s] %s generated a draft awaiting approval | ticket=%s", datetime.now().strftime("%H:%M:%S"), agent, ticket_label)
+        return
+
+    if stage == "rerun":
+        logger.info("[%s] %s rerun requested | ticket=%s", datetime.now().strftime("%H:%M:%S"), agent, ticket_label)
+        return
+
     if stage in {"complete", "end", "rejected"}:
         logger.info("[%s] %s completed | ticket=%s", datetime.now().strftime("%H:%M:%S"), agent, ticket_label)
         return

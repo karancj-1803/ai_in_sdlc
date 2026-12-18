@@ -60,64 +60,14 @@ def _snapshot_agent_input(agent_name: str, state: AgentState):
         return {
             "ticket_id": ticket_id,
             "pending_approval": state.get("pending_approval"),
-            "step_outputs": state.get("step_outputs"),
+        }
+    if state.get("rerun_agent") == agent_name:
+        return {
+            "ticket_id": ticket_id,
+            "rerun_feedback": state.get("rerun_feedback") or "",
         }
     return {"ticket_id": ticket_id}
 
-
-def _snapshot_agent_output(agent_name: str, result):
-    if isinstance(result, Command):
-        update = getattr(result, "update", None) or {}
-        goto = getattr(result, "goto", None)
-        if agent_name == "human_approval":
-            return {
-                "human_decision": update.get("human_decision"),
-                "goto": goto,
-                "update": update,
-            }
-        return {"goto": goto, "update": update}
-
-    if not isinstance(result, dict):
-        return {"result": result}
-
-    if agent_name == "jira_ingestion":
-        return {"jira_raw_data": result.get("jira_raw_data"), "llm_usage": result.get("llm_usage"), "error": result.get("error")}
-    if agent_name == "jira_analysis":
-        return {
-            "analysis_report": result.get("analysis_report"),
-            "issue_scope": result.get("issue_scope"),
-            "route": result.get("route"),
-            "decision_reason": result.get("decision_reason"),
-            "llm_usage": result.get("llm_usage"),
-            "error": result.get("error"),
-        }
-    if agent_name == "code_analysis":
-        return {
-            "code_analysis_report": result.get("code_analysis_report"),
-            "needs_code_change": result.get("needs_code_change"),
-            "route": result.get("route"),
-            "decision_reason": result.get("decision_reason"),
-            "llm_usage": result.get("llm_usage"),
-            "error": result.get("error"),
-        }
-    if agent_name == "code_development":
-        return {"code_patch": result.get("code_patch"), "llm_usage": result.get("llm_usage"), "error": result.get("error")}
-    if agent_name == "code_review":
-        return {"review_feedback": result.get("review_feedback"), "llm_usage": result.get("llm_usage"), "error": result.get("error")}
-    if agent_name == "stp_preparation":
-        return {"stp_plan": result.get("stp_plan"), "llm_usage": result.get("llm_usage"), "error": result.get("error")}
-    if agent_name == "stp_execution":
-        return {"stp_execution_report": result.get("stp_execution_report"), "llm_usage": result.get("llm_usage"), "error": result.get("error")}
-    if agent_name == "jira_closure":
-        return {"jira_closure_status": result.get("jira_closure_status"), "llm_usage": result.get("llm_usage"), "run_llm_usage": result.get("run_llm_usage"), "error": result.get("error")}
-    if agent_name == "human_approval":
-        return {"human_decision": result.get("human_decision"), "current_step": result.get("current_step")}
-
-    return {
-        key: value
-        for key, value in result.items()
-        if key not in {"logs", "current_step", "completed_steps", "pending_approval", "approval_next", "error"}
-    }
 
 from app.agents.jira_ingestion import run_jira_ingestion
 from app.agents.jira_analysis import run_jira_analysis
@@ -199,21 +149,24 @@ def wrap_agent_node(agent_name: str, node_fn):
                     log_agent_file(agent_name, decision, ticket_id)
                 else:
                     log_agent_terminal(agent_name, "complete", ticket_id)
-                    log_agent_file(agent_name, "end", ticket_id, output_data={"final_output": result})
+                    log_agent_file(agent_name, "end", ticket_id)
                 return result
 
-            log_agent_terminal(agent_name, "complete", ticket_id)
-            log_agent_file(agent_name, "end", ticket_id, output_data=_snapshot_agent_output(agent_name, result))
+            if isinstance(result, dict) and result.get("pending_approval") == agent_name:
+                log_agent_terminal(agent_name, "drafted", ticket_id)
+                log_agent_file(agent_name, "drafted", ticket_id)
+            else:
+                log_agent_terminal(agent_name, "complete", ticket_id)
+                log_agent_file(agent_name, "end", ticket_id)
+            if isinstance(result, dict) and state.get("rerun_agent") == agent_name:
+                result["rerun_agent"] = ""
+                result["rerun_feedback"] = ""
+                result["rerun_previous_output"] = None
             return result
         except GraphInterrupt as exc:
             if agent_name != "human_approval":
                 log_agent_terminal(agent_name, "complete", ticket_id)
-                log_agent_file(
-                    agent_name,
-                    "end",
-                    ticket_id,
-                    output_data={"final_output": {"interrupted": True, "interrupts": getattr(exc, "interrupts", [])}},
-                )
+                log_agent_file(agent_name, "end", ticket_id)
             raise
         except Exception as exc:
             log_agent_terminal(agent_name, "error", ticket_id, error=str(exc))
@@ -262,7 +215,7 @@ def normalize_human_decision(value):
         "deny": "rejected",
         "decline": "rejected",
     }
-    return aliases.get(normalized, normalized if normalized in {"approved", "rejected"} else None)
+    return aliases.get(normalized, normalized if normalized in {"approved", "rejected", "rerun"} else None)
 
 
 def resolve_approval_target(state: AgentState):
@@ -303,6 +256,26 @@ def human_approval(state: AgentState):
     )
     decision = normalize_human_decision(decision)
 
+    if decision == "rerun":
+        if agent_name not in {
+            "jira_ingestion",
+            "jira_analysis",
+            "code_analysis",
+            "code_development",
+            "code_review",
+            "stp_preparation",
+            "stp_execution",
+            "jira_closure",
+        }:
+            raise ValueError("Cannot rerun a workflow step that is not awaiting approval.")
+        return Command(goto=agent_name, update={
+            "human_decision": "rerun",
+            "pending_approval": "",
+            "approval_next": "",
+            "next_nodes": [agent_name],
+            "current_step": agent_name,
+        })
+
     if decision == 'rejected':
         return Command(goto=END, update={
             "human_decision": "rejected",
@@ -313,11 +286,18 @@ def human_approval(state: AgentState):
         })
 
     next_node = resolve_approval_target(state)
+    approved_output = (state.get("step_outputs") or {}).get(agent_name)
+    if approved_output is not None:
+        log_agent_file(agent_name, "approved", state.get("ticket_id"), output_data={"step_output": approved_output})
+
     if next_node in (None, END):
         return Command(goto=END, update={
             "human_decision": "approved",
             "pending_approval": None,
             "approval_next": None,
+            "rerun_agent": "",
+            "rerun_feedback": "",
+            "rerun_previous_output": None,
             "next_nodes": [],
             "current_step": 'completed'
         })
@@ -325,6 +305,9 @@ def human_approval(state: AgentState):
         "human_decision": "approved",
         "pending_approval": None,
         "approval_next": None,
+        "rerun_agent": "",
+        "rerun_feedback": "",
+        "rerun_previous_output": None,
         "next_nodes": [next_node],
         "current_step": next_node
     })

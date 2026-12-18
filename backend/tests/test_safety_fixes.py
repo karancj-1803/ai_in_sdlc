@@ -1,6 +1,7 @@
 import contextlib
 import io
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
@@ -33,7 +34,9 @@ class RejectionTests(unittest.TestCase):
         graph = MagicMock()
         graph.get_state.return_value.values = {}
         graph.invoke.return_value = {}
-        with patch.object(main, "graph", graph):
+        with patch.object(main, "graph", graph), \
+             patch.object(main, "log_agent_terminal"), \
+             patch.object(main, "log_agent_file"):
             response = TestClient(main.app).post(
                 "/api/v1/approve",
                 json={"ticket_id": "DEMO-1", "thread_id": "t", "decision": decision, "approval_text": approval_text},
@@ -52,6 +55,63 @@ class RejectionTests(unittest.TestCase):
 
     def test_unrecognized_text_keeps_the_decision(self):
         self.assertEqual(self._resume_value("approved", "looks fine"), "approved")
+
+
+class RerunWorkflowTests(unittest.TestCase):
+    def test_rerun_resumes_pending_agent_with_reason_and_previous_output(self):
+        previous_output = {"summary": "old"}
+        graph = MagicMock()
+        graph.get_state.return_value = SimpleNamespace(
+            values={
+                "ticket_id": "DEMO-1",
+                "pending_approval": "jira_analysis",
+                "step_outputs": {"jira_analysis": previous_output},
+            },
+            next=("human_approval",),
+        )
+        graph.invoke.return_value = {"current_step": "jira_analysis"}
+
+        with patch.object(main, "graph", graph), \
+             patch.object(main, "log_agent_terminal"), \
+             patch.object(main, "log_agent_file"):
+            response = TestClient(main.app).post(
+                "/api/v1/rerun",
+                json={
+                    "ticket_id": "DEMO-1",
+                    "thread_id": "run-1",
+                    "rerun_reason": "Check the root cause again.",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        command = graph.invoke.call_args.args[0]
+        self.assertEqual(command.resume, "rerun")
+        self.assertEqual(command.update["rerun_agent"], "jira_analysis")
+        self.assertEqual(command.update["rerun_feedback"], "Check the root cause again.")
+        self.assertEqual(command.update["rerun_previous_output"], previous_output)
+
+    def test_rerun_rejects_when_no_agent_is_waiting_for_approval(self):
+        graph = MagicMock()
+        graph.get_state.return_value = SimpleNamespace(
+            values={"ticket_id": "DEMO-1", "pending_approval": None},
+            next=(),
+        )
+
+        with patch.object(main, "graph", graph):
+            response = TestClient(main.app).post(
+                "/api/v1/rerun",
+                json={"ticket_id": "DEMO-1", "thread_id": "run-1"},
+            )
+
+        self.assertEqual(response.status_code, 409)
+        graph.invoke.assert_not_called()
+
+    def test_rerun_reason_is_length_limited(self):
+        response = TestClient(main.app).post(
+            "/api/v1/rerun",
+            json={"ticket_id": "DEMO-1", "rerun_reason": "x" * 2001},
+        )
+        self.assertEqual(response.status_code, 422)
 
 
 class AllowedOriginTests(unittest.TestCase):
