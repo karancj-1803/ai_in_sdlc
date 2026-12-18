@@ -171,13 +171,12 @@ const getWorkflowNodeStatus = (nodeId, state = {}) => {
   const issueScope = state?.issue_scope ?? null;
   const needsCodeChange = state?.needs_code_change;
 
-  if (pendingApproval === nodeId) return 'PAUSED';
   // A step that stops with an error in the state (and no result to approve) has failed;
   // code development additionally counts as failed only while it has produced no patch.
-  // A rerun can leave the step in completed_steps from its earlier execution, so
-  // the active step takes precedence until the rerun finishes or pauses for approval.
+  if (currentStep === nodeId && state?.error && (nodeId !== 'code_development' || !state?.code_patch)) return 'FAILED';
+  if (pendingApproval === nodeId) return 'PAUSED';
   if (currentStep === nodeId) {
-    if (state?.error && (nodeId !== 'code_development' || !state?.code_patch)) return 'FAILED';
+    // A rerun can leave the step in completed_steps from its earlier execution.
     return 'RUNNING';
   }
   if (completed.has(nodeId)) {
@@ -424,6 +423,7 @@ export default function App() {
       current_step: closureDone ? 'completed' : (data.current_step || null),
       next_nodes: closureDone ? [] : (data.next_nodes || []),
       pending_approval: closureDone ? null : (data.pending_approval || null),
+      pending_retry: closureDone ? null : (data.pending_retry || null),
       approval_next: closureDone ? null : (data.approval_next || null)
     };
     setTicketId(finalized.ticket_id || '');
@@ -751,13 +751,15 @@ export default function App() {
   };
 
   const handleRerunStep = async (nodeId, rerunReason = null) => {
-    if (!ticketId || !nodeId || graphState?.pending_approval !== nodeId || isWorkflowRunning) return false;
+    const canRerun = graphState?.pending_approval === nodeId || graphState?.pending_retry === nodeId;
+    if (!ticketId || !nodeId || !canRerun || isWorkflowRunning) return false;
 
     const runningState = {
       ...graphState,
       current_step: nodeId,
       rerunning_step: nodeId,
       pending_approval: null,
+      pending_retry: null,
       next_nodes: [nodeId],
       error: null
     };

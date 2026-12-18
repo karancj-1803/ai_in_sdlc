@@ -861,6 +861,7 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
             "completed_steps": ["stp_preparation"],
             "step_outputs": {"stp_preparation": stp_plan},
             "pending_approval": "stp_preparation",
+            "pending_retry": None,
             "approval_next": "stp_execution",
             "llm_usage": stp_plan.get("llm_usage") or normalize_llm_usage(provider="gemini", model=_stp_model()),
             "error": None,
@@ -870,14 +871,11 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
         new_logs.extend(
             [
                 f"[{timestamp}] [STP Preparation Agent] Error: {error_message}",
-                f"[{timestamp}] [STP Preparation Agent] Approve to retry STP preparation, or reject to stop.",
+                f"[{timestamp}] [STP Preparation Agent] Retry STP preparation after resolving the reported issue.",
             ]
         )
-        log_agent_terminal("stp_preparation", "error", ticket_id, error=error_message)
-        log_agent_file("stp_preparation", "error", ticket_id, error=error_message)
 
-        # Return an error state instead of raising, so the run is not killed by a temporary
-        # provider problem. Approving sends the workflow back here; rejecting ends it.
+        # Keep the graph at its retry gate, but never treat a failed result as approvable output.
         failed_output = {"ticket_id": ticket_id, "error": error_message, "test_cases": []}
         return {
             "stp_plan": None,
@@ -885,8 +883,9 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
             "current_step": "stp_preparation",
             "completed_steps": [],
             "step_outputs": {"stp_preparation": failed_output},
-            "pending_approval": "stp_preparation",
-            "approval_next": "stp_preparation",
+            "pending_approval": None,
+            "pending_retry": "stp_preparation",
+            "approval_next": None,
             "error": error_message,
         }
 

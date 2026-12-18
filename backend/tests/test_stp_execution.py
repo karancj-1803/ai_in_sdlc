@@ -47,6 +47,9 @@ class STPExecutionTests(unittest.TestCase):
         result = run_stp_execution(dict(self.state))
         self.assertEqual(result["stp_execution_report"]["overall_status"], "EXECUTION_FAILED")
         self.assertIsNone(result["pending_approval"])
+        self.assertEqual(result["pending_retry"], "stp_execution")
+        self.assertIsNone(result["approval_next"])
+        self.assertTrue(result["error"])
         self.assertEqual(result["completed_steps"], [])
 
     @patch.dict(os.environ, {"STP_APPLICATION_URL": "https://example.test"}, clear=False)

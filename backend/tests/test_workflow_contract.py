@@ -178,6 +178,109 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(result.update["current_step"], "completed")
         self.assertIsNotNone(result.update["run_finished_at"])
 
+    def test_retry_gate_routes_back_to_failed_agent_without_approving(self):
+        from app.graph import workflow
+        from unittest.mock import patch
+
+        with patch.object(workflow, "interrupt", return_value="rerun"), \
+             patch.object(workflow, "log_agent_terminal"), \
+             patch.object(workflow, "log_agent_file"):
+            result = workflow.human_approval({
+                "pending_retry": "stp_execution",
+                "step_outputs": {"stp_execution": {"error": "application unavailable"}},
+            })
+
+        self.assertEqual(result.goto, "stp_execution")
+        self.assertIsNone(result.update["pending_retry"])
+        self.assertIsNone(result.update["pending_approval"])
+        self.assertIsNone(result.update["approval_next"])
+
+    def test_execution_retry_clears_previous_approval_and_error_state(self):
+        from langgraph.types import Command
+        from app.graph import workflow
+        from unittest.mock import patch
+
+        ingestion = {
+            "current_step": "jira_ingestion",
+            "completed_steps": ["jira_ingestion"],
+            "pending_approval": "jira_ingestion",
+            "approval_next": "jira_analysis",
+        }
+        analysis = {
+            "current_step": "jira_analysis",
+            "completed_steps": ["jira_analysis"],
+            "issue_scope": "application",
+            "pending_approval": "jira_analysis",
+            "approval_next": "code_analysis",
+        }
+        code_analysis = {
+            "current_step": "code_analysis",
+            "completed_steps": ["code_analysis"],
+            "needs_code_change": False,
+            "pending_approval": "code_analysis",
+            "approval_next": "stp_preparation",
+        }
+        preparation = {
+            "current_step": "stp_preparation",
+            "completed_steps": ["stp_preparation"],
+            "stp_plan": {"test_cases": [{"tc_no": "TC001"}]},
+            "step_outputs": {"stp_preparation": {"test_cases": [{"tc_no": "TC001"}]}},
+            "pending_approval": "stp_preparation",
+            "approval_next": "stp_execution",
+        }
+        execution_calls = []
+
+        def execute(state):
+            execution_calls.append(dict(state))
+            if len(execution_calls) == 1:
+                return {
+                    "current_step": "stp_execution",
+                    "completed_steps": [],
+                    "step_outputs": {"stp_execution": {"error": "LLM provider unavailable"}},
+                    "pending_approval": None,
+                    "pending_retry": "stp_execution",
+                    "approval_next": None,
+                    "error": "STP execution failed: LLM provider unavailable",
+                }
+            return {
+                "current_step": "stp_execution",
+                "completed_steps": ["stp_execution"],
+                "step_outputs": {"stp_execution": {"overall_status": "PASSED"}},
+                "pending_approval": "stp_execution",
+                "pending_retry": None,
+                "approval_next": "jira_closure",
+                "error": None,
+            }
+
+        with patch.object(workflow, "run_jira_ingestion", lambda state: dict(ingestion)), \
+             patch.object(workflow, "run_jira_analysis", lambda state: dict(analysis)), \
+             patch.object(workflow, "run_code_analysis", lambda state: dict(code_analysis)), \
+             patch.object(workflow, "run_stp_preparation", lambda state: dict(preparation)), \
+             patch.object(workflow, "run_stp_execution", execute), \
+             patch.object(workflow, "log_agent_terminal"), \
+             patch.object(workflow, "log_agent_file"):
+            graph = workflow.build_sdlc_graph()
+            config = {"configurable": {"thread_id": "stp-retry-state"}}
+            graph.invoke({"ticket_id": "T-1"}, config=config)
+            for _ in range(4):
+                graph.invoke(Command(resume="approved"), config=config)
+
+            failed = graph.get_state(config)
+            self.assertEqual(failed.next, ("human_approval",))
+            self.assertIsNone(failed.values["pending_approval"])
+            self.assertEqual(failed.values["pending_retry"], "stp_execution")
+            self.assertIsNone(failed.values["approval_next"])
+            self.assertIn("LLM provider unavailable", failed.values["error"])
+
+            graph.invoke(Command(resume="rerun"), config=config)
+
+        retried = graph.get_state(config).values
+        self.assertEqual(len(execution_calls), 2)
+        self.assertEqual(retried["pending_approval"], "stp_execution")
+        self.assertIsNone(retried["pending_retry"])
+        self.assertEqual(retried["approval_next"], "jira_closure")
+        self.assertIsNone(retried["error"])
+
     def test_application_workflow_approval_sequence(self):
         jira_analysis_state = {
             "pending_approval": "jira_analysis",

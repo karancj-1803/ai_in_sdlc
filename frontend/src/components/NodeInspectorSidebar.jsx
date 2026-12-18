@@ -64,10 +64,11 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerun
     ? null
     : artifactData?.llm_usage || artifactData?.llmUsage || nestedReview?.llmUsage || nestedReview?.llm_usage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
   const isPaused = graphState?.pending_approval === nodeId;
+  const isRetryPending = graphState?.pending_retry === nodeId;
   const isClosureTerminal = nodeId === 'jira_closure' && completedSteps.includes('jira_closure') && graphState?.current_step === 'completed';
   const isCompleted = (completedSteps.includes(nodeId) && !isPaused && graphState?.current_step !== nodeId) || isClosureTerminal;
   // A step that stops with an error ends the workflow; the error text lives in the state.
-  const stepError = !isPaused && !isCompleted && graphState?.current_step === nodeId
+  const stepError = !isCompleted && graphState?.current_step === nodeId
     && (nodeId !== 'code_development' || !artifactData)
     ? graphState?.error || null
     : null;
@@ -87,10 +88,10 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerun
     if (nodeId === 'stp_execution') return completedSteps.includes('stp_preparation') || completedSteps.includes('code_review');
     return false;
   })();
-  const effectiveStatus = isPaused
-    ? 'PAUSED'
-    : stepError
+  const effectiveStatus = stepError
       ? 'FAILED'
+      : isPaused
+      ? 'PAUSED'
       : isCompleted
       ? 'COMPLETED'
       : isRunning
@@ -187,11 +188,12 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerun
     <button
       type="button"
       onClick={() => setShowRerunDialog(true)}
-      disabled={isEditingArtifact || isSubmitting || effectiveStatus !== 'PAUSED'}
+      disabled={isEditingArtifact || isSubmitting || (!isPaused && !isRetryPending)}
+      aria-label={isRetryPending ? `Retry ${nodeData.label.replace(/ Agent$/, '')}` : `Rerun ${nodeData.label.replace(/ Agent$/, '')}`}
       className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-full border border-line-strong bg-surface px-3 text-sm font-semibold text-fg transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
     >
       <RotateCcw size={16} aria-hidden="true" />
-      Rerun
+      {isRetryPending ? 'Retry' : 'Rerun'}
     </button>
   );
 
@@ -361,6 +363,15 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerun
                 {rerunButton}
               </div>
             </>
+          )}
+
+          {status === 'FAILED' && isRetryPending && (
+            <div className="space-y-2">
+              <p className="text-xs leading-5 text-fg-muted">
+                This step stopped before producing an approvable result. Retry it after resolving the reported issue.
+              </p>
+              {rerunButton}
+            </div>
           )}
 
           {status === 'PAUSED' && (nodeId !== 'jira_closure' || summaryApproved) && (

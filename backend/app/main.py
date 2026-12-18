@@ -396,6 +396,10 @@ def approve_workflow(req: ApproveWorkflowRequest):
     current_state = graph.get_state(config)
     current_values = current_state.values or {}
     pending = current_values.get("pending_approval")
+    pending_retry = current_values.get("pending_retry")
+
+    if pending_retry and normalized_decision == "approved":
+        raise HTTPException(status_code=409, detail="This step failed; retry it instead of approving its output.")
 
     # Edits only count on an approval, and only for the step that is waiting.
     try:
@@ -509,7 +513,7 @@ def rerun_workflow_step(req: RerunWorkflowRequest):
     config = {"configurable": {"thread_id": thread_id}}
     current_state = graph.get_state(config)
     current_values = current_state.values or {}
-    pending = current_values.get("pending_approval")
+    pending = current_values.get("pending_retry") or current_values.get("pending_approval")
 
     if not current_values:
         raise HTTPException(status_code=404, detail="This run is no longer available.")

@@ -62,13 +62,14 @@ class AgentState(TypedDict, total=False):
     current_step: Annotated[str, take_latest_step]
     next_nodes: Annotated[List[str], merge_approval_queue]
 
-    pending_approval: Annotated[Optional[str], take_latest_step]
+    pending_approval: Optional[str]
+    pending_retry: Optional[str]
     human_decision: Annotated[Optional[str], take_latest_step]
-    approval_next: Annotated[Optional[str], take_latest_step]
+    approval_next: Optional[str]
     rerun_agent: str
     rerun_feedback: str
     rerun_previous_output: Optional[Any]
-    error: Annotated[Optional[str], take_latest_step]
+    error: Optional[str]
 
     # Code Review input selection fields (state is the upstream workflow default)
     code_review_input_mode: str

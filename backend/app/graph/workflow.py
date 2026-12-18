@@ -152,7 +152,11 @@ def wrap_agent_node(agent_name: str, node_fn):
                     log_agent_file(agent_name, "end", ticket_id)
                 return result
 
-            if isinstance(result, dict) and result.get("pending_approval") == agent_name:
+            if isinstance(result, dict) and result.get("error"):
+                error = str(result["error"])
+                log_agent_terminal(agent_name, "error", ticket_id, error=error)
+                log_agent_file(agent_name, "error", ticket_id, error=error)
+            elif isinstance(result, dict) and result.get("pending_approval") == agent_name:
                 log_agent_terminal(agent_name, "drafted", ticket_id)
                 log_agent_file(agent_name, "drafted", ticket_id)
             else:
@@ -245,16 +249,20 @@ def resolve_approval_target(state: AgentState):
 
 
 def human_approval(state: AgentState):
-    agent_name = state.get("pending_approval")
+    retry_agent = state.get("pending_retry")
+    agent_name = retry_agent or state.get("pending_approval")
     decision = interrupt(
         {
-            "type": "approval",
+            "type": "retry" if retry_agent else "approval",
             "ticket_id": state.get("ticket_id"),
             "agent": agent_name,
             "output": state.get('step_outputs', {}).get(agent_name)
         }
     )
     decision = normalize_human_decision(decision)
+
+    if retry_agent and decision not in {"rerun", "rejected"}:
+        raise ValueError("A failed workflow step must be retried or rejected.")
 
     if decision == "rerun":
         if agent_name not in {
@@ -270,8 +278,9 @@ def human_approval(state: AgentState):
             raise ValueError("Cannot rerun a workflow step that is not awaiting approval.")
         return Command(goto=agent_name, update={
             "human_decision": "rerun",
-            "pending_approval": "",
-            "approval_next": "",
+            "pending_approval": None,
+            "pending_retry": None,
+            "approval_next": None,
             "next_nodes": [agent_name],
             "current_step": agent_name,
         })
@@ -280,6 +289,7 @@ def human_approval(state: AgentState):
         return Command(goto=END, update={
             "human_decision": "rejected",
             "pending_approval": None,
+            "pending_retry": None,
             "approval_next": None,
             "next_nodes": [],
             "current_step": "human_approval"
@@ -294,6 +304,7 @@ def human_approval(state: AgentState):
         return Command(goto=END, update={
             "human_decision": "approved",
             "pending_approval": None,
+            "pending_retry": None,
             "approval_next": None,
             "rerun_agent": "",
             "rerun_feedback": "",
@@ -304,6 +315,7 @@ def human_approval(state: AgentState):
     return Command(goto=next_node, update={
         "human_decision": "approved",
         "pending_approval": None,
+        "pending_retry": None,
         "approval_next": None,
         "rerun_agent": "",
         "rerun_feedback": "",

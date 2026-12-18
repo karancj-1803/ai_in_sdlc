@@ -56,6 +56,26 @@ class RejectionTests(unittest.TestCase):
     def test_unrecognized_text_keeps_the_decision(self):
         self.assertEqual(self._resume_value("approved", "looks fine"), "approved")
 
+    def test_failed_stp_retry_cannot_be_approved(self):
+        graph = MagicMock()
+        graph.get_state.return_value = SimpleNamespace(
+            values={
+                "ticket_id": "DEMO-1",
+                "pending_retry": "stp_preparation",
+                "error": "STP provider is unavailable",
+            },
+            next=("human_approval",),
+        )
+
+        with patch.object(main, "graph", graph):
+            response = TestClient(main.app).post(
+                "/api/v1/approve",
+                json={"ticket_id": "DEMO-1", "thread_id": "t", "decision": "approved"},
+            )
+
+        self.assertEqual(response.status_code, 409)
+        graph.invoke.assert_not_called()
+
 
 class RerunWorkflowTests(unittest.TestCase):
     def test_rerun_resumes_pending_agent_with_reason_and_previous_output(self):
@@ -88,6 +108,32 @@ class RerunWorkflowTests(unittest.TestCase):
         self.assertEqual(command.resume, "rerun")
         self.assertEqual(command.update["rerun_agent"], "jira_analysis")
         self.assertEqual(command.update["rerun_feedback"], "Check the root cause again.")
+        self.assertEqual(command.update["rerun_previous_output"], previous_output)
+
+    def test_rerun_resumes_failed_stp_from_retry_gate(self):
+        previous_output = {"error": "application is unreachable"}
+        graph = MagicMock()
+        graph.get_state.return_value = SimpleNamespace(
+            values={
+                "ticket_id": "DEMO-1",
+                "pending_retry": "stp_execution",
+                "step_outputs": {"stp_execution": previous_output},
+            },
+            next=("human_approval",),
+        )
+        graph.invoke.return_value = {"current_step": "stp_execution"}
+
+        with patch.object(main, "graph", graph), \
+             patch.object(main, "log_agent_terminal"), \
+             patch.object(main, "log_agent_file"):
+            response = TestClient(main.app).post(
+                "/api/v1/rerun",
+                json={"ticket_id": "DEMO-1", "thread_id": "run-1"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        command = graph.invoke.call_args.args[0]
+        self.assertEqual(command.update["rerun_agent"], "stp_execution")
         self.assertEqual(command.update["rerun_previous_output"], previous_output)
 
     def test_rerun_rejects_when_no_agent_is_waiting_for_approval(self):
