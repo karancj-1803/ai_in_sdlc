@@ -324,7 +324,7 @@ def human_approval(state: AgentState):
         "current_step": next_node
     })
 
-def build_sdlc_graph(interrupt_nodes=None):
+def build_sdlc_graph(interrupt_nodes=None, checkpointer=None):
     builder = StateGraph(AgentState)
     
     # Add Agent Nodes
@@ -353,7 +353,8 @@ def build_sdlc_graph(interrupt_nodes=None):
     builder.add_edge("jira_closure", "human_approval")
     builder.add_edge("human_approval", END)
     
-    checkpointer = MemorySaver()
+    if checkpointer is None:
+        checkpointer = MemorySaver()
     
     compiled_graph = builder.compile(
         checkpointer=checkpointer,

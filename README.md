@@ -98,6 +98,8 @@ jira-agent-main/
 
 Runtime logs, reports, indexes, databases, backups, crawler output, downloaded attachments, and generated STP files should remain local and must not be committed.
 
+Workflow run metadata, each agent's output, and LangGraph checkpoints are stored in SQLite at `backend/data/run_history.sqlite3` by default. Override the location with `RUN_DATABASE_PATH` in `.env`. The database is local runtime data and is ignored by Git.
+
 ## Prerequisites
 
 Before starting, install:

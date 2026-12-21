@@ -1,5 +1,6 @@
 import os
 import re
+import sqlite3
 from pathlib import Path
 from typing import Dict, List, Literal
 
@@ -9,11 +10,13 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from langgraph.types import Command
+from langgraph.checkpoint.sqlite import SqliteSaver
 from uuid import uuid4
 from datetime import datetime, timezone
 
 from app.graph.state import AgentState
 from app.graph.workflow import build_sdlc_graph, normalize_human_decision
+from app.run_store import RunStore
 from app.utils import configure_terminal_logging, log_agent_file, log_agent_terminal, reset_ticket_log_file
 from app.env_config import env_path, env_str
 from app.workbook_preview import read_workbook
@@ -65,7 +68,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-graph = build_sdlc_graph()
+RUN_DATABASE_PATH = env_path(
+    "RUN_DATABASE_PATH",
+    Path(__file__).resolve().parents[1] / "data" / "run_history.sqlite3",
+)
+run_store = RunStore(RUN_DATABASE_PATH)
+_checkpointer_connection = sqlite3.connect(
+    str(RUN_DATABASE_PATH), check_same_thread=False, timeout=30
+)
+_checkpointer_connection.execute("PRAGMA busy_timeout = 30000")
+checkpointer = SqliteSaver(_checkpointer_connection)
+checkpointer.setup()
+graph = build_sdlc_graph(checkpointer=checkpointer)
 ATTACHMENTS_DIR = (Path(__file__).resolve().parent / "attachments").resolve()
 ATTACHMENTS_DIR.mkdir(exist_ok=True, parents=True)
 app.mount(
@@ -344,6 +358,23 @@ def _finalize_run_if_terminal(result, config):
     return result
 
 
+def _persist_run_state(config, run_id: str, ticket_id: str, *, failed: bool = False) -> None:
+    snapshot = graph.get_state(config)
+    values = snapshot.values or {}
+    if not isinstance(values, dict):
+        return
+    if values:
+        run_store.save_run(
+            run_id,
+            ticket_id,
+            values,
+            is_terminal=not snapshot.next,
+            failed=failed,
+        )
+    elif failed:
+        run_store.mark_failed(run_id)
+
+
 @app.get("/api/v1/{ticket_id}")
 def run_agentic_workflow(ticket_id: str):
     reset_ticket_log_file(ticket_id)
@@ -357,8 +388,14 @@ def run_agentic_workflow(ticket_id: str):
             "thread_id": thread_id,
         }
     }
-    result = graph.invoke(state, config=config)
+    run_store.save_run(thread_id, ticket_id, state)
+    try:
+        result = graph.invoke(state, config=config)
+    except Exception:
+        _persist_run_state(config, thread_id, ticket_id, failed=True)
+        raise
     result = _finalize_run_if_terminal(result, config)
+    _persist_run_state(config, thread_id, ticket_id)
     result["thread_id"] = thread_id
     result["ticket_id"] = ticket_id
     return result
@@ -500,8 +537,13 @@ def approve_workflow(req: ApproveWorkflowRequest):
         update_payload["approval_next"] = route
 
     command = Command(resume=normalized_decision, update=update_payload) if update_payload else Command(resume=normalized_decision)
-    result = graph.invoke(command, config=config)
+    try:
+        result = graph.invoke(command, config=config)
+    except Exception:
+        _persist_run_state(config, thread_id, req.ticket_id, failed=True)
+        raise
     result = _finalize_run_if_terminal(result, config)
+    _persist_run_state(config, thread_id, req.ticket_id)
     result["thread_id"] = thread_id
     result["ticket_id"] = req.ticket_id
     return result
@@ -530,18 +572,23 @@ def rerun_workflow_step(req: RerunWorkflowRequest):
     log_agent_terminal(pending, "rerun", req.ticket_id)
     log_agent_file(pending, "rerun_requested", req.ticket_id, input_data={"reason": reason})
 
-    result = graph.invoke(
-        Command(
-            resume="rerun",
-            update={
-                "rerun_agent": pending,
-                "rerun_feedback": reason,
-                "rerun_previous_output": previous_output,
-            },
-        ),
-        config=config,
-    )
+    try:
+        result = graph.invoke(
+            Command(
+                resume="rerun",
+                update={
+                    "rerun_agent": pending,
+                    "rerun_feedback": reason,
+                    "rerun_previous_output": previous_output,
+                },
+            ),
+            config=config,
+        )
+    except Exception:
+        _persist_run_state(config, thread_id, req.ticket_id, failed=True)
+        raise
     result = _finalize_run_if_terminal(result, config)
+    _persist_run_state(config, thread_id, req.ticket_id)
     result["thread_id"] = thread_id
     result["ticket_id"] = req.ticket_id
     return result
