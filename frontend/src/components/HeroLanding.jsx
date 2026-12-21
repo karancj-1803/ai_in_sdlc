@@ -18,7 +18,29 @@ const toTicketKey = (raw) => {
   return candidate.length <= MAX_TICKET_LENGTH && TICKET_KEY.test(candidate) ? candidate.toUpperCase() : null;
 };
 
-const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
+const runStatusLabels = {
+  running: 'Running',
+  pause_requested: 'Pausing',
+  paused: 'Paused',
+  awaiting_approval: 'Needs approval',
+  paused_for_retry: 'Needs retry',
+  failed: 'Failed'
+};
+
+const HeroLanding = ({
+  onStartWorkflow,
+  theme,
+  setTheme,
+  incompleteRuns = [],
+  incompleteRunCount = 0,
+  showAllRuns = false,
+  isLoadingRuns = false,
+  runsError = '',
+  openingRunId = null,
+  onToggleAllRuns,
+  onRetryRunList,
+  onOpenRun
+}) => {
   const [ticketId, setTicketId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -140,6 +162,58 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
               </p>
             )}
           </form>
+          {(incompleteRuns.length > 0 || isLoadingRuns || runsError) && (
+            <section aria-labelledby="incomplete-runs-title" className="mx-auto mt-5 max-w-xl text-left md:mx-0 min-[1600px]:max-w-2xl">
+              <div className="flex items-center justify-between gap-3">
+                <h2 id="incomplete-runs-title" className="text-sm font-semibold text-fg">
+                  Recent incomplete runs
+                </h2>
+                {incompleteRunCount > 3 && (
+                  <button
+                    type="button"
+                    onClick={onToggleAllRuns}
+                    className="shrink-0 text-sm font-medium text-accent transition-colors hover:text-accent-hover"
+                  >
+                    {showAllRuns ? 'Show recent' : `See all runs (${incompleteRunCount})`}
+                  </button>
+                )}
+              </div>
+              {isLoadingRuns ? (
+                <p className="mt-2 text-sm text-fg-muted" role="status">Loading incomplete runs…</p>
+              ) : runsError ? (
+                <div className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger" role="alert">
+                  <span>{runsError}</span>
+                  <button type="button" onClick={onRetryRunList} className="shrink-0 font-semibold underline">
+                    Retry
+                  </button>
+                </div>
+              ) : (
+                <ul className="mt-2 space-y-2">
+                  {incompleteRuns.map((run) => (
+                    <li key={run.run_id} className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface/90 px-3 py-2.5 shadow-sm">
+                      <div className="min-w-0">
+                        <p className="truncate font-mono text-sm font-semibold text-fg">{run.ticket_id}</p>
+                        <p className="mt-0.5 text-xs text-fg-muted">
+                          {runStatusLabels[run.status] || run.status}
+                          {run.current_step ? ` · ${run.current_step.replaceAll('_', ' ')}` : ''}
+                          {' · '}
+                          {new Date(run.updated_at).toLocaleString()}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenRun(run)}
+                        disabled={openingRunId === run.run_id}
+                        className="shrink-0 rounded-full bg-surface-2 px-3 py-1.5 text-sm font-semibold text-fg transition-colors hover:bg-accent-soft disabled:cursor-wait disabled:opacity-60"
+                      >
+                        {openingRunId === run.run_id ? 'Opening…' : run.status === 'paused' ? 'Resume' : 'Open run'}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
           </div>
           <div style={{ "--i": 3 }} className="anim-rise">
             <HeroDemoFlow />

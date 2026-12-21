@@ -19,6 +19,15 @@ AGENT_OUTPUT_COLUMNS = {
     "jira_closure": "jira_closure_output",
 }
 
+INCOMPLETE_RUN_STATUSES = (
+    "running",
+    "pause_requested",
+    "paused",
+    "awaiting_approval",
+    "paused_for_retry",
+    "failed",
+)
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -60,10 +69,20 @@ class RunStore:
                     started_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     finished_at TEXT,
+                    pause_requested INTEGER NOT NULL DEFAULT 0,
                     {output_columns}
                 )
                 """
             )
+            existing_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(workflow_runs)")
+            }
+            if "pause_requested" not in existing_columns:
+                connection.execute(
+                    "ALTER TABLE workflow_runs ADD COLUMN "
+                    "pause_requested INTEGER NOT NULL DEFAULT 0"
+                )
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_workflow_runs_status_updated "
                 "ON workflow_runs(status, updated_at DESC)"
@@ -77,6 +96,7 @@ class RunStore:
         *,
         is_terminal: bool = False,
         failed: bool = False,
+        paused: bool = False,
     ) -> None:
         now = _utc_now()
         state_finished_at = state.get("run_finished_at")
@@ -84,6 +104,8 @@ class RunStore:
             status = "failed"
         elif state.get("human_decision") == "rejected":
             status = "rejected"
+        elif paused:
+            status = "paused"
         elif state.get("pending_retry"):
             status = "paused_for_retry"
         elif state.get("error"):
@@ -113,11 +135,26 @@ class RunStore:
             "started_at": state.get("run_started_at") or now,
             "updated_at": now,
             "finished_at": state_finished_at or (now if is_terminal or failed else None),
+            "pause_requested": int(paused),
             **output_values,
         }
         columns = list(values)
-        updates = ", ".join(
-            f"{column} = excluded.{column}" for column in columns if column != "run_id"
+        updates = [
+            f"{column} = excluded.{column}"
+            for column in columns
+            if column not in {"run_id", "status", "pause_requested"}
+        ]
+        updates.extend(
+            [
+                "status = CASE "
+                "WHEN workflow_runs.pause_requested = 1 "
+                "AND excluded.status NOT IN ('completed', 'failed', 'rejected') "
+                "THEN 'paused' ELSE excluded.status END",
+                "pause_requested = CASE "
+                "WHEN excluded.status IN ('completed', 'failed', 'rejected') THEN 0 "
+                "WHEN workflow_runs.pause_requested = 1 OR excluded.pause_requested = 1 "
+                "THEN 1 ELSE 0 END",
+            ]
         )
         placeholders = ", ".join("?" for _ in columns)
 
@@ -126,7 +163,7 @@ class RunStore:
                 f"""
                 INSERT INTO workflow_runs ({", ".join(columns)})
                 VALUES ({placeholders})
-                ON CONFLICT(run_id) DO UPDATE SET {updates}
+                ON CONFLICT(run_id) DO UPDATE SET {", ".join(updates)}
                 """,
                 [values[column] for column in columns],
             )
@@ -136,8 +173,93 @@ class RunStore:
         with self._connection() as connection:
             connection.execute(
                 "UPDATE workflow_runs SET status = ?, updated_at = ?, "
-                "finished_at = COALESCE(finished_at, ?) WHERE run_id = ?",
+                "finished_at = COALESCE(finished_at, ?), pause_requested = 0 "
+                "WHERE run_id = ?",
                 ("failed", now, now, run_id),
+            )
+
+    def request_pause(self, run_id: str) -> bool:
+        return self.pause_run(run_id) == "pause_requested"
+
+    def pause_run(self, run_id: str, *, at_checkpoint: bool = False) -> str | None:
+        now = _utc_now()
+        with self._connection() as connection:
+            for _ in range(2):
+                row = connection.execute(
+                    "SELECT status FROM workflow_runs WHERE run_id = ?", (run_id,)
+                ).fetchone()
+                if row is None:
+                    return None
+                current_status = row["status"]
+                if current_status in {"paused", "pause_requested"}:
+                    return current_status
+                if current_status not in {"running", "awaiting_approval", "paused_for_retry"}:
+                    return None
+                if at_checkpoint or current_status in {"awaiting_approval", "paused_for_retry"}:
+                    target_status = "paused"
+                elif current_status == "running":
+                    target_status = "pause_requested"
+                else:
+                    return None
+
+                cursor = connection.execute(
+                    "UPDATE workflow_runs SET status = ?, pause_requested = 1, updated_at = ? "
+                    "WHERE run_id = ? AND status = ?",
+                    (target_status, now, run_id, current_status),
+                )
+                if cursor.rowcount == 1:
+                    return target_status
+            row = connection.execute(
+                "SELECT status FROM workflow_runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if row and row["status"] in {"paused", "pause_requested"}:
+                return row["status"]
+        return None
+
+    def resume_run(self, run_id: str, status: str) -> bool:
+        if status not in {"running", "awaiting_approval", "paused_for_retry"}:
+            raise ValueError(f"Unsupported resumed run status: {status}")
+        now = _utc_now()
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "UPDATE workflow_runs SET status = ?, pause_requested = 0, updated_at = ? "
+                "WHERE run_id = ? AND status = 'paused'",
+                (status, now, run_id),
+            )
+        return cursor.rowcount == 1
+
+    def list_incomplete_runs(self, limit: int | None = 3) -> list[dict[str, Any]]:
+        statuses = ", ".join("?" for _ in INCOMPLETE_RUN_STATUSES)
+        query = (
+            "SELECT run_id, ticket_id, status, current_step, started_at, updated_at "
+            f"FROM workflow_runs WHERE status IN ({statuses}) "
+            "ORDER BY updated_at DESC"
+        )
+        parameters: tuple[Any, ...] = INCOMPLETE_RUN_STATUSES
+        if limit is not None:
+            query += " LIMIT ?"
+            parameters += (limit,)
+        with self._connection() as connection:
+            rows = connection.execute(query, parameters).fetchall()
+        return [dict(row) for row in rows]
+
+    def count_incomplete_runs(self) -> int:
+        statuses = ", ".join("?" for _ in INCOMPLETE_RUN_STATUSES)
+        with self._connection() as connection:
+            row = connection.execute(
+                f"SELECT COUNT(*) AS count FROM workflow_runs WHERE status IN ({statuses})",
+                INCOMPLETE_RUN_STATUSES,
+            ).fetchone()
+        return int(row["count"])
+
+    def mark_running(self, run_id: str) -> None:
+        now = _utc_now()
+        with self._connection() as connection:
+            connection.execute(
+                "UPDATE workflow_runs SET status = ?, updated_at = ? "
+                "WHERE run_id = ? AND pause_requested = 0 "
+                "AND status IN ('awaiting_approval', 'paused_for_retry', 'running')",
+                ("running", now, run_id),
             )
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
@@ -149,6 +271,7 @@ class RunStore:
             return None
 
         run = dict(row)
+        run["pause_requested"] = bool(run["pause_requested"])
         for column in AGENT_OUTPUT_COLUMNS.values():
             serialized_output = run[column]
             run[column] = json.loads(serialized_output) if serialized_output else None

@@ -33,8 +33,9 @@ class RejectionTests(unittest.TestCase):
     def _resume_value(self, decision, approval_text):
         graph = MagicMock()
         graph.get_state.return_value.values = {}
-        graph.invoke.return_value = {}
+        worker_result = {}
         with patch.object(main, "graph", graph), \
+             patch.object(main, "_run_workflow_worker", return_value=worker_result) as run_worker, \
              patch.object(main, "log_agent_terminal"), \
              patch.object(main, "log_agent_file"):
             response = TestClient(main.app).post(
@@ -42,7 +43,8 @@ class RejectionTests(unittest.TestCase):
                 json={"ticket_id": "DEMO-1", "thread_id": "t", "decision": decision, "approval_text": approval_text},
             )
         self.assertEqual(response.status_code, 200)
-        return graph.invoke.call_args.args[0].resume
+        self.assertEqual(run_worker.call_args.args[:3], ("t", "DEMO-1", "command"))
+        return run_worker.call_args.kwargs["resume"]
 
     def test_rejected_decision_wins_over_approving_text(self):
         self.assertEqual(self._resume_value("rejected", "ok"), "rejected")
@@ -89,9 +91,10 @@ class RerunWorkflowTests(unittest.TestCase):
             },
             next=("human_approval",),
         )
-        graph.invoke.return_value = {"current_step": "jira_analysis"}
+        worker_result = {"current_step": "jira_analysis"}
 
         with patch.object(main, "graph", graph), \
+             patch.object(main, "_run_workflow_worker", return_value=worker_result) as run_worker, \
              patch.object(main, "log_agent_terminal"), \
              patch.object(main, "log_agent_file"):
             response = TestClient(main.app).post(
@@ -104,11 +107,19 @@ class RerunWorkflowTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        command = graph.invoke.call_args.args[0]
-        self.assertEqual(command.resume, "rerun")
-        self.assertEqual(command.update["rerun_agent"], "jira_analysis")
-        self.assertEqual(command.update["rerun_feedback"], "Check the root cause again.")
-        self.assertEqual(command.update["rerun_previous_output"], previous_output)
+        self.assertEqual(run_worker.call_args.args[:3], ("run-1", "DEMO-1", "command"))
+        self.assertEqual(run_worker.call_args.kwargs["resume"], "rerun")
+        self.assertEqual(
+            run_worker.call_args.kwargs["update"]["rerun_agent"], "jira_analysis"
+        )
+        self.assertEqual(
+            run_worker.call_args.kwargs["update"]["rerun_feedback"],
+            "Check the root cause again.",
+        )
+        self.assertEqual(
+            run_worker.call_args.kwargs["update"]["rerun_previous_output"],
+            previous_output,
+        )
 
     def test_rerun_resumes_failed_stp_from_retry_gate(self):
         previous_output = {"error": "application is unreachable"}
@@ -121,9 +132,10 @@ class RerunWorkflowTests(unittest.TestCase):
             },
             next=("human_approval",),
         )
-        graph.invoke.return_value = {"current_step": "stp_execution"}
+        worker_result = {"current_step": "stp_execution"}
 
         with patch.object(main, "graph", graph), \
+             patch.object(main, "_run_workflow_worker", return_value=worker_result) as run_worker, \
              patch.object(main, "log_agent_terminal"), \
              patch.object(main, "log_agent_file"):
             response = TestClient(main.app).post(
@@ -132,9 +144,13 @@ class RerunWorkflowTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        command = graph.invoke.call_args.args[0]
-        self.assertEqual(command.update["rerun_agent"], "stp_execution")
-        self.assertEqual(command.update["rerun_previous_output"], previous_output)
+        self.assertEqual(
+            run_worker.call_args.kwargs["update"]["rerun_agent"], "stp_execution"
+        )
+        self.assertEqual(
+            run_worker.call_args.kwargs["update"]["rerun_previous_output"],
+            previous_output,
+        )
 
     def test_rerun_rejects_when_no_agent_is_waiting_for_approval(self):
         graph = MagicMock()

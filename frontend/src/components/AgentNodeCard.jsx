@@ -27,6 +27,7 @@ const STATUS = {
   COMPLETED: { text: 'Done', Badge: Check, tile: 'border-ok/60', badge: 'bg-ok text-surface', line: 'text-ok' },
   RUNNING: { text: 'Running', Badge: Loader2, spin: true, tile: 'border-run anim-ring-run', badge: 'bg-run text-surface', line: 'text-run' },
   PAUSED: { text: 'Needs approval', Badge: PauseBars, tile: 'border-accent-solid anim-ring-wait', badge: 'bg-accent-solid text-on-accent', line: 'text-accent' },
+  PAUSED_RUN: { text: 'Paused', Badge: PauseBars, tile: 'border-line-strong', badge: 'bg-surface-2 text-fg-muted', line: 'text-fg-muted' },
   FAILED: { text: 'Failed', Badge: X, tile: 'border-danger', badge: 'bg-danger text-surface', line: 'text-danger' },
   SKIPPED: { text: 'Skipped', Badge: Minus, tile: 'border-dashed border-line-strong', badge: 'bg-fg-subtle text-surface', line: 'text-fg-subtle', dim: true },
   DISABLED: { text: 'Locked', Badge: Lock, tile: 'border-dashed border-line-strong', badge: 'bg-fg-subtle text-surface', line: 'text-fg-subtle', dim: true },

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
-
+from langgraph.types import Command
 from app import main
 from app.jira_publish import JiraPublishError
 
@@ -34,13 +34,14 @@ class ClosureApprovalTests(unittest.TestCase):
         graph = waiting_run()
         published = {"comment": COMMENT, "status": "Fixed"}
         with patch.object(main, "graph", graph), \
+                patch.object(main, "_run_workflow_worker", return_value={}) as run_worker, \
                 patch.object(main, "publish_closure", return_value=published) as publish:
             main.approve_workflow(request(jira_closure_notes="Check the export page too\n\n- Restart needed"))
 
         ticket, comment, run_ref, target = publish.call_args.args
         self.assertEqual((ticket, run_ref, target), ("T-1", "abcdef12", "Fixed"))
         self.assertEqual(comment, COMMENT + "\nDeveloper notes:\n- Check the export page too\n- Restart needed")
-        update = graph.invoke.call_args.args[0].update
+        update = run_worker.call_args.kwargs["update"]
         status = update["jira_closure_status"]
         self.assertEqual((status["posted"], status["new_status"]), (True, "Fixed"))
         self.assertEqual(status["comment_posted"], published["comment"])
@@ -100,14 +101,31 @@ class ClosureOnTheRealGraphTests(unittest.TestCase):
             graph = workflow.build_sdlc_graph()
         config = {"configurable": {"thread_id": thread_id}}
         graph.invoke({"ticket_id": "T-1"}, config=config)
-        graph.invoke(main.Command(resume="approved"), config=config)
+        graph.invoke(Command(resume="approved"), config=config)
         return graph
 
     def test_publishes_once_and_never_after_a_rejection(self):
         published = {"comment": COMMENT, "status": "Fixed"}
         for first in ("approved", "rejected"):
             graph = self.paused_at_closure(f"real-{first}")
+
+            def invoke_worker(thread_id, _ticket_id, _operation, **kwargs):
+                config = {"configurable": {"thread_id": thread_id}}
+                checkpoint_values = dict(graph.get_state(config).values or {})
+                result = graph.invoke(
+                    Command(
+                        resume=kwargs["resume"],
+                        update=kwargs.get("update") or {},
+                    ),
+                    config=config,
+                )
+                graph.get_state = MagicMock(
+                    return_value=SimpleNamespace(values=checkpoint_values, next=())
+                )
+                return result
+
             with patch.object(main, "graph", graph), \
+                    patch.object(main, "_run_workflow_worker", side_effect=invoke_worker), \
                     patch.object(main, "publish_closure", return_value=published) as publish:
                 main.approve_workflow(request(thread_id=f"real-{first}", decision=first))
                 with self.assertRaises(HTTPException):

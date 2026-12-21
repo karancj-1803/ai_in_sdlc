@@ -18,6 +18,7 @@ import { Card, Field, FieldGrid } from './PanelKit';
 
 const STATUS_CHIP = {
   PAUSED: { label: 'Needs your approval', Icon: PauseCircle, cls: 'bg-accent-soft text-accent' },
+  PAUSED_RUN: { label: 'Paused', Icon: PauseCircle, cls: 'bg-surface-2 text-fg-muted' },
   FAILED: { label: 'Failed', Icon: XCircle, cls: 'bg-danger-soft text-danger' },
   COMPLETED: { label: 'Completed', Icon: CheckCircle, cls: 'bg-ok-soft text-ok' },
   RUNNING: { label: 'Running', Icon: Loader2, cls: 'bg-run-soft text-run', spin: true },
@@ -36,7 +37,7 @@ const withNotes = (comment, notes) => {
   return points.length ? [comment, 'Developer notes:', ...points.map((point) => `- ${point}`)].join('\n') : comment;
 };
 
-const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerunStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, nextStepLabel, theme, isSubmitting }) => {
+const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveStep, onRerunStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, nextStepLabel, theme, isSubmitting }) => {
   const isVisible = !!selectedNode;
   const isDark = theme === 'dark';
   const [closureConfirmation, setClosureConfirmation] = useState('');
@@ -63,16 +64,23 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerun
   const llmUsage = isRerunning
     ? null
     : artifactData?.llm_usage || artifactData?.llmUsage || nestedReview?.llmUsage || nestedReview?.llm_usage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
-  const isPaused = graphState?.pending_approval === nodeId;
+  const isPaused = nodeStatus === 'PAUSED' || graphState?.pending_approval === nodeId;
+  const isPausedAtCurrentStep = nodeStatus === 'PAUSED_RUN' || (
+    graphState?.run_status === 'paused'
+    && graphState?.current_step === nodeId
+    && !graphState?.pending_approval
+    && !graphState?.pending_retry
+  );
+  const isPausedStatus = isPaused || isPausedAtCurrentStep;
   const isRetryPending = graphState?.pending_retry === nodeId;
   const isClosureTerminal = nodeId === 'jira_closure' && completedSteps.includes('jira_closure') && graphState?.current_step === 'completed';
   const isCompleted = (completedSteps.includes(nodeId) && !isPaused && graphState?.current_step !== nodeId) || isClosureTerminal;
   // A step that stops with an error ends the workflow; the error text lives in the state.
-  const stepError = !isCompleted && graphState?.current_step === nodeId
+  const stepError = !isCompleted && !isPausedStatus && graphState?.current_step === nodeId
     && (nodeId !== 'code_development' || !artifactData)
     ? graphState?.error || null
     : null;
-  const isRunning = graphState?.current_step === nodeId && !isPaused && !stepError;
+  const isRunning = graphState?.current_step === nodeId && !isPausedStatus && !stepError;
   const isUnlocked = (() => {
     if (!graphState) return nodeId === 'jira_ingestion';
     if (nodeId === 'jira_ingestion') return true;
@@ -88,10 +96,10 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerun
     if (nodeId === 'stp_execution') return completedSteps.includes('stp_preparation') || completedSteps.includes('code_review');
     return false;
   })();
-  const effectiveStatus = stepError
+  const derivedStatus = stepError
       ? 'FAILED'
-      : isPaused
-      ? 'PAUSED'
+      : isPausedStatus
+      ? 'PAUSED_RUN'
       : isCompleted
       ? 'COMPLETED'
       : isRunning
@@ -99,6 +107,7 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerun
         : isUnlocked
           ? 'PENDING'
           : 'DISABLED';
+  const effectiveStatus = nodeStatus || derivedStatus;
   const status = effectiveStatus;
 
   useEffect(() => {

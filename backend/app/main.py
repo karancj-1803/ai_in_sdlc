@@ -1,29 +1,35 @@
 import os
 import re
 import sqlite3
+import logging
 from pathlib import Path
 from typing import Dict, List, Literal
 
 from fastapi import FastAPI, HTTPException, Response
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from langgraph.types import Command
 from langgraph.checkpoint.sqlite import SqliteSaver
 from uuid import uuid4
 from datetime import datetime, timezone
 
-from app.graph.state import AgentState
 from app.graph.workflow import build_sdlc_graph, normalize_human_decision
 from app.run_store import RunStore
+from app.run_process import (
+    _WORKERS_LOCK,
+    WorkflowWorker,
+    cancel_worker,
+    get_worker,
+    start_worker,
+)
 from app.utils import configure_terminal_logging, log_agent_file, log_agent_terminal, reset_ticket_log_file
 from app.env_config import env_path, env_str
 from app.workbook_preview import read_workbook
 from app.report_preview import docx_blocks, docx_image
 from app.agents.stp_execution_agent.stp_execution import artifacts_root
 
-from app.agents.jira_analysis import run_jira_analysis
 from app.agents.code_development import CodingAgent, PatchProposal
 from app.agents.jira_closure import add_developer_notes
 from app.jira_publish import JiraPublishError, publish_closure
@@ -35,6 +41,7 @@ from app.approval_edits import (
 )
 
 configure_terminal_logging()
+logger = logging.getLogger(__name__)
 
 WORKFLOW_ORDER: List[str] = [
     "jira_ingestion",
@@ -358,47 +365,219 @@ def _finalize_run_if_terminal(result, config):
     return result
 
 
-def _persist_run_state(config, run_id: str, ticket_id: str, *, failed: bool = False) -> None:
+def _persist_run_state(config, run_id: str, ticket_id: str, *, failed: bool = False) -> bool:
     snapshot = graph.get_state(config)
     values = snapshot.values or {}
     if not isinstance(values, dict):
-        return
+        return False
     if values:
+        run = run_store.get_run(run_id)
+        paused = bool(run and run["pause_requested"] and snapshot.next)
         run_store.save_run(
             run_id,
             ticket_id,
             values,
             is_terminal=not snapshot.next,
             failed=failed,
+            paused=paused,
         )
+        return paused
     elif failed:
         run_store.mark_failed(run_id)
+    return False
 
 
-@app.get("/api/v1/{ticket_id}")
-def run_agentic_workflow(ticket_id: str):
+def _finish_workflow_worker(
+    thread_id: str, ticket_id: str, worker: WorkflowWorker
+) -> None:
+    config = {"configurable": {"thread_id": thread_id}}
+    run = run_store.get_run(thread_id)
+    pause_requested = worker.cancel_requested or bool(
+        run and run["pause_requested"]
+    )
+
+    if worker.return_code == 0:
+        snapshot = graph.get_state(config)
+        values = dict(snapshot.values or {})
+        if not values:
+            worker.error = "Workflow worker exited without saving a graph checkpoint."
+            run_store.mark_failed(thread_id)
+            return
+        if pause_requested:
+            paused = _persist_run_state(config, thread_id, ticket_id)
+            run = run_store.get_run(thread_id)
+            if paused or (run and run["status"] in {"completed", "failed", "rejected"}):
+                return
+            worker.error = "The worker stopped before a resumable checkpoint was saved."
+            run_store.mark_failed(thread_id)
+            return
+        _finalize_run_if_terminal(values, config)
+        _persist_run_state(config, thread_id, ticket_id)
+        return
+
+    if pause_requested:
+        paused = _persist_run_state(config, thread_id, ticket_id)
+        run = run_store.get_run(thread_id)
+        if paused or (run and run["status"] in {"completed", "failed", "rejected"}):
+            return
+        worker.error = "The worker stopped before a resumable checkpoint was saved."
+        run_store.mark_failed(thread_id)
+        return
+
+    _persist_run_state(config, thread_id, ticket_id, failed=True)
+    worker.error = worker.stderr.strip() or (
+        f"Workflow worker exited with code {worker.return_code}."
+    )
+
+
+def _workflow_response(thread_id: str, ticket_id: str) -> dict:
+    config = {"configurable": {"thread_id": thread_id}}
+    snapshot = graph.get_state(config)
+    values = dict(snapshot.values or {})
+    run = run_store.get_run(thread_id)
+    if not values and run is None:
+        raise HTTPException(status_code=404, detail="This run is no longer available.")
+    values.setdefault("ticket_id", ticket_id)
+    values["thread_id"] = thread_id
+    if run is not None:
+        values["run_status"] = run["status"]
+        values["pause_requested"] = run["pause_requested"]
+        values["run_paused"] = run["status"] == "paused"
+    return values
+
+
+def _pause_response(thread_id: str) -> dict:
+    run = run_store.get_run(thread_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="This run is no longer available.")
+    values = _workflow_response(thread_id, run["ticket_id"])
+    values["status"] = run["status"]
+    return values
+
+
+def _run_workflow_worker(
+    thread_id: str,
+    ticket_id: str,
+    operation: str,
+    *,
+    state: dict | None = None,
+    resume: str | None = None,
+    update: dict | None = None,
+    wait: bool,
+):
+    request = jsonable_encoder({
+        "database_path": str(RUN_DATABASE_PATH),
+        "thread_id": thread_id,
+        "operation": operation,
+        "state": state,
+        "resume": resume,
+        "update": update or {},
+    })
+
+    def can_start() -> bool:
+        run = run_store.get_run(thread_id)
+        return bool(
+            run
+            and run["status"] == "running"
+            and not run["pause_requested"]
+        )
+
+    try:
+        worker = start_worker(
+            thread_id,
+            request,
+            lambda completed: _finish_workflow_worker(
+                thread_id, ticket_id, completed
+            ),
+            can_start=can_start,
+        )
+    except Exception:
+        run_store.mark_failed(thread_id)
+        raise
+
+    if worker is None:
+        run = run_store.get_run(thread_id)
+        if run and run["status"] == "pause_requested":
+            _persist_run_state(
+                {"configurable": {"thread_id": thread_id}},
+                thread_id,
+                ticket_id,
+            )
+        return _workflow_response(thread_id, ticket_id)
+
+    if wait:
+        worker.done.wait()
+        if worker.error:
+            raise HTTPException(status_code=500, detail=worker.error)
+        return _workflow_response(thread_id, ticket_id)
+    return worker
+
+
+def _create_workflow_run(ticket_id: str):
     reset_ticket_log_file(ticket_id)
     state = {
         "ticket_id": ticket_id,
         "run_started_at": datetime.now(timezone.utc).isoformat(),
+        "current_step": "jira_ingestion",
+        "completed_steps": [],
+        "next_nodes": ["jira_ingestion"],
     }
     thread_id = str(uuid4())
-    config = {
-        "configurable": {
-            "thread_id": thread_id,
-        }
-    }
     run_store.save_run(thread_id, ticket_id, state)
+    return thread_id, state
+
+
+def _initialize_workflow_checkpoint(thread_id: str, state: dict) -> None:
+    graph.update_state({"configurable": {"thread_id": thread_id}}, state)
+
+
+@app.get("/api/v1/runs")
+def list_workflow_runs(all_runs: bool = False):
+    limit = None if all_runs else 3
+    runs = run_store.list_incomplete_runs(limit)
+    total = run_store.count_incomplete_runs()
+    return {"runs": runs, "total": total, "has_more": len(runs) < total}
+
+
+@app.get("/api/v1/{ticket_id}")
+def run_agentic_workflow(ticket_id: str):
+    thread_id, state = _create_workflow_run(ticket_id)
     try:
-        result = graph.invoke(state, config=config)
+        _initialize_workflow_checkpoint(thread_id, state)
+        result = _run_workflow_worker(
+            thread_id, ticket_id, "continue", wait=True
+        )
     except Exception:
-        _persist_run_state(config, thread_id, ticket_id, failed=True)
+        _persist_run_state(
+            {"configurable": {"thread_id": thread_id}},
+            thread_id,
+            ticket_id,
+            failed=True,
+        )
         raise
-    result = _finalize_run_if_terminal(result, config)
-    _persist_run_state(config, thread_id, ticket_id)
-    result["thread_id"] = thread_id
-    result["ticket_id"] = ticket_id
     return result
+
+
+@app.post("/api/v1/start/{ticket_id}")
+def start_workflow_run(ticket_id: str):
+    thread_id, state = _create_workflow_run(ticket_id)
+    try:
+        _initialize_workflow_checkpoint(thread_id, state)
+        _run_workflow_worker(thread_id, ticket_id, "continue", wait=False)
+    except Exception:
+        _persist_run_state(
+            {"configurable": {"thread_id": thread_id}},
+            thread_id,
+            ticket_id,
+            failed=True,
+        )
+        raise
+    run = run_store.get_run(thread_id)
+    return {
+        **state,
+        "thread_id": thread_id,
+        "run_status": run["status"] if run else "running",
+    }
 
 
 @app.get("/api/v1/runs/{thread_id}")
@@ -406,13 +585,112 @@ def get_workflow_run(thread_id: str):
     """Read-only: the current state of a run, so a reloaded page can resume it."""
     snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
     values = dict(snapshot.values or {})
+    run = run_store.get_run(thread_id)
     if not values:
-        raise HTTPException(
-            status_code=404,
-            detail="This run is no longer available. The backend may have restarted.",
-        )
+        if run is None:
+            raise HTTPException(status_code=404, detail="This run is no longer available.")
+        values = {
+            "ticket_id": run["ticket_id"],
+            "run_started_at": run["started_at"],
+            "current_step": run["current_step"] or "jira_ingestion",
+            "completed_steps": [],
+            "next_nodes": ["jira_ingestion"],
+        }
     values["thread_id"] = thread_id
+    if run is not None:
+        values["run_status"] = run["status"]
+        values["pause_requested"] = run["pause_requested"]
+        values["run_paused"] = run["status"] == "paused"
     return values
+
+
+@app.post("/api/v1/runs/{thread_id}/pause", status_code=202)
+def pause_workflow_run(thread_id: str):
+    run = run_store.get_run(thread_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="This run is no longer available.")
+    if run["status"] == "paused":
+        return _pause_response(thread_id)
+
+    with _WORKERS_LOCK:
+        worker = get_worker(thread_id)
+        if worker and not worker.done.is_set():
+            status = run_store.pause_run(thread_id)
+            if status is None:
+                raise HTTPException(
+                    status_code=409, detail="The workflow is no longer running."
+                )
+            cancel_worker(thread_id)
+        else:
+            worker = None
+            snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
+            values = snapshot.values or {}
+            at_approval_checkpoint = (
+                snapshot.next == ("human_approval",)
+                and bool(values.get("pending_approval") or values.get("pending_retry"))
+            )
+            status = run_store.pause_run(
+                thread_id, at_checkpoint=at_approval_checkpoint
+            )
+
+    if status is None:
+        run = run_store.get_run(thread_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="This run is no longer available.")
+        raise HTTPException(status_code=409, detail="The workflow is no longer running.")
+
+    if worker:
+        worker.done.wait()
+        run = run_store.get_run(thread_id)
+        if run and run["status"] in {"running", "pause_requested"}:
+            _persist_run_state(
+                {"configurable": {"thread_id": thread_id}},
+                thread_id,
+                run["ticket_id"],
+            )
+            run = run_store.get_run(thread_id)
+        if run and run["status"] in {"paused", "completed", "failed", "rejected"}:
+                return _pause_response(thread_id)
+        raise HTTPException(
+            status_code=500,
+            detail="The agent stopped, but its checkpoint could not be saved.",
+        )
+
+    if status == "pause_requested":
+        _persist_run_state(
+            {"configurable": {"thread_id": thread_id}}, thread_id, run["ticket_id"]
+        )
+    return _pause_response(thread_id)
+
+
+@app.post("/api/v1/runs/{thread_id}/resume")
+def resume_workflow_run(thread_id: str):
+    run = run_store.get_run(thread_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="This run is no longer available.")
+    if run["status"] != "paused":
+        raise HTTPException(status_code=409, detail="Only a paused workflow can be resumed.")
+
+    snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
+    values = dict(snapshot.values or {})
+    if not values:
+        raise HTTPException(status_code=409, detail="The saved workflow checkpoint is unavailable.")
+    if snapshot.next == ("human_approval",) and values.get("pending_retry"):
+        resumed_status = "paused_for_retry"
+    elif snapshot.next == ("human_approval",) and values.get("pending_approval"):
+        resumed_status = "awaiting_approval"
+    elif len(snapshot.next) == 1 and snapshot.next[0] in WORKFLOW_ORDER:
+        resumed_status = "running"
+    else:
+        raise HTTPException(
+            status_code=409, detail="The saved workflow checkpoint is unavailable."
+        )
+
+    if not run_store.resume_run(thread_id, resumed_status):
+        raise HTTPException(status_code=409, detail="This workflow is no longer paused.")
+    if resumed_status == "running":
+        _run_workflow_worker(thread_id, run["ticket_id"], "continue", wait=False)
+    return _workflow_response(thread_id, run["ticket_id"])
 
 
 @app.post("/api/v1/approve")
@@ -434,6 +712,9 @@ def approve_workflow(req: ApproveWorkflowRequest):
     current_values = current_state.values or {}
     pending = current_values.get("pending_approval")
     pending_retry = current_values.get("pending_retry")
+    stored_run = run_store.get_run(thread_id)
+    if stored_run and stored_run["status"] in {"paused", "pause_requested"}:
+        raise HTTPException(status_code=409, detail="Resume this paused run before approving its current step.")
 
     if pending_retry and normalized_decision == "approved":
         raise HTTPException(status_code=409, detail="This step failed; retry it instead of approving its output.")
@@ -536,16 +817,24 @@ def approve_workflow(req: ApproveWorkflowRequest):
         update_payload["decision_reason"] = decision_reason
         update_payload["approval_next"] = route
 
-    command = Command(resume=normalized_decision, update=update_payload) if update_payload else Command(resume=normalized_decision)
+    run_store.mark_running(thread_id)
     try:
-        result = graph.invoke(command, config=config)
+        result = _run_workflow_worker(
+            thread_id,
+            req.ticket_id,
+            "command",
+            resume=normalized_decision,
+            update=update_payload,
+            wait=True,
+        )
     except Exception:
         _persist_run_state(config, thread_id, req.ticket_id, failed=True)
         raise
-    result = _finalize_run_if_terminal(result, config)
-    _persist_run_state(config, thread_id, req.ticket_id)
+    stored_run = run_store.get_run(thread_id)
     result["thread_id"] = thread_id
     result["ticket_id"] = req.ticket_id
+    result["run_paused"] = bool(stored_run and stored_run["status"] == "paused")
+    result["run_status"] = stored_run["status"] if stored_run else None
     return result
 
 
@@ -556,9 +845,12 @@ def rerun_workflow_step(req: RerunWorkflowRequest):
     current_state = graph.get_state(config)
     current_values = current_state.values or {}
     pending = current_values.get("pending_retry") or current_values.get("pending_approval")
+    stored_run = run_store.get_run(thread_id)
 
     if not current_values:
         raise HTTPException(status_code=404, detail="This run is no longer available.")
+    if stored_run and stored_run["status"] in {"paused", "pause_requested"}:
+        raise HTTPException(status_code=409, detail="Resume this paused run before rerunning its current step.")
     if current_values.get("ticket_id") != req.ticket_id:
         raise HTTPException(status_code=409, detail="This run belongs to a different ticket.")
     if pending not in WORKFLOW_ORDER or current_state.next != ("human_approval",):
@@ -569,28 +861,31 @@ def rerun_workflow_step(req: RerunWorkflowRequest):
         raise HTTPException(status_code=409, detail="The pending agent has no output to rerun.")
 
     reason = (req.rerun_reason or "").strip()
+    run_store.mark_running(thread_id)
     log_agent_terminal(pending, "rerun", req.ticket_id)
     log_agent_file(pending, "rerun_requested", req.ticket_id, input_data={"reason": reason})
 
     try:
-        result = graph.invoke(
-            Command(
-                resume="rerun",
-                update={
-                    "rerun_agent": pending,
-                    "rerun_feedback": reason,
-                    "rerun_previous_output": previous_output,
-                },
-            ),
-            config=config,
+        result = _run_workflow_worker(
+            thread_id,
+            req.ticket_id,
+            "command",
+            resume="rerun",
+            update={
+                "rerun_agent": pending,
+                "rerun_feedback": reason,
+                "rerun_previous_output": previous_output,
+            },
+            wait=True,
         )
     except Exception:
         _persist_run_state(config, thread_id, req.ticket_id, failed=True)
         raise
-    result = _finalize_run_if_terminal(result, config)
-    _persist_run_state(config, thread_id, req.ticket_id)
+    stored_run = run_store.get_run(thread_id)
     result["thread_id"] = thread_id
     result["ticket_id"] = req.ticket_id
+    result["run_paused"] = bool(stored_run and stored_run["status"] == "paused")
+    result["run_status"] = stored_run["status"] if stored_run else None
     return result
 
 

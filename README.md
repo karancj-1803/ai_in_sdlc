@@ -43,6 +43,8 @@ Workflow execution is checkpoint-based:
 
 An approval resumes the workflow. A rejection ends the current workflow run.
 
+Runs can also be paused at any time. If an agent is executing, pausing stops its isolated worker process immediately; resuming continues from the last durable checkpoint and restarts that agent from its beginning. If an approval or retry is pending, it remains pending while paused. An external action that completed just before the worker stopped may be repeated when resumed, so such actions are not automatically rolled back.
+
 Approved code patches are applied only after confirmation and only when the target file is contained within `BASE_ROOT_DIRECTORY`.
 
 ## Technology stack
@@ -98,7 +100,7 @@ jira-agent-main/
 
 Runtime logs, reports, indexes, databases, backups, crawler output, downloaded attachments, and generated STP files should remain local and must not be committed.
 
-Workflow run metadata, each agent's output, and LangGraph checkpoints are stored in SQLite at `backend/data/run_history.sqlite3` by default. Override the location with `RUN_DATABASE_PATH` in `.env`. The database is local runtime data and is ignored by Git.
+Workflow run metadata, each agent's output, and LangGraph checkpoints are stored in SQLite at `backend/data/run_history.sqlite3` by default. Override the location with `RUN_DATABASE_PATH` in `.env`. The database is local runtime data and is ignored by Git. Pausing at an approval checkpoint takes effect immediately; a pause requested while an agent is running takes effect at the next safe approval checkpoint after that agent finishes. Paused and other incomplete runs appear on the landing page. Resume a paused run there to return to its saved approval or retry checkpoint.
 
 ## Prerequisites
 

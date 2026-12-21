@@ -1,6 +1,6 @@
 import React from 'react';
 import { useState } from 'react';
-import { RotateCw, ArrowLeft, Pause, AlertTriangle, Activity } from 'lucide-react';
+import { RotateCw, ArrowLeft, Pause, Play, AlertTriangle, Activity } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
 import CopyButton from './CopyButton';
 import RunMetricsDialog from './RunMetricsDialog';
@@ -8,6 +8,12 @@ import RunMetricsDialog from './RunMetricsDialog';
 const HeaderBar = ({
   ticketId,
   onRestart,
+  onPauseRun,
+  onResumeRun,
+  canPauseRun,
+  canResumeRun,
+  runTransition,
+  runStatus,
   onResetToLanding,
   isWorkflowRunning,
   completedCount = 0,
@@ -24,6 +30,32 @@ const HeaderBar = ({
   const [metricsOpen, setMetricsOpen] = useState(false);
   const approveName = awaitingLabel ? awaitingLabel.replace(/ Agent$/, '') : null;
   const failedName = failedLabel ? failedLabel.replace(/ Agent$/, '') : null;
+  const isRunPaused = runStatus === 'paused';
+  const isPauseRequested = runStatus === 'pause_requested';
+  const isPausing = runTransition === 'pausing' || isPauseRequested;
+  const isResuming = runTransition === 'resuming';
+  const runControlTitle = isResuming
+    ? 'Resuming the workflow'
+    : isPausing
+      ? 'Stopping the current agent'
+      : isRunPaused
+        ? 'Resume the workflow from its saved checkpoint'
+        : runStatus === 'awaiting_approval' || runStatus === 'paused_for_retry'
+          ? 'Pause at the current checkpoint'
+          : 'Stop the current agent now; it will restart from the beginning when resumed';
+  const pausedIndicator = isRunPaused && (
+    <span className="inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold text-fg">
+      <Pause size={12} fill="currentColor" aria-hidden="true" />
+      Paused
+    </span>
+  );
+  const runControlLabel = isResuming
+    ? 'Resuming…'
+    : isPausing
+      ? 'Pausing…'
+      : isRunPaused
+        ? 'Resume'
+        : 'Pause';
   const failedChip = failedName && (
     <button
       type="button"
@@ -46,8 +78,8 @@ const HeaderBar = ({
           title="Back to ticket entry"
         >
           <ArrowLeft size={16} aria-hidden="true" />
-          <span className="hidden sm:inline">New ticket</span>
-          <span className="sr-only sm:hidden">New ticket</span>
+          <span className="hidden sm:inline">Back to home</span>
+          <span className="sr-only sm:hidden">Back to home</span>
         </button>
       </div>
 
@@ -59,6 +91,7 @@ const HeaderBar = ({
             ))}
           </div>
           <span className="uppercase text-xs tabular-nums text-fg-muted">{completedCount}/{totalSteps} done</span>
+          {pausedIndicator}
         </div>
         {failedChip}
         {awaitingLabel && (
@@ -95,6 +128,23 @@ const HeaderBar = ({
 
         <button
           type="button"
+          onClick={isRunPaused ? onResumeRun : onPauseRun}
+          disabled={
+            Boolean(runTransition)
+            || isPauseRequested
+            || (isRunPaused ? !canResumeRun : !canPauseRun)
+          }
+          aria-label={isRunPaused ? 'Resume workflow' : 'Pause workflow'}
+          title={runControlTitle}
+          className="inline-flex h-9 items-center gap-2 rounded-full border border-line-strong bg-surface px-3 text-sm font-semibold text-fg transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {isRunPaused ? <Play size={14} aria-hidden="true" fill="currentColor" /> : <Pause size={14} aria-hidden="true" fill="currentColor" />}
+          <span className="hidden sm:inline">{runControlLabel}</span>
+          <span className="sr-only sm:hidden">{runControlLabel.replace('…', '')} workflow</span>
+        </button>
+
+        <button
+          type="button"
           onClick={onRestart}
           disabled={isWorkflowRunning}
           title="Start this ticket again from the first step"
@@ -117,6 +167,7 @@ const HeaderBar = ({
           ))}
         </div>
         <span className="uppercase text-xs tabular-nums text-fg-muted">{completedCount}/{totalSteps}</span>
+        {pausedIndicator}
       </div>
       {failedChip}
       {approveName && (
