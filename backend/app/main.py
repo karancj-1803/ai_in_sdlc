@@ -1,3 +1,5 @@
+import asyncio
+import json
 import os
 import re
 import sqlite3
@@ -5,10 +7,10 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Literal
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -86,7 +88,7 @@ _checkpointer_connection = sqlite3.connect(
 _checkpointer_connection.execute("PRAGMA busy_timeout = 30000")
 checkpointer = SqliteSaver(_checkpointer_connection)
 checkpointer.setup()
-graph = build_sdlc_graph(checkpointer=checkpointer)
+graph = build_sdlc_graph(checkpointer=checkpointer, event_store=run_store)
 ATTACHMENTS_DIR = (Path(__file__).resolve().parent / "attachments").resolve()
 ATTACHMENTS_DIR.mkdir(exist_ok=True, parents=True)
 app.mount(
@@ -381,9 +383,11 @@ def _persist_run_state(config, run_id: str, ticket_id: str, *, failed: bool = Fa
             failed=failed,
             paused=paused,
         )
+        run_store.append_event(run_id, "state", {})
         return paused
     elif failed:
         run_store.mark_failed(run_id)
+        run_store.append_event(run_id, "state", {})
     return False
 
 
@@ -402,6 +406,7 @@ def _finish_workflow_worker(
         if not values:
             worker.error = "Workflow worker exited without saving a graph checkpoint."
             run_store.mark_failed(thread_id)
+            run_store.append_event(thread_id, "state", {})
             return
         if pause_requested:
             paused = _persist_run_state(config, thread_id, ticket_id)
@@ -410,6 +415,7 @@ def _finish_workflow_worker(
                 return
             worker.error = "The worker stopped before a resumable checkpoint was saved."
             run_store.mark_failed(thread_id)
+            run_store.append_event(thread_id, "state", {})
             return
         _finalize_run_if_terminal(values, config)
         _persist_run_state(config, thread_id, ticket_id)
@@ -422,6 +428,7 @@ def _finish_workflow_worker(
             return
         worker.error = "The worker stopped before a resumable checkpoint was saved."
         run_store.mark_failed(thread_id)
+        run_store.append_event(thread_id, "state", {})
         return
 
     _persist_run_state(config, thread_id, ticket_id, failed=True)
@@ -431,6 +438,7 @@ def _finish_workflow_worker(
 
 
 def _workflow_response(thread_id: str, ticket_id: str) -> dict:
+    event_cursor, live_logs = run_store.get_event_snapshot(thread_id)
     config = {"configurable": {"thread_id": thread_id}}
     snapshot = graph.get_state(config)
     values = dict(snapshot.values or {})
@@ -443,6 +451,8 @@ def _workflow_response(thread_id: str, ticket_id: str) -> dict:
         values["run_status"] = run["status"]
         values["pause_requested"] = run["pause_requested"]
         values["run_paused"] = run["status"] == "paused"
+    values["event_cursor"] = event_cursor
+    values["live_logs"] = live_logs
     return values
 
 
@@ -450,6 +460,7 @@ def _pause_response(thread_id: str) -> dict:
     run = run_store.get_run(thread_id)
     if run is None:
         raise HTTPException(status_code=404, detail="This run is no longer available.")
+    run_store.append_event(thread_id, "state", {})
     values = _workflow_response(thread_id, run["ticket_id"])
     values["status"] = run["status"]
     return values
@@ -493,6 +504,7 @@ def _run_workflow_worker(
         )
     except Exception:
         run_store.mark_failed(thread_id)
+        run_store.append_event(thread_id, "state", {})
         raise
 
     if worker is None:
@@ -573,16 +585,20 @@ def start_workflow_run(ticket_id: str):
         )
         raise
     run = run_store.get_run(thread_id)
+    event_cursor, live_logs = run_store.get_event_snapshot(thread_id)
     return {
         **state,
         "thread_id": thread_id,
         "run_status": run["status"] if run else "running",
+        "event_cursor": event_cursor,
+        "live_logs": live_logs,
     }
 
 
 @app.get("/api/v1/runs/{thread_id}")
 def get_workflow_run(thread_id: str):
     """Read-only: the current state of a run, so a reloaded page can resume it."""
+    event_cursor, live_logs = run_store.get_event_snapshot(thread_id)
     snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
     values = dict(snapshot.values or {})
     run = run_store.get_run(thread_id)
@@ -601,7 +617,88 @@ def get_workflow_run(thread_id: str):
         values["run_status"] = run["status"]
         values["pause_requested"] = run["pause_requested"]
         values["run_paused"] = run["status"] == "paused"
+    values["event_cursor"] = event_cursor
+    values["live_logs"] = live_logs
     return values
+
+
+def _sse_frame(event_id: int, event_type: str, payload: dict) -> str:
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+    return f"id: {event_id}\nevent: {event_type}\ndata: {data}\n\n"
+
+
+@app.get("/api/v1/runs/{thread_id}/events")
+async def stream_workflow_run_events(
+    thread_id: str,
+    request: Request,
+    after_id: int = 0,
+):
+    """Stream run-state and user-facing log events, replaying from the last event ID."""
+    run = run_store.get_run(thread_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="This run is no longer available.")
+
+    last_event_id = request.headers.get("last-event-id")
+    if last_event_id is not None:
+        try:
+            after_id = int(last_event_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid event cursor.") from exc
+    if after_id < 0:
+        raise HTTPException(status_code=400, detail="Invalid event cursor.")
+
+    async def event_stream():
+        cursor = after_id
+        while not await request.is_disconnected():
+            events = run_store.get_events_after(thread_id, cursor)
+            if events:
+                for event in events:
+                    cursor = event["event_id"]
+                    payload = event["payload"]
+                    event_type = event["event_type"]
+                    if event_type == "state":
+                        payload = _workflow_response(thread_id, run["ticket_id"])
+                    elif event_type == "agent_started":
+                        state = _workflow_response(thread_id, run["ticket_id"])
+                        state["current_step"] = payload["agent"]
+                        state["pending_approval"] = None
+                        state["pending_retry"] = None
+                        state["run_status"] = "running"
+                        payload = {**payload, "state": state}
+
+                    yield _sse_frame(cursor, event_type, payload)
+
+                    if event_type == "state" and payload.get("run_status") not in {
+                        "running",
+                        "pause_requested",
+                    }:
+                        return
+                continue
+
+            current_run = run_store.get_run(thread_id)
+            if current_run and current_run["status"] not in {
+                "running",
+                "pause_requested",
+            }:
+                yield _sse_frame(
+                    cursor,
+                    "state",
+                    _workflow_response(thread_id, current_run["ticket_id"]),
+                )
+                return
+
+            yield ": keep-alive\n\n"
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.post("/api/v1/runs/{thread_id}/pause", status_code=202)
@@ -688,6 +785,7 @@ def resume_workflow_run(thread_id: str):
 
     if not run_store.resume_run(thread_id, resumed_status):
         raise HTTPException(status_code=409, detail="This workflow is no longer paused.")
+    run_store.append_event(thread_id, "state", {})
     if resumed_status == "running":
         _run_workflow_worker(thread_id, run["ticket_id"], "continue", wait=False)
     return _workflow_response(thread_id, run["ticket_id"])

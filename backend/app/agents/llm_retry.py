@@ -14,6 +14,7 @@ import time
 from typing import Any, Callable, Optional
 
 from app.env_config import env_int, env_str
+from app.run_events import publish_current_run_event
 
 _TRANSIENT_MARKERS = (
     "503", "429", "500", "502", "504", "unavailable", "high demand", "overloaded", "rate limit",
@@ -70,10 +71,14 @@ def call_with_retry(
                 if attempt >= max_retries:
                     if index == len(models) - 1:
                         raise
-                    print(f"[{label}] The main model is still busy after {attempt + 1} tries; switching to {models[index + 1]}.")
+                    message = f"[{label}] The main model is still busy after {attempt + 1} tries; switching to {models[index + 1]}."
+                    publish_current_run_event("log", {"message": message})
+                    print(message)
                     break
                 delay = min(backoff * (2 ** attempt), max_backoff)
                 attempt += 1
-                print(f"[{label}] Model busy (try {attempt}); retrying in {delay}s: {str(exc)[:160]}")
+                message = f"[{label}] Model busy (try {attempt}); retrying in {delay}s: {str(exc)[:160]}"
+                publish_current_run_event("log", {"message": message})
+                print(message)
                 time.sleep(delay)
     raise RuntimeError("unreachable")  # pragma: no cover

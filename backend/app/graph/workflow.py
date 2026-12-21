@@ -6,6 +6,8 @@ from time import perf_counter
 from datetime import datetime, timezone
 
 from app.graph.state import AgentState
+from app.run_events import publish_current_run_event, run_event_context
+from app.run_store import RunStore
 from app.utils import log_agent_file, log_agent_terminal, merge_llm_usage, normalize_llm_usage
 
 
@@ -90,17 +92,30 @@ def _human_approval_decision(result):
     return None
 
 
-def wrap_agent_node(agent_name: str, node_fn):
-    def wrapped(state: AgentState):
+def wrap_agent_node(agent_name: str, node_fn, event_store: RunStore | None = None):
+    def invoke(state: AgentState):
         ticket_id = state.get("ticket_id")
         agent_input = _snapshot_agent_input(agent_name, state)
 
         if agent_name == "human_approval":
             log_agent_terminal(agent_name, "requested", ticket_id)
             log_agent_file(agent_name, "requested", ticket_id)
+            pending_agent = state.get("pending_approval") or state.get("pending_retry")
+            publish_current_run_event(
+                "log",
+                {"message": f"[{pending_agent or 'Workflow'}] Waiting for approval"},
+            )
         else:
             log_agent_terminal(agent_name, "start", ticket_id)
             log_agent_file(agent_name, "start", ticket_id, input_data=agent_input)
+            publish_current_run_event(
+                "agent_started",
+                {
+                    "agent": agent_name,
+                    "ticket_id": ticket_id,
+                    "message": f"[{agent_name.replace('_', ' ').title()}] started",
+                },
+            )
         try:
             started_at = perf_counter()
             result = node_fn(state)
@@ -147,6 +162,10 @@ def wrap_agent_node(agent_name: str, node_fn):
                 if decision in {"approved", "rejected"}:
                     log_agent_terminal(agent_name, decision, ticket_id)
                     log_agent_file(agent_name, decision, ticket_id)
+                    publish_current_run_event(
+                        "log",
+                        {"message": f"[Human Approval] {decision.title()}"},
+                    )
                 else:
                     log_agent_terminal(agent_name, "complete", ticket_id)
                     log_agent_file(agent_name, "end", ticket_id)
@@ -156,12 +175,29 @@ def wrap_agent_node(agent_name: str, node_fn):
                 error = str(result["error"])
                 log_agent_terminal(agent_name, "error", ticket_id, error=error)
                 log_agent_file(agent_name, "error", ticket_id, error=error)
+                publish_current_run_event(
+                    "log",
+                    {"message": f"[{agent_name.replace('_', ' ').title()}] failed"},
+                )
             elif isinstance(result, dict) and result.get("pending_approval") == agent_name:
                 log_agent_terminal(agent_name, "drafted", ticket_id)
                 log_agent_file(agent_name, "drafted", ticket_id)
+                publish_current_run_event(
+                    "log",
+                    {
+                        "message": (
+                            f"[{agent_name.replace('_', ' ').title()}] "
+                            "generated a draft awaiting approval"
+                        )
+                    },
+                )
             else:
                 log_agent_terminal(agent_name, "complete", ticket_id)
                 log_agent_file(agent_name, "end", ticket_id)
+                publish_current_run_event(
+                    "log",
+                    {"message": f"[{agent_name.replace('_', ' ').title()}] completed"},
+                )
             if isinstance(result, dict) and state.get("rerun_agent") == agent_name:
                 result["rerun_agent"] = ""
                 result["rerun_feedback"] = ""
@@ -175,7 +211,19 @@ def wrap_agent_node(agent_name: str, node_fn):
         except Exception as exc:
             log_agent_terminal(agent_name, "error", ticket_id, error=str(exc))
             log_agent_file(agent_name, "error", ticket_id, error=str(exc))
+            publish_current_run_event(
+                "log",
+                {"message": f"[{agent_name.replace('_', ' ').title()}] failed"},
+            )
             raise
+
+    def wrapped(state: AgentState, config=None):
+        run_id = (config or {}).get("configurable", {}).get("thread_id")
+        if event_store is not None and run_id:
+            with run_event_context(event_store, run_id):
+                return invoke(state)
+        return invoke(state)
+
     return wrapped
 
 def route_after_jira_analysis(state: AgentState):
@@ -324,19 +372,19 @@ def human_approval(state: AgentState):
         "current_step": next_node
     })
 
-def build_sdlc_graph(interrupt_nodes=None, checkpointer=None):
+def build_sdlc_graph(interrupt_nodes=None, checkpointer=None, event_store=None):
     builder = StateGraph(AgentState)
     
     # Add Agent Nodes
-    builder.add_node("jira_ingestion", wrap_agent_node("jira_ingestion", run_jira_ingestion))
-    builder.add_node("jira_analysis", wrap_agent_node("jira_analysis", run_jira_analysis))
-    builder.add_node("code_analysis", wrap_agent_node("code_analysis", run_code_analysis))
-    builder.add_node("code_development", wrap_agent_node("code_development", run_code_development))
-    builder.add_node("code_review", wrap_agent_node("code_review", run_code_review))
-    builder.add_node("stp_preparation", wrap_agent_node("stp_preparation", run_stp_preparation))
-    builder.add_node("stp_execution", wrap_agent_node("stp_execution", run_stp_execution))
-    builder.add_node("jira_closure", wrap_agent_node("jira_closure", run_jira_closure))
-    builder.add_node("human_approval", wrap_agent_node("human_approval", human_approval))
+    builder.add_node("jira_ingestion", wrap_agent_node("jira_ingestion", run_jira_ingestion, event_store))
+    builder.add_node("jira_analysis", wrap_agent_node("jira_analysis", run_jira_analysis, event_store))
+    builder.add_node("code_analysis", wrap_agent_node("code_analysis", run_code_analysis, event_store))
+    builder.add_node("code_development", wrap_agent_node("code_development", run_code_development, event_store))
+    builder.add_node("code_review", wrap_agent_node("code_review", run_code_review, event_store))
+    builder.add_node("stp_preparation", wrap_agent_node("stp_preparation", run_stp_preparation, event_store))
+    builder.add_node("stp_execution", wrap_agent_node("stp_execution", run_stp_execution, event_store))
+    builder.add_node("jira_closure", wrap_agent_node("jira_closure", run_jira_closure, event_store))
+    builder.add_node("human_approval", wrap_agent_node("human_approval", human_approval, event_store))
 
     # Approval acts as the routing gate: each step sets `approval_next`, and the
     # approval node resolves the actual target using the conditional routing logic.

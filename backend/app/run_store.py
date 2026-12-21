@@ -87,6 +87,84 @@ class RunStore:
                 "CREATE INDEX IF NOT EXISTS idx_workflow_runs_status_updated "
                 "ON workflow_runs(status, updated_at DESC)"
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS workflow_run_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_workflow_run_events_run_id_event_id "
+                "ON workflow_run_events(run_id, event_id)"
+            )
+
+    def append_event(self, run_id: str, event_type: str, payload: Mapping[str, Any]) -> int:
+        with self._connection() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO workflow_run_events (run_id, event_type, payload, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    event_type,
+                    json.dumps(payload, ensure_ascii=False, default=str),
+                    _utc_now(),
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def get_events_after(
+        self, run_id: str, after_event_id: int, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT event_id, event_type, payload, created_at
+                FROM workflow_run_events
+                WHERE run_id = ? AND event_id > ?
+                ORDER BY event_id
+                LIMIT ?
+                """,
+                (run_id, after_event_id, limit),
+            ).fetchall()
+        return [
+            {
+                **dict(row),
+                "payload": json.loads(row["payload"]),
+            }
+            for row in rows
+        ]
+
+    def get_event_snapshot(self, run_id: str) -> tuple[int, list[dict[str, Any]]]:
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            latest = connection.execute(
+                "SELECT COALESCE(MAX(event_id), 0) FROM workflow_run_events WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()[0]
+            rows = connection.execute(
+                """
+                SELECT event_id, payload, created_at
+                FROM workflow_run_events
+                WHERE run_id = ? AND event_type = 'log'
+                ORDER BY event_id
+                """,
+                (run_id,),
+            ).fetchall()
+        return int(latest), [
+            {
+                "event_id": int(row["event_id"]),
+                "message": json.loads(row["payload"]).get("message", ""),
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
 
     def save_run(
         self,

@@ -22,8 +22,6 @@ import ConfirmDialog from './components/ConfirmDialog';
 import Legend from './components/Legend';
 
 const edgeTypes = { flow: FlowEdge };
-const RUN_POLL_INTERVAL_MS = 1500;
-const MAX_RUN_POLL_INTERVAL_MS = 5000;
 
 const nodeTypes = {
   agent: AgentNodeCard
@@ -274,6 +272,9 @@ export default function App() {
   const hitlMode = 'STEP_BY_STEP';
   const [threadId, setThreadId] = useState(null);
   const [graphState, setGraphState] = useState(null);
+  const [liveLogs, setLiveLogs] = useState([]);
+  const seenRunEventIds = useRef(new Set());
+  const eventCursor = useRef(0);
 
   useEffect(() => {
     setEdges(getRouteAwareEdges(graphState));
@@ -294,7 +295,7 @@ export default function App() {
     };
   }, [hasStarted, inspectorOpen]);
   const [isWorkflowRunning, setIsWorkflowRunning] = useState(false);
-  const [isPollingRun, setIsPollingRun] = useState(false);
+  const [isStreamingRun, setIsStreamingRun] = useState(false);
   const [runTransition, setRunTransition] = useState(null);
   const [currentRunningNode, setCurrentRunningNode] = useState(null);
   const [uiError, setUiError] = useState(null);
@@ -361,7 +362,10 @@ export default function App() {
     setGraphState(null);
     setSelectedNode(null);
     setIsWorkflowRunning(false);
-    setIsPollingRun(false);
+    setIsStreamingRun(false);
+    setLiveLogs([]);
+    seenRunEventIds.current = new Set();
+    eventCursor.current = 0;
     setRunTransition(null);
     setCurrentRunningNode(null);
     setUiError(null);
@@ -448,6 +452,15 @@ export default function App() {
     setUiError({ ...entry, detail });
   };
 
+  const seedRunEvents = (data) => {
+    eventCursor.current = Number(data.event_cursor) || 0;
+    if (!Array.isArray(data.live_logs)) return;
+    setLiveLogs(data.live_logs);
+    seenRunEventIds.current = new Set(
+      data.live_logs.map((entry) => Number(entry.event_id))
+    );
+  };
+
   // Show a run the backend already holds: used on reload and to re-sync after a failed approve.
   const applyRunState = (data) => {
     const completed = Array.from(new Set(data.completed_steps || []));
@@ -463,6 +476,7 @@ export default function App() {
       pending_retry: closureDone ? null : (data.pending_retry || null),
       approval_next: closureDone ? null : (data.approval_next || null)
     };
+    seedRunEvents(finalized);
     setTicketId(finalized.ticket_id || '');
     setThreadId(finalized.thread_id || null);
     setGraphState(finalized);
@@ -541,7 +555,7 @@ export default function App() {
       setHasStarted(true);
       applyRunState(data);
       setIsWorkflowRunning(active);
-      setIsPollingRun(active);
+      setIsStreamingRun(active);
       setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
     } catch (err) {
       console.error('Failed to open incomplete run:', err);
@@ -565,7 +579,7 @@ export default function App() {
         applyRunState(data);
         const active = isBackendRunActive(data.run_status);
         setIsWorkflowRunning(active);
-        setIsPollingRun(active);
+        setIsStreamingRun(active);
         setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
       })
       .catch((err) => {
@@ -573,7 +587,7 @@ export default function App() {
         console.error('Failed to resume run:', err);
         showFriendlyError('resume', describeError(err));
         setIsWorkflowRunning(false);
-        setIsPollingRun(false);
+        setIsStreamingRun(false);
       });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -597,60 +611,92 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!isPollingRun || !threadId) return undefined;
-    let cancelled = false;
-    let timer;
-    let pollIntervalMs = RUN_POLL_INTERVAL_MS;
-    let lastRunSnapshot = null;
-    const pollRun = async () => {
+    if (!isStreamingRun || !threadId) return undefined;
+    let closed = false;
+    const source = new EventSource(
+      `${API_BASE_URL}/api/v1/runs/${encodeURIComponent(threadId)}/events?after_id=${eventCursor.current}`
+    );
+
+    const parseEvent = (event) => {
       try {
-        const data = await fetchRun(threadId);
-        if (cancelled) return;
-        const runSnapshot = JSON.stringify(data);
-        const runStateChanged = runSnapshot !== lastRunSnapshot;
-        lastRunSnapshot = runSnapshot;
-        if (runStateChanged) applyRunState(data);
-        if (hasWorkflowFailure(data)) {
-          showFriendlyError(data.error ? 'default' : 'ticket_not_found', data.error || '');
-          setIsPollingRun(false);
-          setIsWorkflowRunning(false);
-          setCurrentRunningNode(null);
-          return;
-        }
-        if (data.run_status === 'failed') {
-          showFriendlyError('start', data.error || 'The workflow stopped unexpectedly.');
-          setIsPollingRun(false);
-          setIsWorkflowRunning(false);
-          setCurrentRunningNode(null);
-          return;
-        }
-        if (isBackendRunActive(data.run_status)) {
-          pollIntervalMs = runStateChanged
-            ? RUN_POLL_INTERVAL_MS
-            : Math.min(pollIntervalMs * 2, MAX_RUN_POLL_INTERVAL_MS);
-          timer = setTimeout(pollRun, pollIntervalMs);
-          return;
-        }
-        setIsPollingRun(false);
-        setIsWorkflowRunning(false);
-        setCurrentRunningNode(null);
+        return JSON.parse(event.data);
       } catch (err) {
-        if (cancelled) return;
-        console.error('Failed to poll workflow run:', err);
-        showFriendlyError('resume', describeError(err));
-        setIsPollingRun(false);
-        setIsWorkflowRunning(false);
-        setCurrentRunningNode(null);
+        console.error('Received an invalid workflow event:', err);
+        return null;
       }
     };
-    timer = setTimeout(pollRun, pollIntervalMs);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
+
+    const appendEventLog = (event, payload) => {
+      const eventId = Number(event.lastEventId);
+      if (!Number.isFinite(eventId) || seenRunEventIds.current.has(eventId)) return;
+      seenRunEventIds.current.add(eventId);
+      if (payload?.message) {
+        setLiveLogs((previous) => [
+          ...previous,
+          { event_id: eventId, message: payload.message }
+        ]);
+      }
     };
-    // applyRunState and fetchRun are stable for this polling cycle; state changes are keyed by run ID.
+
+    const handleRunState = (event) => {
+      const data = parseEvent(event);
+      if (!data) return;
+      applyRunState(data);
+      const failed = hasWorkflowFailure(data) || data.run_status === 'failed';
+      if (hasWorkflowFailure(data)) {
+        showFriendlyError(data.error ? 'default' : 'ticket_not_found', data.error || '');
+      } else if (data.run_status === 'failed') {
+        showFriendlyError('start', data.error || 'The workflow stopped unexpectedly.');
+      }
+      const active = !failed && isBackendRunActive(data.run_status);
+      setIsWorkflowRunning(active);
+      setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
+      if (!active) setIsStreamingRun(false);
+    };
+
+    source.addEventListener('state', handleRunState);
+    source.addEventListener('log', (event) => {
+      const payload = parseEvent(event);
+      if (payload) appendEventLog(event, payload);
+    });
+    source.addEventListener('agent_started', (event) => {
+      const payload = parseEvent(event);
+      if (!payload) return;
+      if (payload.state) {
+        applyRunState(payload.state);
+        setIsWorkflowRunning(true);
+        setCurrentRunningNode(payload.agent);
+      }
+      appendEventLog(event, payload);
+    });
+    source.onerror = () => {
+      if (closed || source.readyState !== EventSource.CLOSED) return;
+      fetchRun(threadId)
+        .then((data) => {
+          if (closed) return;
+          applyRunState(data);
+          const active = isBackendRunActive(data.run_status);
+          setIsWorkflowRunning(active);
+          setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
+          setIsStreamingRun(false);
+        })
+        .catch((err) => {
+          if (closed) return;
+          console.error('Could not resync after the event stream closed:', err);
+          showFriendlyError('resume', describeError(err));
+          setIsStreamingRun(false);
+          setIsWorkflowRunning(false);
+          setCurrentRunningNode(null);
+        });
+    };
+
+    return () => {
+      closed = true;
+      source.close();
+    };
+    // State handlers are tied to the current run ID; EventSource owns reconnection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPollingRun, threadId]);
+  }, [isStreamingRun, threadId]);
 
   const [showPauseConfirmation, setShowPauseConfirmation] = useState(false);
 
@@ -671,7 +717,7 @@ export default function App() {
       applyRunState(data);
       const active = isBackendRunActive(data.run_status);
       setIsWorkflowRunning(active);
-      setIsPollingRun(active);
+      setIsStreamingRun(active);
       setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
     } catch (err) {
       console.error('Failed to resume workflow:', err);
@@ -697,7 +743,7 @@ export default function App() {
       if (!res.ok) throw new Error(data?.detail || 'Failed to pause workflow');
       applyRunState({ ...data, run_status: data.run_status || data.status });
       if (data.status === 'paused') {
-        setIsPollingRun(false);
+        setIsStreamingRun(false);
         setIsWorkflowRunning(false);
         setCurrentRunningNode(null);
       }
@@ -749,7 +795,7 @@ export default function App() {
       setThreadId(null);
       window.history.replaceState(null, '', window.location.pathname);
       setIsWorkflowRunning(true);
-      setIsPollingRun(false);
+      setIsStreamingRun(false);
     }
 
     try {
@@ -772,6 +818,7 @@ export default function App() {
         current_step: data.current_step || startNode,
         next_nodes: data.next_nodes || []
       };
+      seedRunEvents(finalizedData);
 
       if (hasWorkflowFailure(data)) {
         console.error('Workflow returned a Jira failure state:', data?.error || data);
@@ -789,7 +836,7 @@ export default function App() {
       syncNodesWithState(finalizedData, finalizedData.next_nodes || []);
       const runIsActive = isBackendRunActive(data.run_status);
       setIsWorkflowRunning(runIsActive);
-      setIsPollingRun(runIsActive);
+      setIsStreamingRun(runIsActive);
 
       if (finalizedData?.current_step) {
         const match = INITIAL_NODES.find((n) => n.id === finalizedData.current_step);
@@ -803,7 +850,7 @@ export default function App() {
     } catch (err) {
       console.error('Failed to trigger workflow:', err);
       setIsWorkflowRunning(false);
-      setIsPollingRun(false);
+      setIsStreamingRun(false);
       setCurrentRunningNode(null);
       if (fromLanding) {
         return { ok: false, message: describeError(err) || 'The workflow could not be started. Check the ticket ID and try again.' };
@@ -912,7 +959,7 @@ export default function App() {
     }
 
     setIsWorkflowRunning(true);
-    setIsPollingRun(false);
+    setIsStreamingRun(false);
 
     try {
       const currentThreadId = threadId || ticketId;
@@ -1012,7 +1059,7 @@ export default function App() {
     setSelectedNode(INITIAL_NODES.find((node) => node.id === nodeId) || null);
     setCurrentRunningNode(nodeId);
     setIsWorkflowRunning(true);
-    setIsPollingRun(false);
+    setIsStreamingRun(false);
 
     try {
       const currentThreadId = threadId || ticketId;
@@ -1095,6 +1142,14 @@ export default function App() {
 
   // Run progress for the header
   const completedSteps = graphState?.completed_steps || [];
+  const stateLogs = graphState?.logs || [];
+  const stateLogSet = new Set(stateLogs);
+  const displayedRunLogs = [
+    ...stateLogs,
+    ...liveLogs
+      .map((entry) => entry.message)
+      .filter((message) => !stateLogSet.has(message))
+  ];
   // Skipped steps are resolved too: a finished run reads 8/8, not 6/8.
   const completedCount = nodes.filter((n) => n.data.status === 'COMPLETED' || n.data.status === 'SKIPPED').length;
   const awaitingNode = INITIAL_NODES.find((n) => n.id === graphState?.pending_approval) || null;
@@ -1199,7 +1254,7 @@ export default function App() {
           )}
         </main>
 
-        <LiveLogFooter logs={graphState?.logs || []} inspectorOpen={inspectorOpen} theme={theme} />
+        <LiveLogFooter logs={displayedRunLogs} inspectorOpen={inspectorOpen} theme={theme} />
 
         {pendingLeave && (
           <ConfirmDialog

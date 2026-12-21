@@ -10,10 +10,110 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 
 from app.graph import workflow
 from app.run_store import RunStore
+from app.run_events import publish_current_run_event, run_event_context
 from app import main
 
 
 class RunStoreTests(unittest.TestCase):
+    def test_worker_context_publishes_to_the_run_event_store(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = RunStore(Path(temp_dir) / "events.sqlite3")
+            store.save_run("event-run", "DEMO-1", {})
+
+            with run_event_context(store, "event-run"):
+                event_id = publish_current_run_event(
+                    "log", {"message": "Retrying model request"}
+                )
+
+            self.assertIsNotNone(event_id)
+            self.assertEqual(
+                store.get_events_after("event-run", 0)[0]["payload"]["message"],
+                "Retrying model request",
+            )
+
+    def test_run_events_are_ordered_and_replayed_from_cursor(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = RunStore(Path(temp_dir) / "events.sqlite3")
+            store.save_run("event-run", "DEMO-1", {})
+            first_id = store.append_event(
+                "event-run", "log", {"message": "Agent started"}
+            )
+            second_id = store.append_event("event-run", "state", {})
+
+            events = store.get_events_after("event-run", first_id)
+            cursor, logs = store.get_event_snapshot("event-run")
+
+            self.assertEqual([event["event_id"] for event in events], [second_id])
+            self.assertEqual(events[0]["event_type"], "state")
+            self.assertEqual(cursor, second_id)
+            self.assertEqual(logs[0]["message"], "Agent started")
+
+    def test_run_event_stream_sends_logs_and_state_snapshots(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = RunStore(Path(temp_dir) / "events.sqlite3")
+            store.save_run(
+                "event-run",
+                "DEMO-2",
+                {
+                    "current_step": "completed",
+                    "run_finished_at": "2026-12-21T10:00:00+00:00",
+                },
+                is_terminal=True,
+            )
+            store.append_event("event-run", "log", {"message": "Agent completed"})
+            store.append_event("event-run", "state", {})
+            graph = SimpleNamespace(
+                get_state=lambda _config: SimpleNamespace(
+                    values={
+                        "ticket_id": "DEMO-2",
+                        "current_step": "completed",
+                        "run_finished_at": "2026-12-21T10:00:00+00:00",
+                    },
+                    next=(),
+                )
+            )
+
+            with patch.object(main, "run_store", store), patch.object(
+                main, "graph", graph
+            ):
+                response = TestClient(main.app).get(
+                    "/api/v1/runs/event-run/events?after_id=0"
+                )
+
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("event: log", response.text)
+            self.assertIn("Agent completed", response.text)
+            self.assertIn("event: state", response.text)
+            self.assertIn('"run_status":"completed"', response.text)
+
+    def test_run_event_stream_replays_after_last_event_id(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = RunStore(Path(temp_dir) / "events.sqlite3")
+            store.save_run("event-run", "DEMO-3", {}, is_terminal=True)
+            first_id = store.append_event(
+                "event-run", "log", {"message": "Earlier log"}
+            )
+            store.append_event(
+                "event-run", "log", {"message": "Latest log"}
+            )
+            graph = SimpleNamespace(
+                get_state=lambda _config: SimpleNamespace(values={}, next=())
+            )
+
+            with patch.object(main, "run_store", store), patch.object(
+                main, "graph", graph
+            ):
+                response = TestClient(main.app).get(
+                    "/api/v1/runs/event-run/events",
+                    headers={"Last-Event-ID": str(first_id)},
+                )
+
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn(
+                'event: log\ndata: {"message":"Earlier log"}', response.text
+            )
+            self.assertIn('event: log\ndata: {"message":"Latest log"}', response.text)
+
     def test_saves_run_metadata_and_each_agent_output_separately(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             store = RunStore(Path(temp_dir) / "runs.sqlite3")
@@ -441,6 +541,7 @@ class RunStoreTests(unittest.TestCase):
         graph = MagicMock()
         store = MagicMock()
         store.get_run.return_value = {"status": "running"}
+        store.get_event_snapshot.return_value = (0, [])
 
         with patch.object(main, "graph", graph), \
              patch.object(main, "run_store", store), \

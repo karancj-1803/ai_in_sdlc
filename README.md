@@ -102,6 +102,8 @@ Runtime logs, reports, indexes, databases, backups, crawler output, downloaded a
 
 Workflow run metadata, each agent's output, and LangGraph checkpoints are stored in SQLite at `backend/data/run_history.sqlite3` by default. Override the location with `RUN_DATABASE_PATH` in `.env`. The database is local runtime data and is ignored by Git. Pausing at an approval checkpoint takes effect immediately; a pause requested while an agent is running takes effect at the next safe approval checkpoint after that agent finishes. Paused and other incomplete runs appear on the landing page. Resume a paused run there to return to its saved approval or retry checkpoint.
 
+While a run is open, the frontend receives state changes and user-facing agent/retry logs over Server-Sent Events (SSE) at `/api/v1/runs/{run_id}/events` instead of repeatedly polling the run detail endpoint. The initial run load and recovery after a closed stream still use the run detail endpoint. Events are persisted in the same SQLite database so the API can stream updates produced by the isolated workflow worker and replay missed events after reconnecting.
+
 ## Prerequisites
 
 Before starting, install:
