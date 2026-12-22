@@ -202,6 +202,23 @@ class RunStore:
             for row in rows
         ]
 
+    def get_latest_agent_started_at(self, run_id: str, agent_name: str) -> str | None:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT payload, created_at
+                FROM workflow_run_events
+                WHERE run_id = ? AND event_type = 'agent_started'
+                ORDER BY event_id DESC
+                """,
+                (run_id,),
+            ).fetchall()
+        for row in rows:
+            payload = json.loads(row["payload"])
+            if payload.get("agent") == agent_name:
+                return payload.get("started_at") or row["created_at"]
+        return None
+
     def save_run(
         self,
         run_id: str,
@@ -356,6 +373,33 @@ class RunStore:
         with self._connection() as connection:
             rows = connection.execute(query, parameters).fetchall()
         return [dict(row) for row in rows]
+
+    def list_runs(self) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT run_id, ticket_id, status, current_step, started_at, updated_at, finished_at
+                FROM workflow_runs
+                ORDER BY started_at DESC, updated_at DESC
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def delete_run(self, run_id: str) -> bool:
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM workflow_runs WHERE run_id = ?", (run_id,)
+            )
+            if cursor.rowcount == 0:
+                return False
+            connection.execute(
+                "DELETE FROM workflow_run_events WHERE run_id = ?", (run_id,)
+            )
+            connection.execute(
+                "DELETE FROM workflow_run_config_snapshots WHERE run_id = ?",
+                (run_id,),
+            )
+        return True
 
     def count_incomplete_runs(self) -> int:
         statuses = ", ".join("?" for _ in INCOMPLETE_RUN_STATUSES)

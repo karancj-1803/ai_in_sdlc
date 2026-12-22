@@ -457,18 +457,47 @@ def _workflow_response(thread_id: str, ticket_id: str) -> dict:
     run = run_store.get_run(thread_id)
     if not values and run is None:
         raise HTTPException(status_code=404, detail="This run is no longer available.")
+    if not values and run is not None:
+        values = _stored_run_state(run)
     values.setdefault("ticket_id", ticket_id)
     values["thread_id"] = thread_id
     if run is not None:
         values["run_status"] = run["status"]
         values["pause_requested"] = run["pause_requested"]
         values["run_paused"] = run["status"] == "paused"
+        _add_current_agent_started_at(values, run, thread_id)
     values["event_cursor"] = event_cursor
     values["live_logs"] = live_logs
     snapshot = run_store.get_config_snapshot(thread_id)
     if snapshot is not None:
         values["configuration_snapshot"] = snapshot
     return values
+
+
+def _stored_run_state(run: dict) -> dict:
+    step_outputs = {
+        agent: run[f"{agent}_output"]
+        for agent in WORKFLOW_ORDER
+        if run.get(f"{agent}_output") is not None
+    }
+    return {
+        "ticket_id": run["ticket_id"],
+        "run_started_at": run["started_at"],
+        "run_finished_at": run["finished_at"],
+        "current_step": run["current_step"]
+        or ("completed" if run["status"] == "completed" else "jira_ingestion"),
+        "completed_steps": list(step_outputs),
+        "step_outputs": step_outputs,
+        "next_nodes": [],
+    }
+
+
+def _add_current_agent_started_at(values: dict, run: dict, thread_id: str) -> None:
+    current_step = values.get("current_step") or run.get("current_step")
+    if run["status"] in {"running", "pause_requested"} and current_step:
+        started_at = run_store.get_latest_agent_started_at(thread_id, current_step)
+        if started_at:
+            values["current_agent_started_at"] = started_at
 
 
 def _pause_response(thread_id: str) -> dict:
@@ -570,6 +599,12 @@ def list_workflow_runs(all_runs: bool = False):
     return {"runs": runs, "total": total, "has_more": len(runs) < total}
 
 
+@app.get("/api/v1/runs/history")
+def list_workflow_run_history():
+    runs = run_store.list_runs()
+    return {"runs": runs, "total": len(runs)}
+
+
 @app.get("/api/v1/settings")
 def get_application_settings():
     return settings_store.public_settings()
@@ -646,24 +681,35 @@ def get_workflow_run(thread_id: str):
     if not values:
         if run is None:
             raise HTTPException(status_code=404, detail="This run is no longer available.")
-        values = {
-            "ticket_id": run["ticket_id"],
-            "run_started_at": run["started_at"],
-            "current_step": run["current_step"] or "jira_ingestion",
-            "completed_steps": [],
-            "next_nodes": ["jira_ingestion"],
-        }
+        values = _stored_run_state(run)
     values["thread_id"] = thread_id
     if run is not None:
         values["run_status"] = run["status"]
         values["pause_requested"] = run["pause_requested"]
         values["run_paused"] = run["status"] == "paused"
+        _add_current_agent_started_at(values, run, thread_id)
     values["event_cursor"] = event_cursor
     values["live_logs"] = live_logs
     config_snapshot = run_store.get_config_snapshot(thread_id)
     if config_snapshot is not None:
         values["configuration_snapshot"] = config_snapshot
     return values
+
+
+@app.delete("/api/v1/runs/{thread_id}")
+def delete_workflow_run(thread_id: str):
+    if run_store.get_run(thread_id) is None:
+        raise HTTPException(status_code=404, detail="This run is no longer available.")
+
+    worker = get_worker(thread_id)
+    if worker and not worker.done.is_set():
+        cancel_worker(thread_id)
+        worker.done.wait()
+
+    checkpointer.delete_thread(thread_id)
+    if not run_store.delete_run(thread_id):
+        raise HTTPException(status_code=404, detail="This run is no longer available.")
+    return {"deleted": True, "run_id": thread_id}
 
 
 def _sse_frame(event_id: int, event_type: str, payload: dict) -> str:
@@ -705,6 +751,7 @@ async def stream_workflow_run_events(
                     elif event_type == "agent_started":
                         state = _workflow_response(thread_id, run["ticket_id"])
                         state["current_step"] = payload["agent"]
+                        state["current_agent_started_at"] = payload.get("started_at")
                         state["pending_approval"] = None
                         state["pending_retry"] = None
                         state["run_status"] = "running"

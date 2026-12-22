@@ -38,6 +38,15 @@ const NODE_STATUS_WORDS = {
   SKIPPED: 'skipped'
 };
 
+const INCOMPLETE_RUN_STATUSES = new Set([
+  'running',
+  'pause_requested',
+  'paused',
+  'awaiting_approval',
+  'paused_for_retry',
+  'failed'
+]);
+
 // Vertical top-to-bottom layout node positions
 const INITIAL_NODES = [
   {
@@ -298,6 +307,7 @@ export default function App() {
   const [isStreamingRun, setIsStreamingRun] = useState(false);
   const [runTransition, setRunTransition] = useState(null);
   const [currentRunningNode, setCurrentRunningNode] = useState(null);
+  const [currentAgentStartedAt, setCurrentAgentStartedAt] = useState(null);
   const [uiError, setUiError] = useState(null);
   const [incompleteRuns, setIncompleteRuns] = useState([]);
   const [incompleteRunCount, setIncompleteRunCount] = useState(0);
@@ -307,6 +317,14 @@ export default function App() {
   const [runListReload, setRunListReload] = useState(0);
   const [openingRunId, setOpeningRunId] = useState(null);
   const hasLoadedRunList = useRef(false);
+  const [isRunHistoryOpen, setIsRunHistoryOpen] = useState(false);
+  const [runHistory, setRunHistory] = useState([]);
+  const [isLoadingRunHistory, setIsLoadingRunHistory] = useState(false);
+  const [runHistoryError, setRunHistoryError] = useState('');
+  const [runHistoryReload, setRunHistoryReload] = useState(0);
+  const [runToDelete, setRunToDelete] = useState(null);
+  const [deletingRunId, setDeletingRunId] = useState(null);
+  const [deleteRunError, setDeleteRunError] = useState('');
 
   // const getNodeStatus = (nodeId , graphState) => {
   //   const pendingApproval = graphState?.pending_approval
@@ -368,8 +386,10 @@ export default function App() {
     eventCursor.current = 0;
     setRunTransition(null);
     setCurrentRunningNode(null);
+    setCurrentAgentStartedAt(null);
     setUiError(null);
     setShowAllRuns(false);
+    setIsRunHistoryOpen(false);
     setNodes(INITIAL_NODES);
     setEdges(INITIAL_EDGES);
   }, [setEdges, setNodes]);
@@ -535,6 +555,47 @@ export default function App() {
   }, [hasStarted, showAllRuns, runListReload]);
 
   const retryRunList = () => setRunListReload((value) => value + 1);
+  const retryRunHistory = () => {
+    setIsLoadingRunHistory(true);
+    setRunHistoryReload((value) => value + 1);
+  };
+  const handleOpenRunHistory = () => {
+    setIsRunHistoryOpen(true);
+    setRunHistoryError('');
+    if (!runHistory.length) setIsLoadingRunHistory(true);
+  };
+
+  useEffect(() => {
+    if (!isRunHistoryOpen || hasStarted) return undefined;
+    let cancelled = false;
+    let timer;
+    setRunHistoryError('');
+    fetch(`${API_BASE_URL}/api/v1/runs/history`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.detail || 'Could not load run history.');
+        return data;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        setRunHistory(data.runs || []);
+        if ((data.runs || []).some((run) => ['running', 'pause_requested'].includes(run.status))) {
+          timer = setTimeout(() => setRunHistoryReload((value) => value + 1), 1500);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('Failed to load run history:', err);
+        setRunHistoryError(err.message || 'Could not load run history.');
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingRunHistory(false);
+      });
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [hasStarted, isRunHistoryOpen, runHistoryReload]);
 
   const handleOpenRun = async (run) => {
     setOpeningRunId(run.run_id);
@@ -552,16 +613,51 @@ export default function App() {
       }
       const active = isBackendRunActive(data.run_status);
       setShowAllRuns(false);
+      setIsRunHistoryOpen(false);
       setHasStarted(true);
       applyRunState(data);
       setIsWorkflowRunning(active);
       setIsStreamingRun(active);
       setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
+      setCurrentAgentStartedAt(active ? (data.current_agent_started_at || null) : null);
     } catch (err) {
       console.error('Failed to open incomplete run:', err);
       setRunsError(err.message || 'The run could not be opened.');
+      setRunHistoryError(err.message || 'The run could not be opened.');
     } finally {
       setOpeningRunId(null);
+    }
+  };
+
+  const handleRequestDeleteRun = (run) => {
+    setRunToDelete(run);
+    setDeleteRunError('');
+  };
+
+  const handleDeleteRun = async () => {
+    if (!runToDelete || deletingRunId) return;
+    const run = runToDelete;
+    setDeletingRunId(run.run_id);
+    setDeleteRunError('');
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/runs/${encodeURIComponent(run.run_id)}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.detail || 'Could not delete the run.');
+      setIncompleteRuns((previous) => previous.filter((item) => item.run_id !== run.run_id));
+      setRunHistory((previous) => previous.filter((item) => item.run_id !== run.run_id));
+      setRunListReload((value) => value + 1);
+      setRunHistoryReload((value) => value + 1);
+      if (INCOMPLETE_RUN_STATUSES.has(run.status)) {
+        setIncompleteRunCount((count) => Math.max(0, count - 1));
+      }
+      setRunToDelete(null);
+    } catch (err) {
+      console.error('Failed to delete run:', err);
+      setDeleteRunError(err.message || 'Could not delete the run.');
+    } finally {
+      setDeletingRunId(null);
     }
   };
 
@@ -581,6 +677,7 @@ export default function App() {
         setIsWorkflowRunning(active);
         setIsStreamingRun(active);
         setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
+        setCurrentAgentStartedAt(active ? (data.current_agent_started_at || null) : null);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -651,6 +748,7 @@ export default function App() {
       const active = !failed && isBackendRunActive(data.run_status);
       setIsWorkflowRunning(active);
       setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
+      setCurrentAgentStartedAt(active ? (data.current_agent_started_at || null) : null);
       if (!active) setIsStreamingRun(false);
     };
 
@@ -666,6 +764,7 @@ export default function App() {
         applyRunState(payload.state);
         setIsWorkflowRunning(true);
         setCurrentRunningNode(payload.agent);
+        setCurrentAgentStartedAt(payload.started_at || new Date().toISOString());
       }
       appendEventLog(event, payload);
     });
@@ -678,6 +777,7 @@ export default function App() {
           const active = isBackendRunActive(data.run_status);
           setIsWorkflowRunning(active);
           setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
+          setCurrentAgentStartedAt(active ? (data.current_agent_started_at || null) : null);
           setIsStreamingRun(false);
         })
         .catch((err) => {
@@ -687,6 +787,7 @@ export default function App() {
           setIsStreamingRun(false);
           setIsWorkflowRunning(false);
           setCurrentRunningNode(null);
+          setCurrentAgentStartedAt(null);
         });
     };
 
@@ -719,6 +820,7 @@ export default function App() {
       setIsWorkflowRunning(active);
       setIsStreamingRun(active);
       setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
+      setCurrentAgentStartedAt(active ? (data.current_agent_started_at || null) : null);
     } catch (err) {
       console.error('Failed to resume workflow:', err);
       showFriendlyError('resume', describeError(err));
@@ -746,6 +848,7 @@ export default function App() {
         setIsStreamingRun(false);
         setIsWorkflowRunning(false);
         setCurrentRunningNode(null);
+        setCurrentAgentStartedAt(null);
       }
     } catch (err) {
       setGraphState((previous) => previous
@@ -785,6 +888,7 @@ export default function App() {
       setTicketId(cleanTicketId);
       setHasStarted(true);
       setCurrentRunningNode(startNode);
+      setCurrentAgentStartedAt(startState.run_started_at);
       setNodes(INITIAL_NODES);
       setSelectedNode(startMatch || null);
       setGraphState(startState);
@@ -845,13 +949,17 @@ export default function App() {
           setCurrentRunningNode(finalizedData.current_step);
         }
       }
-      if (!runIsActive) setCurrentRunningNode(null);
+      if (!runIsActive) {
+        setCurrentRunningNode(null);
+        setCurrentAgentStartedAt(null);
+      }
       return { ok: true };
     } catch (err) {
       console.error('Failed to trigger workflow:', err);
       setIsWorkflowRunning(false);
       setIsStreamingRun(false);
       setCurrentRunningNode(null);
+      setCurrentAgentStartedAt(null);
       if (fromLanding) {
         return { ok: false, message: describeError(err) || 'The workflow could not be started. Check the ticket ID and try again.' };
       }
@@ -952,6 +1060,7 @@ export default function App() {
         const nextNodeMatch = INITIAL_NODES.find((node) => node.id === nextNodeId);
         setSelectedNode(nextNodeMatch || null);
         setCurrentRunningNode(nextNodeId);
+        setCurrentAgentStartedAt(new Date().toISOString());
       } else {
         const currentNodeMatch = INITIAL_NODES.find((node) => node.id === nodeId);
         setSelectedNode(currentNodeMatch || null);
@@ -1018,6 +1127,11 @@ export default function App() {
         const match = INITIAL_NODES.find((node) => node.id === activeNodeId);
         setSelectedNode(match || null);
         setCurrentRunningNode(finalizedData.pending_approval ? null : (closureCompleted ? null : activeNodeId));
+        setCurrentAgentStartedAt(
+          !finalizedData.pending_approval && !closureCompleted
+            ? (finalizedData.current_agent_started_at || new Date().toISOString())
+            : null
+        );
       } else if (nodeId === 'jira_closure') {
         const closureNode = INITIAL_NODES.find((node) => node.id === 'jira_closure');
         setSelectedNode(closureNode || null);
@@ -1036,6 +1150,7 @@ export default function App() {
       }
     } finally {
       setCurrentRunningNode(null);
+      setCurrentAgentStartedAt(null);
       setIsWorkflowRunning(false);
     }
   };
@@ -1058,6 +1173,7 @@ export default function App() {
     syncNodesWithState(runningState, [nodeId]);
     setSelectedNode(INITIAL_NODES.find((node) => node.id === nodeId) || null);
     setCurrentRunningNode(nodeId);
+    setCurrentAgentStartedAt(new Date().toISOString());
     setIsWorkflowRunning(true);
     setIsStreamingRun(false);
 
@@ -1097,6 +1213,7 @@ export default function App() {
           : prevState
       ));
       setCurrentRunningNode(null);
+      setCurrentAgentStartedAt(null);
       setIsWorkflowRunning(false);
     }
   };
@@ -1135,7 +1252,30 @@ export default function App() {
           onToggleAllRuns={() => setShowAllRuns((current) => !current)}
           onRetryRunList={retryRunList}
           onOpenRun={handleOpenRun}
+          deletingRunId={deletingRunId}
+          onRequestDeleteRun={handleRequestDeleteRun}
+          isRunHistoryOpen={isRunHistoryOpen}
+          runHistory={runHistory}
+          isLoadingRunHistory={isLoadingRunHistory}
+          runHistoryError={runHistoryError}
+          onOpenRunHistory={handleOpenRunHistory}
+          onCloseRunHistory={() => setIsRunHistoryOpen(false)}
+          onRetryRunHistory={retryRunHistory}
         />
+        {runToDelete && (
+          <ConfirmDialog
+            title={`Delete run for ${runToDelete.ticket_id}?`}
+            message={`This permanently deletes the run, its saved agent outputs, and its history.${['running', 'pause_requested'].includes(runToDelete.status) ? ' Its active agent will be stopped.' : ''}${deleteRunError ? ` Deletion failed: ${deleteRunError}` : ''}`}
+            confirmLabel={deletingRunId === runToDelete.run_id ? 'Deleting…' : 'Delete run'}
+            cancelLabel="Cancel"
+            onConfirm={handleDeleteRun}
+            onCancel={() => {
+              setRunToDelete(null);
+              setDeleteRunError('');
+            }}
+            isSubmitting={deletingRunId === runToDelete.run_id}
+          />
+        )}
       </div>
     );
   }
@@ -1177,6 +1317,7 @@ export default function App() {
           onResetToLanding={() => requestLeave('reset')}
           isWorkflowRunning={isWorkflowRunning}
           currentRunningNode={currentRunningNode}
+          currentAgentStartedAt={currentAgentStartedAt}
           runMetrics={graphState}
           currentStep={graphState?.current_step}
           completedCount={completedCount}

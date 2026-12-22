@@ -24,6 +24,7 @@ const HeaderBar = ({
   onSelectFailed,
   runMetrics,
   currentRunningNode,
+  currentAgentStartedAt,
   theme,
   setTheme
 }) => {
@@ -186,6 +187,7 @@ const HeaderBar = ({
       runMetrics={runMetrics}
       isWorkflowRunning={isWorkflowRunning}
       currentRunningNode={currentRunningNode}
+      currentAgentStartedAt={currentAgentStartedAt}
       onClose={() => setMetricsOpen(false)}
     />
     </>

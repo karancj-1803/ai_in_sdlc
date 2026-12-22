@@ -301,6 +301,139 @@ class RunStoreTests(unittest.TestCase):
             self.assertTrue(recent.json()["has_more"])
             self.assertEqual(len(all_runs.json()["runs"]), 4)
 
+    def test_run_history_endpoint_returns_all_statuses_newest_first(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = RunStore(Path(temp_dir) / "runs.sqlite3")
+            store.save_run(
+                "older-run",
+                "DEMO-20",
+                {"run_started_at": "2026-12-20T10:00:00+00:00"},
+                is_terminal=True,
+            )
+            store.save_run(
+                "newer-run",
+                "DEMO-21",
+                {"run_started_at": "2026-12-21T10:00:00+00:00"},
+            )
+            store.save_run(
+                "failed-run",
+                "DEMO-23",
+                {
+                    "run_started_at": "2026-12-20T15:00:00+00:00",
+                    "error": "Agent failed",
+                },
+                failed=True,
+            )
+            store.save_run(
+                "rejected-run",
+                "DEMO-24",
+                {
+                    "run_started_at": "2026-12-20T12:00:00+00:00",
+                    "human_decision": "rejected",
+                },
+                is_terminal=True,
+            )
+
+            with patch.object(main, "run_store", store):
+                response = TestClient(main.app).get("/api/v1/runs/history")
+
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(
+                [run["run_id"] for run in response.json()["runs"]],
+                ["newer-run", "failed-run", "rejected-run", "older-run"],
+            )
+            self.assertEqual(
+                {run["status"] for run in response.json()["runs"]},
+                {"running", "failed", "rejected", "completed"},
+            )
+
+    def test_run_state_falls_back_to_persisted_agent_outputs(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = RunStore(Path(temp_dir) / "runs.sqlite3")
+            store.save_run(
+                "stored-run",
+                "DEMO-22",
+                {
+                    "run_started_at": "2026-12-21T10:00:00+00:00",
+                    "step_outputs": {
+                        "jira_ingestion": {"summary": "Ticket details"},
+                        "jira_analysis": {"summary": "Analysis result"},
+                    },
+                },
+                is_terminal=True,
+            )
+            graph = MagicMock()
+            graph.get_state.return_value = SimpleNamespace(values={}, next=())
+
+            with patch.object(main, "run_store", store), patch.object(main, "graph", graph):
+                response = TestClient(main.app).get("/api/v1/runs/stored-run")
+
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(
+                response.json()["step_outputs"]["jira_analysis"],
+                {"summary": "Analysis result"},
+            )
+            self.assertEqual(response.json()["run_status"], "completed")
+
+    def test_running_run_response_includes_active_agent_start_time(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = RunStore(Path(temp_dir) / "runs.sqlite3")
+            store.save_run(
+                "active-run",
+                "DEMO-25",
+                {"current_step": "jira_analysis"},
+            )
+            started_at = "2026-12-22T10:00:00+00:00"
+            store.append_event(
+                "active-run",
+                "agent_started",
+                {"agent": "jira_analysis", "started_at": started_at},
+            )
+            graph = MagicMock()
+            graph.get_state.return_value = SimpleNamespace(
+                values={"ticket_id": "DEMO-25", "current_step": "jira_analysis"},
+                next=("jira_analysis",),
+            )
+
+            with patch.object(main, "run_store", store), patch.object(main, "graph", graph):
+                response = TestClient(main.app).get("/api/v1/runs/active-run")
+
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["current_agent_started_at"], started_at)
+
+    def test_delete_run_removes_history_and_cancels_active_worker(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = RunStore(Path(temp_dir) / "runs.sqlite3")
+            store.save_run("delete-run", "DEMO-26", {"current_step": "jira_analysis"})
+            store.save_config_snapshot("delete-run", {"model": "test"})
+            store.append_event("delete-run", "log", {"message": "Agent started"})
+            worker = MagicMock()
+            worker.done.is_set.return_value = False
+
+            with patch.object(main, "run_store", store), \
+                 patch.object(main, "get_worker", return_value=worker), \
+                 patch.object(main, "cancel_worker") as cancel, \
+                 patch.object(main, "checkpointer") as checkpointer:
+                response = TestClient(main.app).delete("/api/v1/runs/delete-run")
+
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {"deleted": True, "run_id": "delete-run"})
+            cancel.assert_called_once_with("delete-run")
+            worker.done.wait.assert_called_once_with()
+            checkpointer.delete_thread.assert_called_once_with("delete-run")
+            self.assertIsNone(store.get_run("delete-run"))
+            self.assertEqual(store.get_events_after("delete-run", 0), [])
+            self.assertIsNone(store.get_config_snapshot("delete-run"))
+
+    def test_delete_run_returns_not_found_for_unknown_run(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = RunStore(Path(temp_dir) / "runs.sqlite3")
+
+            with patch.object(main, "run_store", store):
+                response = TestClient(main.app).delete("/api/v1/runs/missing-run")
+
+            self.assertEqual(response.status_code, 404)
+
     def test_graph_state_is_marked_paused_at_approval_checkpoint(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             store = RunStore(Path(temp_dir) / "runs.sqlite3")

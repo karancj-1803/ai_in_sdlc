@@ -3,17 +3,25 @@ import { AlertTriangle } from 'lucide-react';
 
 // Confirms an action that throws away the run on screen. Focus starts on the safe
 // choice (Keep run) and Esc cancels, so a stray Enter or keypress never destroys work.
-const ConfirmDialog = ({ title, message, confirmLabel, cancelLabel = 'Keep run', onConfirm, onCancel }) => {
+const ConfirmDialog = ({
+  title,
+  message,
+  confirmLabel,
+  cancelLabel = 'Keep run',
+  onConfirm,
+  onCancel,
+  isSubmitting = false
+}) => {
   const cancelRef = useRef(null);
 
   useEffect(() => {
     cancelRef.current?.focus();
     const onKeyDown = (event) => {
-      if (event.key === 'Escape') onCancel();
+      if (event.key === 'Escape' && !isSubmitting) onCancel();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onCancel]);
+  }, [isSubmitting, onCancel]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
@@ -35,7 +43,8 @@ const ConfirmDialog = ({ title, message, confirmLabel, cancelLabel = 'Keep run',
           <button
             type="button"
             onClick={onConfirm}
-            className="inline-flex h-11 items-center justify-center rounded-full border border-line-strong bg-surface px-5 text-sm font-medium text-danger transition-colors hover:bg-danger-soft"
+            disabled={isSubmitting}
+            className="inline-flex h-11 items-center justify-center rounded-full border border-line-strong bg-surface px-5 text-sm font-medium text-danger transition-colors hover:bg-danger-soft disabled:cursor-wait disabled:opacity-60"
           >
             {confirmLabel}
           </button>
@@ -43,7 +52,8 @@ const ConfirmDialog = ({ title, message, confirmLabel, cancelLabel = 'Keep run',
             ref={cancelRef}
             type="button"
             onClick={onCancel}
-            className="inline-flex h-11 items-center justify-center rounded-full bg-fg px-5 text-sm font-medium text-bg transition-opacity hover:opacity-90"
+            disabled={isSubmitting}
+            className="inline-flex h-11 items-center justify-center rounded-full bg-fg px-5 text-sm font-medium text-bg transition-opacity hover:opacity-90 disabled:cursor-wait disabled:opacity-60"
           >
             {cancelLabel}
           </button>

@@ -22,18 +22,23 @@ export default function RunMetricsDialog({
   runMetrics,
   isWorkflowRunning,
   currentRunningNode,
+  currentAgentStartedAt,
   onClose
 }) {
-  const [elapsedClock, setElapsedClock] = useState(0);
+  const [clockNow, setClockNow] = useState(Date.now);
   const startedAt = Date.parse(runMetrics?.run_started_at || '');
   const finishedAt = Date.parse(runMetrics?.run_finished_at || '');
   const runElapsed = Number.isFinite(startedAt)
-    ? Math.max(0, Number.isFinite(finishedAt) ? finishedAt - startedAt : elapsedClock)
+    ? Math.max(0, Number.isFinite(finishedAt) ? finishedAt - startedAt : clockNow - startedAt)
     : null;
   const runUsage = runMetrics?.run_llm_usage || {};
   const byAgent = runUsage.by_agent || runUsage.byAgent || {};
   const agentDurations = runMetrics?.agent_durations || {};
-  const agentNames = Array.from(new Set([...Object.keys(byAgent), ...Object.keys(agentDurations)]))
+  const agentNames = Array.from(new Set([
+    ...Object.keys(byAgent),
+    ...Object.keys(agentDurations),
+    ...(currentRunningNode ? [currentRunningNode] : [])
+  ]))
     .filter((name) => !/^human[_\s-]*approval$/i.test(name));
   const inputTokens = runUsage.input_tokens ?? runUsage.inputTokens ?? 0;
   const outputTokens = runUsage.output_tokens ?? runUsage.outputTokens ?? 0;
@@ -42,11 +47,8 @@ export default function RunMetricsDialog({
 
   useEffect(() => {
     if (!isOpen) return undefined;
-    const startTime = Date.parse(runMetrics?.run_started_at || '');
-    if (!Number.isFinite(startTime) || runMetrics?.run_finished_at) return undefined;
-    const timer = setInterval(() => {
-      setElapsedClock(Math.max(0, Date.now() - startTime));
-    }, 1000);
+    if (runMetrics?.run_finished_at) return undefined;
+    const timer = setInterval(() => setClockNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [isOpen, runMetrics?.run_started_at, runMetrics?.run_finished_at]);
 
@@ -131,6 +133,8 @@ export default function RunMetricsDialog({
                       const output = usage.output_tokens ?? usage.outputTokens ?? usage.completion_tokens ?? 0;
                       const total = usage.total_tokens ?? usage.totalTokens ?? (Number(input) + Number(output));
                       const duration = agentDurations[name];
+                      const isActiveAgent = isWorkflowRunning && currentRunningNode === name;
+                      const agentStartedAt = Date.parse(currentAgentStartedAt || '');
                       return (
                         <tr key={name}>
                           <th scope="row" className="px-3 py-2 font-medium text-fg-subtle">{agentLabel(name)}</th>
@@ -138,11 +142,16 @@ export default function RunMetricsDialog({
                           <td className="px-3 py-2 text-right font-mono">{formatNumber(output)}</td>
                           <td className="px-3 py-2 text-right font-mono font-semibold">{formatNumber(total)}</td>
                           <td className="px-3 py-2 text-right font-mono">
-                            {isWorkflowRunning && currentRunningNode === name
-                              ? 'Running…'
+                            {isActiveAgent
+                              ? Number.isFinite(agentStartedAt)
+                                ? formatDuration(clockNow - agentStartedAt)
+                                : 'Running…'
                               : Number.isFinite(Number(duration))
                                 ? formatDuration(Number(duration))
                                 : '—'}
+                            {isActiveAgent && Number.isFinite(agentStartedAt) && (
+                              <span className="ml-1 text-[10px] font-sans text-fg-muted">live</span>
+                            )}
                           </td>
                         </tr>
                       );

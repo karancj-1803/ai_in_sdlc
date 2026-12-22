@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, ArrowDown, Workflow, Loader2, Settings } from 'lucide-react';
+import { ArrowRight, ArrowDown, Workflow, Loader2, Settings, History, Trash2 } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
 import LandingStory from './LandingStory';
 import HeroDemoFlow from './HeroDemoFlow';
 import SettingsDialog from './SettingsDialog';
+import RunHistorySidebar from './RunHistorySidebar';
 
 const TICKET_KEY =/^[A-Za-z][A-Za-z0-9_]*-\d+$/;
 const MAX_TICKET_LENGTH = 40;
@@ -38,9 +39,18 @@ const HeroLanding = ({
   isLoadingRuns = false,
   runsError = '',
   openingRunId = null,
+  deletingRunId = null,
+  onRequestDeleteRun,
   onToggleAllRuns,
   onRetryRunList,
-  onOpenRun
+  onOpenRun,
+  isRunHistoryOpen = false,
+  runHistory = [],
+  isLoadingRunHistory = false,
+  runHistoryError = '',
+  onOpenRunHistory,
+  onCloseRunHistory,
+  onRetryRunHistory
 }) => {
   const [ticketId, setTicketId] = useState('');
   const [busy, setBusy] = useState(false);
@@ -104,6 +114,14 @@ const HeroLanding = ({
           <span className="uppercase text-xs font-semibold">AI SDLC Orchestrator</span>
         </div>
         <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onOpenRunHistory}
+            className="inline-flex h-9 items-center gap-2 rounded-full border border-line-strong bg-surface px-3 text-sm font-semibold text-fg shadow-card transition-colors hover:bg-surface-2"
+          >
+            <History size={15} aria-hidden="true" />
+            View all runs
+          </button>
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
@@ -211,14 +229,28 @@ const HeroLanding = ({
                           {new Date(run.updated_at).toLocaleString()}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onOpenRun(run)}
-                        disabled={openingRunId === run.run_id}
-                        className="shrink-0 rounded-full bg-surface-2 px-3 py-1.5 text-sm font-semibold text-fg transition-colors hover:bg-accent-soft disabled:cursor-wait disabled:opacity-60"
-                      >
-                        {openingRunId === run.run_id ? 'Opening…' : run.status === 'paused' ? 'Resume' : 'Open run'}
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onOpenRun(run)}
+                          disabled={openingRunId === run.run_id || deletingRunId === run.run_id}
+                          className="rounded-full bg-surface-2 px-3 py-1.5 text-sm font-semibold text-fg transition-colors hover:bg-accent-soft disabled:cursor-wait disabled:opacity-60"
+                        >
+                          {openingRunId === run.run_id ? 'Opening…' : run.status === 'paused' ? 'Resume' : 'Open run'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRequestDeleteRun(run)}
+                          disabled={openingRunId === run.run_id || deletingRunId === run.run_id}
+                          aria-label={`Delete run for ${run.ticket_id}`}
+                          title="Delete run"
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-full text-fg-muted transition-colors hover:bg-danger-soft hover:text-danger disabled:cursor-wait disabled:opacity-50"
+                        >
+                          {deletingRunId === run.run_id
+                            ? <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                            : <Trash2 size={15} aria-hidden="true" />}
+                        </button>
+                      </div>
                     </li>
                   ))}
                 </ul>
@@ -242,6 +274,18 @@ const HeroLanding = ({
         <LandingStory onStart={focusField} />
       </main>
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+      <RunHistorySidebar
+        isOpen={isRunHistoryOpen}
+        runs={runHistory}
+        isLoading={isLoadingRunHistory}
+        error={runHistoryError}
+        openingRunId={openingRunId}
+        deletingRunId={deletingRunId}
+        onRequestDeleteRun={onRequestDeleteRun}
+        onClose={onCloseRunHistory}
+        onRetry={onRetryRunHistory}
+        onOpenRun={onOpenRun}
+      />
     </div>
   );
 };

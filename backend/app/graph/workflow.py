@@ -119,6 +119,7 @@ def wrap_agent_node(agent_name: str, node_fn, event_store: RunStore | None = Non
                 {
                     "agent": agent_name,
                     "ticket_id": ticket_id,
+                    "started_at": datetime.now(timezone.utc).isoformat(),
                     "message": f"[{agent_name.replace('_', ' ').title()}] started",
                 },
             )
