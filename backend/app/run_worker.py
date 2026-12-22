@@ -1,15 +1,19 @@
 """Execute one workflow graph invocation in an isolated process."""
 
 import json
+import logging
 import sqlite3
 import sys
-import traceback
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from app.graph.workflow import build_sdlc_graph
 from app.run_store import RunStore
+from app.utils import configure_terminal_logging
+
+
+logger = logging.getLogger(__name__)
 
 
 def _stream_invocation(graph, invocation, config, event_store, run_id: str) -> None:
@@ -18,6 +22,7 @@ def _stream_invocation(graph, invocation, config, event_store, run_id: str) -> N
 
 
 def main() -> int:
+    configure_terminal_logging()
     request = json.load(sys.stdin)
     connection = sqlite3.connect(
         request["database_path"], check_same_thread=False, timeout=30
@@ -52,9 +57,8 @@ def main() -> int:
             request["thread_id"],
         )
         return 0
-    except Exception as exc:
-        print(f"{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-        traceback.print_exc()
+    except Exception:
+        logger.exception("Workflow worker invocation failed")
         return 1
     finally:
         connection.close()

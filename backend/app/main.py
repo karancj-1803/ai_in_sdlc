@@ -26,7 +26,13 @@ from app.run_process import (
     get_worker,
     start_worker,
 )
-from app.utils import configure_terminal_logging, log_agent_file, log_agent_terminal, reset_ticket_log_file
+from app.utils import (
+    agent_terminal_context,
+    configure_terminal_logging,
+    log_agent_file,
+    log_agent_terminal,
+    reset_ticket_log_file,
+)
 from app.env_config import env_path, env_str
 from app.workbook_preview import read_workbook
 from app.report_preview import docx_blocks, docx_image
@@ -432,7 +438,7 @@ def _finish_workflow_worker(
         return
 
     _persist_run_state(config, thread_id, ticket_id, failed=True)
-    worker.error = worker.stderr.strip() or (
+    worker.error = "\n".join(worker.output_tail).strip() or (
         f"Workflow worker exited with code {worker.return_code}."
     )
 
@@ -960,7 +966,8 @@ def rerun_workflow_step(req: RerunWorkflowRequest):
 
     reason = (req.rerun_reason or "").strip()
     run_store.mark_running(thread_id)
-    log_agent_terminal(pending, "rerun", req.ticket_id)
+    with agent_terminal_context(thread_id, pending, req.ticket_id):
+        log_agent_terminal(pending, "rerun", req.ticket_id)
     log_agent_file(pending, "rerun_requested", req.ticket_id, input_data={"reason": reason})
 
     try:

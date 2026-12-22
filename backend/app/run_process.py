@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import threading
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -28,7 +29,7 @@ class WorkflowWorker:
     job_handle: Any = None
     cancel_requested: bool = False
     return_code: int | None = None
-    stderr: str = ""
+    output_tail: deque[str] = field(default_factory=lambda: deque(maxlen=200))
     error: str | None = None
     done: threading.Event = field(default_factory=threading.Event)
 
@@ -141,9 +142,30 @@ def _terminate_process_tree(worker: WorkflowWorker) -> None:
 
 def _watch_worker(run_id: str, worker: WorkflowWorker) -> None:
     try:
-        _, stderr = worker.process.communicate()
+        output = worker.process.stdout
+        if output is not None:
+            try:
+                forwarding = True
+                for raw_line in output:
+                    line = raw_line.rstrip("\r\n")
+                    if not line:
+                        continue
+                    worker.output_tail.append(line)
+                    if forwarding:
+                        try:
+                            sys.stdout.write(line + "\n")
+                            sys.stdout.flush()
+                        except OSError as exc:
+                            forwarding = False
+                            logger.error(
+                                "Could not forward workflow worker output for run %s: %s",
+                                run_id,
+                                exc,
+                            )
+            finally:
+                output.close()
+        worker.process.wait()
         worker.return_code = worker.process.returncode
-        worker.stderr = stderr or ""
         if worker.job_handle:
             _close_windows_job(worker.job_handle)
             worker.job_handle = None
@@ -175,12 +197,13 @@ def start_worker(
         backend_root = Path(__file__).resolve().parents[1]
         creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
         process = subprocess.Popen(
-            [sys.executable, "-m", "app.run_worker"],
+            [sys.executable, "-u", "-m", "app.run_worker"],
             cwd=str(backend_root),
             stdin=subprocess.PIPE,
-            stdout=None,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
+            bufsize=1,
             creationflags=creation_flags,
             start_new_session=os.name != "nt",
         )

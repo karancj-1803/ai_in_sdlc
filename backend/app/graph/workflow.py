@@ -8,7 +8,13 @@ from datetime import datetime, timezone
 from app.graph.state import AgentState
 from app.run_events import publish_current_run_event, run_event_context
 from app.run_store import RunStore
-from app.utils import log_agent_file, log_agent_terminal, merge_llm_usage, normalize_llm_usage
+from app.utils import (
+    agent_terminal_context,
+    log_agent_file,
+    log_agent_terminal,
+    merge_llm_usage,
+    normalize_llm_usage,
+)
 
 
 def _snapshot_agent_input(agent_name: str, state: AgentState):
@@ -219,10 +225,11 @@ def wrap_agent_node(agent_name: str, node_fn, event_store: RunStore | None = Non
 
     def wrapped(state: AgentState, config=None):
         run_id = (config or {}).get("configurable", {}).get("thread_id")
-        if event_store is not None and run_id:
-            with run_event_context(event_store, run_id):
-                return invoke(state)
-        return invoke(state)
+        with agent_terminal_context(run_id, agent_name, state.get("ticket_id")):
+            if event_store is not None and run_id:
+                with run_event_context(event_store, run_id):
+                    return invoke(state)
+            return invoke(state)
 
     return wrapped
 

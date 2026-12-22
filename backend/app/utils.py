@@ -1,8 +1,11 @@
 import json
 import logging
+import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 
 def flatten_json(obj, prefix='', delimiter='.'):
@@ -25,14 +28,46 @@ def flatten_json(obj, prefix='', delimiter='.'):
 
 TERMINAL_LOGGER_NAME = "jira_agent_terminal"
 LOGS_DIR = Path(__file__).resolve().parents[1] / "logs"
+_TERMINAL_LOG_CONTEXT: ContextVar[tuple[str, str, str] | None] = ContextVar(
+    "terminal_log_context", default=None
+)
+
+
+class _TerminalContextFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        run_id, agent_name, ticket_id = _TERMINAL_LOG_CONTEXT.get() or ("-", "-", "-")
+        if not hasattr(record, "run_id"):
+            record.run_id = run_id
+        if not hasattr(record, "agent_name"):
+            record.agent_name = agent_name
+        if not hasattr(record, "ticket_id"):
+            record.ticket_id = ticket_id
+        return True
+
+
+@contextmanager
+def agent_terminal_context(
+    run_id: str | None, agent_name: str, ticket_id: str | None
+) -> Iterator[None]:
+    token = _TERMINAL_LOG_CONTEXT.set(
+        (run_id or "-", (agent_name or "unknown").upper(), ticket_id or "UNKNOWN")
+    )
+    try:
+        yield
+    finally:
+        _TERMINAL_LOG_CONTEXT.reset(token)
 
 
 def configure_terminal_logging() -> logging.Logger:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s | %(levelname)s | %(message)s",
-        force=True,
+    handler = logging.StreamHandler(sys.stdout)
+    handler.addFilter(_TerminalContextFilter())
+    handler.setFormatter(
+        logging.Formatter(
+            "%(asctime)s | %(levelname)s | run=%(run_id)s ticket=%(ticket_id)s "
+            "agent=%(agent_name)s | %(message)s"
+        )
     )
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
     return logging.getLogger(TERMINAL_LOGGER_NAME)
 
 
@@ -77,34 +112,48 @@ def _write_ticket_log_file(ticket_id: str | None, agent_name: str, phase: str, i
         fh.write("\n".join(block) + "\n")
 
 
-def log_agent_terminal(agent_name: str, stage: str, ticket_id: str | None = None, payload: Any = None, error: str | None = None):
+def log_agent_message(message: str, *, level: int = logging.INFO) -> None:
+    logging.getLogger(TERMINAL_LOGGER_NAME).log(level, "%s", message)
+
+
+def log_agent_terminal(
+    agent_name: str,
+    stage: str,
+    ticket_id: str | None = None,
+    payload: Any = None,
+    error: str | None = None,
+):
     logger = logging.getLogger(TERMINAL_LOGGER_NAME)
     agent = (agent_name or "unknown").upper()
-    ticket_label = ticket_id or "UNKNOWN"
-
-    if stage in {"start", "requested"}:
-        logger.info("[%s] %s started | ticket=%s", datetime.now().strftime("%H:%M:%S"), agent, ticket_label)
-        return
-
-    if stage in {"approved"}:
-        logger.info("[%s] %s approved | ticket=%s", datetime.now().strftime("%H:%M:%S"), agent, ticket_label)
-        return
-
-    if stage == "drafted":
-        logger.info("[%s] %s generated a draft awaiting approval | ticket=%s", datetime.now().strftime("%H:%M:%S"), agent, ticket_label)
-        return
-
-    if stage == "rerun":
-        logger.info("[%s] %s rerun requested | ticket=%s", datetime.now().strftime("%H:%M:%S"), agent, ticket_label)
-        return
-
-    if stage in {"complete", "end", "rejected"}:
-        logger.info("[%s] %s completed | ticket=%s", datetime.now().strftime("%H:%M:%S"), agent, ticket_label)
-        return
+    messages = {
+        "start": "started",
+        "requested": "waiting for approval",
+        "approved": "approved",
+        "drafted": "generated a draft awaiting approval",
+        "rerun": "rerun requested",
+        "complete": "completed",
+        "end": "completed",
+        "rejected": "rejected",
+    }
+    context = _TERMINAL_LOG_CONTEXT.get()
+    run_id, _, current_ticket = context or ("-", "-", "UNKNOWN")
+    extra = {
+        "run_id": run_id,
+        "agent_name": agent,
+        "ticket_id": ticket_id or current_ticket,
+    }
 
     if stage == "error":
-        logger.error("[%s] %s failed | ticket=%s | error=%s", datetime.now().strftime("%H:%M:%S"), agent, ticket_label, error or "unknown error")
-        return
+        logger.error("%s failed | %s", agent, error or "unknown error", extra=extra)
+    elif stage == "warning":
+        logger.warning("%s | %s", agent, error or "warning", extra=extra)
+    else:
+        logger.info(
+            "%s %s",
+            agent,
+            messages.get(stage, stage.replace("_", " ")),
+            extra=extra,
+        )
 
 
 def log_agent_file(agent_name: str, phase: str, ticket_id: str | None = None, input_data: Any = None, output_data: Any = None, error: str | None = None):
@@ -112,13 +161,8 @@ def log_agent_file(agent_name: str, phase: str, ticket_id: str | None = None, in
 
 
 def log_rag_results(ticket_id: str | None, retrieved_context: list[dict[str, Any]] | None):
-    logger = logging.getLogger(TERMINAL_LOGGER_NAME)
-    ticket_label = ticket_id or "UNKNOWN"
-    logger.info(
-        "[%s] JIRA_ANALYSIS RAG search completed successfully | ticket=%s | result_count=%s",
-        datetime.now().strftime("%H:%M:%S"),
-        ticket_label,
-        len(retrieved_context or []),
+    log_agent_message(
+        f"RAG search completed successfully | result_count={len(retrieved_context or [])}"
     )
 
 

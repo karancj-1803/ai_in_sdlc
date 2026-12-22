@@ -104,6 +104,8 @@ Workflow run metadata, each agent's output, and LangGraph checkpoints are stored
 
 While a run is open, the frontend receives state changes and user-facing agent/retry logs over Server-Sent Events (SSE) at `/api/v1/runs/{run_id}/events` instead of repeatedly polling the run detail endpoint. The initial run load and recovery after a closed stream still use the run detail endpoint. Events are persisted in the same SQLite database so the API can stream updates produced by the isolated workflow worker and replay missed events after reconnecting.
 
+Agent execution logs are also forwarded from the isolated worker to the backend terminal as they are written. They use a shared timestamped format with run ID, ticket ID, agent name, and severity.
+
 ## Prerequisites
 
 Before starting, install:

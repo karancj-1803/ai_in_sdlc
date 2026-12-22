@@ -1,5 +1,6 @@
 import argparse
 import json
+import logging
 import os
 import re
 import time
@@ -15,7 +16,7 @@ from openpyxl import Workbook, load_workbook
 
 from app.graph.state import AgentState
 from app.agents.rerun_context import rerun_prompt_context
-from app.utils import log_agent_file, log_agent_terminal, normalize_llm_usage
+from app.utils import log_agent_file, log_agent_message, normalize_llm_usage
 from app.agents.llm_retry import call_with_retry, is_transient_llm_error
 from app.agents.stp_placeholders import unknown_placeholders
 from app.agents.stp_live_outline import live_outline_section
@@ -384,9 +385,10 @@ def validate_stp_data(data: Any) -> dict[str, Any]:
             except ValueError as exc:
                 # One step the model could not express as exact actions is not worth rejecting the whole
                 # plan: leave it intent-only and the executor plans it on the live page.
-                print(
+                log_agent_message(
                     f"[STP Preparation Agent] Test case {index} step {step_index}: dropping its actions "
-                    f"({exc}); the execution agent will plan this step on the live page."
+                    f"({exc}); the execution agent will plan this step on the live page.",
+                    level=logging.WARNING,
                 )
                 step["actions"] = None
                 continue
@@ -551,9 +553,10 @@ REQUIREMENT:
                 validation_failures += 1
                 if validation_failures > max_validation_retries:
                     raise
-                print(
+                log_agent_message(
                     f"[STP Preparation Agent] Plan rejected ({exc}); asking again "
-                    f"({validation_failures}/{max_validation_retries})."
+                    f"({validation_failures}/{max_validation_retries}).",
+                    level=logging.WARNING,
                 )
                 feedback = (
                     f"\n\nYOUR PREVIOUS ANSWER WAS REJECTED: {exc}\n"
@@ -750,7 +753,11 @@ def _overwrite_output_path(output_path: Path) -> Path:
         except OSError as exc:
             # Usually the workbook is open in Excel. Do not lose a generated plan over it: write a new file.
             alternative = output_path.with_name(f"{output_path.stem}_{datetime.now():%Y%m%d_%H%M%S}{output_path.suffix}")
-            print(f"[STP Preparation Agent] {output_path.name} is in use ({exc}); saving to {alternative.name} instead.")
+            log_agent_message(
+                f"[STP Preparation Agent] {output_path.name} is in use ({exc}); "
+                f"saving to {alternative.name} instead.",
+                level=logging.WARNING,
+            )
             return alternative
     return output_path
 
@@ -808,7 +815,6 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
         f"[{timestamp}] [STP Preparation Agent] Expected results captured: {len(live_input['expected_results'])}",
     ]
 
-    log_agent_terminal("stp_preparation", "start", ticket_id)
     log_agent_file(
         "stp_preparation",
         "input",
@@ -847,7 +853,6 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
                 f"[{timestamp}] [STP Preparation Agent] STP workbook generated successfully at {output_path}.",
             ]
         )
-        log_agent_terminal("stp_preparation", "drafted", ticket_id)
         log_agent_file(
             "stp_preparation",
             "final_result",
