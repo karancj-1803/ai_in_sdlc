@@ -15,6 +15,21 @@ from app import main
 
 
 class RunStoreTests(unittest.TestCase):
+    def test_run_configuration_snapshot_is_persisted_and_loaded(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store = RunStore(Path(temp_dir) / "runs.sqlite3")
+            snapshot = {
+                "captured_at": "2026-12-22T00:00:00+00:00",
+                "values": {
+                    "JIRA_AUTH_MODE": "bearer",
+                    "JIRA_TOKEN": {"configured": True},
+                },
+            }
+
+            store.save_config_snapshot("run-snapshot", snapshot)
+
+            self.assertEqual(store.get_config_snapshot("run-snapshot"), snapshot)
+
     def test_worker_context_publishes_to_the_run_event_store(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             store = RunStore(Path(temp_dir) / "events.sqlite3")
@@ -542,17 +557,29 @@ class RunStoreTests(unittest.TestCase):
         store = MagicMock()
         store.get_run.return_value = {"status": "running"}
         store.get_event_snapshot.return_value = (0, [])
+        configuration_snapshot = {
+            "captured_at": "2026-12-22T00:00:00+00:00",
+            "values": {"JIRA_AUTH_MODE": "bearer"},
+        }
+        settings = MagicMock()
+        settings.safe_snapshot.return_value = configuration_snapshot
+        store.get_config_snapshot.return_value = configuration_snapshot
 
         with patch.object(main, "graph", graph), \
              patch.object(main, "run_store", store), \
+             patch.object(main, "settings_store", settings), \
              patch.object(main, "_run_workflow_worker") as run_worker, \
              patch.object(main, "reset_ticket_log_file"):
             result = main.start_workflow_run("DEMO-4")
 
         self.assertEqual(result["ticket_id"], "DEMO-4")
         self.assertEqual(result["run_status"], "running")
+        self.assertEqual(result["configuration_snapshot"], configuration_snapshot)
         self.assertTrue(result["thread_id"])
         store.save_run.assert_called_once()
+        store.save_config_snapshot.assert_called_once_with(
+            result["thread_id"], configuration_snapshot
+        )
         state = store.save_run.call_args.args[2]
         self.assertEqual(state["ticket_id"], "DEMO-4")
         self.assertEqual(state["current_step"], "jira_ingestion")

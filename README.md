@@ -106,6 +106,8 @@ While a run is open, the frontend receives state changes and user-facing agent/r
 
 Agent execution logs are also forwarded from the isolated worker to the backend terminal as they are written. They use a shared timestamped format with run ID, ticket ID, agent name, and severity.
 
+The landing page's Settings panel allows local configuration of Jira authentication, RAG, repository analysis, browser/STP, and retry behavior. AI provider, model, and API-key controls are intentionally not exposed there; configure those values directly in `.env`. Settings updates are validated and saved to the ignored repository-root `.env` file. Secret values are write-only in the API and UI (the UI only indicates whether one is configured). Each new run records a safe settings snapshot in SQLite; secret values are excluded, and a resumed run uses the currently configured secrets.
+
 ## Prerequisites
 
 Before starting, install:

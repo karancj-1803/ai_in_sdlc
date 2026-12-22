@@ -34,6 +34,7 @@ from app.utils import (
     reset_ticket_log_file,
 )
 from app.env_config import env_path, env_str
+from app.settings_store import SettingsValidationError, settings_store
 from app.workbook_preview import read_workbook
 from app.report_preview import docx_blocks, docx_image
 from app.agents.stp_execution_agent.stp_execution import artifacts_root
@@ -249,6 +250,11 @@ class RerunWorkflowRequest(BaseModel):
     rerun_reason: str | None = Field(default=None, max_length=2000)
 
 
+class SettingsUpdateRequest(BaseModel):
+    values: Dict[str, object] = Field(default_factory=dict)
+    clear_secrets: List[str] = Field(default_factory=list)
+
+
 def _approval_repo_root(current_values: Dict[str, object]) -> Path:
     report = current_values.get("code_analysis_report")
     report = report if isinstance(report, dict) else {}
@@ -459,6 +465,9 @@ def _workflow_response(thread_id: str, ticket_id: str) -> dict:
         values["run_paused"] = run["status"] == "paused"
     values["event_cursor"] = event_cursor
     values["live_logs"] = live_logs
+    snapshot = run_store.get_config_snapshot(thread_id)
+    if snapshot is not None:
+        values["configuration_snapshot"] = snapshot
     return values
 
 
@@ -507,6 +516,9 @@ def _run_workflow_worker(
                 thread_id, ticket_id, completed
             ),
             can_start=can_start,
+            environment=settings_store.worker_environment(
+                run_store.get_config_snapshot(thread_id)
+            ),
         )
     except Exception:
         run_store.mark_failed(thread_id)
@@ -542,6 +554,7 @@ def _create_workflow_run(ticket_id: str):
     }
     thread_id = str(uuid4())
     run_store.save_run(thread_id, ticket_id, state)
+    run_store.save_config_snapshot(thread_id, settings_store.safe_snapshot())
     return thread_id, state
 
 
@@ -555,6 +568,27 @@ def list_workflow_runs(all_runs: bool = False):
     runs = run_store.list_incomplete_runs(limit)
     total = run_store.count_incomplete_runs()
     return {"runs": runs, "total": total, "has_more": len(runs) < total}
+
+
+@app.get("/api/v1/settings")
+def get_application_settings():
+    return settings_store.public_settings()
+
+
+@app.put("/api/v1/settings")
+def update_application_settings(request: SettingsUpdateRequest):
+    try:
+        return settings_store.update(request.values, request.clear_secrets)
+    except SettingsValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": str(exc), "errors": exc.errors},
+        ) from exc
+    except OSError as exc:
+        logger.exception("Could not persist application settings")
+        raise HTTPException(
+            status_code=500, detail="Settings could not be saved to the local environment file."
+        ) from exc
 
 
 @app.get("/api/v1/{ticket_id}")
@@ -598,6 +632,7 @@ def start_workflow_run(ticket_id: str):
         "run_status": run["status"] if run else "running",
         "event_cursor": event_cursor,
         "live_logs": live_logs,
+        "configuration_snapshot": run_store.get_config_snapshot(thread_id),
     }
 
 
@@ -625,6 +660,9 @@ def get_workflow_run(thread_id: str):
         values["run_paused"] = run["status"] == "paused"
     values["event_cursor"] = event_cursor
     values["live_logs"] = live_logs
+    config_snapshot = run_store.get_config_snapshot(thread_id)
+    if config_snapshot is not None:
+        values["configuration_snapshot"] = config_snapshot
     return values
 
 

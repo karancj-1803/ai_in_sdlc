@@ -102,6 +102,42 @@ class RunStore:
                 "CREATE INDEX IF NOT EXISTS idx_workflow_run_events_run_id_event_id "
                 "ON workflow_run_events(run_id, event_id)"
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS workflow_run_config_snapshots (
+                    run_id TEXT PRIMARY KEY,
+                    snapshot_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+
+    def save_config_snapshot(
+        self, run_id: str, snapshot: Mapping[str, Any]
+    ) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO workflow_run_config_snapshots (run_id, snapshot_json, created_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    snapshot_json = excluded.snapshot_json,
+                    created_at = excluded.created_at
+                """,
+                (
+                    run_id,
+                    json.dumps(snapshot, ensure_ascii=False, default=str),
+                    _utc_now(),
+                ),
+            )
+
+    def get_config_snapshot(self, run_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT snapshot_json FROM workflow_run_config_snapshots WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+        return json.loads(row["snapshot_json"]) if row else None
 
     def append_event(self, run_id: str, event_type: str, payload: Mapping[str, Any]) -> int:
         with self._connection() as connection:

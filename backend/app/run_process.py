@@ -186,6 +186,7 @@ def start_worker(
     on_finish: Callable[[WorkflowWorker], None],
     *,
     can_start: Callable[[], bool],
+    environment: dict[str, str] | None = None,
 ) -> WorkflowWorker | None:
     with _WORKERS_LOCK:
         existing = _WORKERS.get(run_id)
@@ -204,6 +205,7 @@ def start_worker(
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            env={**os.environ, **(environment or {})},
             creationflags=creation_flags,
             start_new_session=os.name != "nt",
         )

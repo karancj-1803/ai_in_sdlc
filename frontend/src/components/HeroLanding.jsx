@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, ArrowDown, Workflow, Loader2 } from 'lucide-react';
+import { ArrowRight, ArrowDown, Workflow, Loader2, Settings } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
 import LandingStory from './LandingStory';
 import HeroDemoFlow from './HeroDemoFlow';
+import SettingsDialog from './SettingsDialog';
 
 const TICKET_KEY =/^[A-Za-z][A-Za-z0-9_]*-\d+$/;
 const MAX_TICKET_LENGTH = 40;
@@ -44,6 +45,7 @@ const HeroLanding = ({
   const [ticketId, setTicketId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const inputRef = useRef(null);
   const warningTimer = useRef(null);
   useEffect(() => () => clearTimeout(warningTimer.current), []);
@@ -102,6 +104,15 @@ const HeroLanding = ({
           <span className="uppercase text-xs font-semibold">AI SDLC Orchestrator</span>
         </div>
         <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Open application settings"
+            title="Application settings"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-line-strong bg-surface text-fg-muted shadow-card transition-colors hover:bg-surface-2 hover:text-fg"
+          >
+            <Settings size={16} aria-hidden="true" />
+          </button>
           <ThemeToggle theme={theme} setTheme={setTheme} />
         </div>
       </header>
@@ -230,6 +241,7 @@ const HeroLanding = ({
 
         <LandingStory onStart={focusField} />
       </main>
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
     </div>
   );
 };
