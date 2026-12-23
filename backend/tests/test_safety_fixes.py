@@ -77,6 +77,92 @@ class RejectionTests(unittest.TestCase):
         graph.invoke.assert_not_called()
 
 
+class ReviewReworkApiTests(unittest.TestCase):
+    def _post(self, values, decision="rework", approval_text=None):
+        graph = MagicMock()
+        graph.get_state.return_value = SimpleNamespace(
+            values=values,
+            next=("human_approval",),
+        )
+        graph.invoke.return_value = {}
+        payload = {
+            "ticket_id": "DEMO-1",
+            "thread_id": "review-rework",
+            "decision": decision,
+            "approval_text": approval_text,
+        }
+        with patch.object(main, "graph", graph), \
+             patch.object(main, "log_agent_terminal"), \
+             patch.object(main, "log_agent_file"):
+            response = TestClient(main.app).post("/api/v1/approve", json=payload)
+        return response, graph
+
+    def test_failed_review_rework_resumes_with_rework_decision(self):
+        response, graph = self._post({
+            "ticket_id": "DEMO-1",
+            "pending_approval": "code_review",
+            "review_feedback": {
+                "overallResult": "FAIL",
+                "reviewFindings": [{"severity": "HIGH", "title": "Unsafe HTML rendering"}],
+            },
+            "rework_count": 1,
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(graph.invoke.call_args.args[0].resume, "rework")
+
+    def test_rework_is_rejected_when_review_did_not_fail(self):
+        response, graph = self._post({
+            "ticket_id": "DEMO-1",
+            "pending_approval": "code_review",
+            "review_feedback": {"overallResult": "PASS"},
+        })
+
+        self.assertEqual(response.status_code, 409)
+        graph.invoke.assert_not_called()
+
+    def test_rework_is_rejected_after_attempt_limit(self):
+        response, graph = self._post({
+            "ticket_id": "DEMO-1",
+            "pending_approval": "code_review",
+            "review_feedback": {"overallResult": "FAIL"},
+            "rework_count": main.MAX_REWORK_ATTEMPTS,
+        })
+
+        self.assertEqual(response.status_code, 409)
+        graph.invoke.assert_not_called()
+
+    def test_rework_cannot_also_approve_review(self):
+        response, graph = self._post({
+            "ticket_id": "DEMO-1",
+            "pending_approval": "code_review",
+            "review_feedback": {"overallResult": "FAIL"},
+        }, approval_text="approved")
+
+        self.assertEqual(response.status_code, 409)
+        graph.invoke.assert_not_called()
+
+    def test_failed_review_cannot_be_approved(self):
+        response, graph = self._post({
+            "ticket_id": "DEMO-1",
+            "pending_approval": "code_review",
+            "review_feedback": {"overallResult": "FAIL"},
+        }, decision="approved")
+
+        self.assertEqual(response.status_code, 409)
+        graph.invoke.assert_not_called()
+
+    def test_rework_is_not_available_from_retry_gate(self):
+        response, graph = self._post({
+            "ticket_id": "DEMO-1",
+            "pending_retry": "code_review",
+            "review_feedback": {"overallResult": "FAIL"},
+        })
+
+        self.assertEqual(response.status_code, 409)
+        graph.invoke.assert_not_called()
+
+
 class RerunWorkflowTests(unittest.TestCase):
     def test_rerun_resumes_pending_agent_with_reason_and_previous_output(self):
         previous_output = {"summary": "old"}

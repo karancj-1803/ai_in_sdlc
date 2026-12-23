@@ -61,6 +61,12 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerun
   const isRerunning = graphState?.rerunning_step === nodeId;
   const artifactData = isRerunning ? null : graphState?.step_outputs?.[nodeId] || graphState?.[nodeId] || null;
   const nestedReview = artifactData?.code_review || artifactData?.review_feedback || artifactData?.review_report;
+  const reviewReport = nestedReview || artifactData || graphState?.review_feedback || graphState?.step_outputs?.code_review || {};
+  const reviewResult = String(reviewReport?.overallResult || reviewReport?.overall_result || '').trim().toUpperCase();
+  const isFailedCodeReview = nodeId === 'code_review' && isPaused && reviewResult === 'FAIL';
+  const reworkCount = Math.max(0, Number(graphState?.rework_count) || 0);
+  const reworkLimitReached = isFailedCodeReview && reworkCount >= MAX_REWORK_ATTEMPTS;
+  const canApproveCodeReview = nodeId !== 'code_review' || ['PASS', 'PASS_WITH_COMMENTS'].includes(reviewResult);
   const llmUsage = isRerunning
     ? null
     : artifactData?.llm_usage || artifactData?.llmUsage || nestedReview?.llmUsage || nestedReview?.llm_usage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
@@ -183,6 +189,11 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerun
         setSummaryApproved(false);
       }
     }
+  };
+
+  const handleRework = () => {
+    if (!isFailedCodeReview || isSubmitting || reworkLimitReached) return;
+    onApproveStep(nodeId, { decision: 'rework' });
   };
 
   const rerunButton = (
@@ -375,7 +386,29 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerun
             </div>
           )}
 
-          {status === 'PAUSED' && (nodeId !== 'jira_closure' || summaryApproved) && (
+          {isFailedCodeReview && (
+            <div className="space-y-2">
+              <p className="text-xs leading-5 text-fg-muted">
+                {reworkLimitReached
+                  ? `Rework limit reached (${reworkCount}/${MAX_REWORK_ATTEMPTS}). This failed review remains paused.`
+                  : `The review failed. Rework attempts: ${reworkCount}/${MAX_REWORK_ATTEMPTS}. Rework sends the review findings and current patch back to Code Development.`}
+              </p>
+              <div className="flex gap-2">
+                {!reworkLimitReached && (
+                  <button
+                    type="button"
+                    onClick={handleRework}
+                    disabled={isSubmitting || isEditingArtifact}
+                    className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-accent-solid text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">
+                    {isSubmitting ? 'Starting rework…' : 'Rework'}
+                  </button>
+                )}
+                {rerunButton}
+              </div>
+            </div>
+          )}
+
+          {status === 'PAUSED' && !isFailedCodeReview && canApproveCodeReview && (nodeId !== 'jira_closure' || summaryApproved) && (
             <>
               {nodeId === 'jira_closure' && (
                 <div className="space-y-2">
