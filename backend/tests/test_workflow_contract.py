@@ -30,6 +30,50 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(normalize_human_decision("ok"), "approved")
         self.assertEqual(normalize_human_decision("reject"), "rejected")
         self.assertEqual(normalize_human_decision("rejected"), "rejected")
+        self.assertEqual(normalize_human_decision("rework"), "rework")
+
+    def test_failed_review_rework_routes_back_to_code_development(self):
+        from unittest.mock import patch
+        from app.graph import workflow
+
+        with patch.object(workflow, "interrupt", return_value="rework"):
+            result = workflow.human_approval({
+                "pending_approval": "code_review",
+                "review_feedback": {"overallResult": "FAIL"},
+                "rework_count": 1,
+            })
+
+        self.assertEqual(result.goto, "code_development")
+        self.assertEqual(result.update["human_decision"], "rework")
+        self.assertEqual(result.update["rework_count"], 2)
+
+    def test_failed_review_rework_is_blocked_at_attempt_limit(self):
+        from unittest.mock import patch
+        from app.graph import workflow
+
+        with patch.object(workflow, "interrupt", return_value="rework"):
+            result = workflow.human_approval({
+                "pending_approval": "code_review",
+                "review_feedback": {"overallResult": "FAIL"},
+                "rework_count": workflow.MAX_REWORK_ATTEMPTS,
+            })
+
+        self.assertEqual(result.goto, workflow.END)
+        self.assertIn("Maximum rework attempts", result.update["error"])
+
+    def test_failed_review_cannot_be_approved_to_next_step(self):
+        from unittest.mock import patch
+        from app.graph import workflow
+
+        with patch.object(workflow, "interrupt", return_value="approved"):
+            result = workflow.human_approval({
+                "pending_approval": "code_review",
+                "review_feedback": {"overallResult": "FAIL"},
+                "approval_next": "stp_preparation",
+            })
+
+        self.assertEqual(result.goto, workflow.END)
+        self.assertIn("Only a passing code review", result.update["error"])
 
     def test_application_issue_routes_to_code_analysis(self):
         self.assertEqual(route_after_jira_analysis({"issue_scope": "application"}), "code_analysis")

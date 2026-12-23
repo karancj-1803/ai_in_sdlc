@@ -37,6 +37,7 @@ class AgentState(TypedDict, total=False):
     needs_code_change: bool
     code_patch: Optional[Dict[str, Any]]
     review_feedback: Optional[Dict[str, Any]]
+    rework_count: int
     stp_plan: Optional[Dict[str, Any]]
     stp_execution_report: Optional[Dict[str, Any]]
     jira_closure_status: Optional[Dict[str, Any]]

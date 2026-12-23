@@ -623,14 +623,15 @@ export default function App() {
   const handleApproveStep = async (nodeId, modifiedData = null) => {
     if (!ticketId || !nodeId) return;
 
-    const nextNodeId = graphState?.approval_next || pickNextNode(graphState);
+    const isRework = modifiedData?.decision === 'rework';
+    const nextNodeId = isRework ? 'code_development' : (graphState?.approval_next || pickNextNode(graphState));
     const confirmationText = modifiedData?.confirmation || null;
     const jiraIngestionEdits = modifiedData?.jira_ingestion_edits || null;
     const jiraAnalysisEdits = modifiedData?.jira_analysis_edits || null;
     const codeAnalysisGuidance = modifiedData?.code_analysis_guidance || null;
     const codeDevelopmentEdits = modifiedData?.code_development_edits || null;
     const stpNewTestCases = modifiedData?.stp_new_test_cases || null;
-    const normalizedDecision = 'approved';
+    const normalizedDecision = isRework ? 'rework' : 'approved';
     const isFinalClosureApproval = nodeId === 'jira_closure';
 
     // Closing writes to Jira, so the screen only shows it done once the backend says so.
@@ -641,7 +642,7 @@ export default function App() {
         pending_approval: null,
         completed_steps: Array.from(new Set([...(graphState.completed_steps || []), nodeId])),
         next_nodes: graphState?.next_nodes || [],
-        logs: [...(graphState.logs || []), `[${new Date().toLocaleTimeString()}] Approved '${nodeId}' and moved to next step.`]
+        logs: [...(graphState.logs || []), `[${new Date().toLocaleTimeString()}] ${isRework ? 'Requested rework from' : 'Approved'} '${nodeId}' and moved to next step.`]
       }
       : null;
 

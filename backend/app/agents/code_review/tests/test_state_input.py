@@ -1,3 +1,5 @@
+import pytest
+
 from code_review_agent.models import ReviewInput
 from code_review_agent.state_input import build_multi_file_state_review_payload, build_state_review_payload
 
@@ -106,7 +108,17 @@ def test_state_payload_normalizes_upstream_agent_data():
     assert review_input.verification_plan["validation_steps"] == ["Add a large SLAC value"]
 
 
-def test_multi_file_code_patch_creates_one_region_per_file():
+def test_multi_file_code_patch_includes_full_applied_source_for_every_file(tmp_path):
+    full_sources = {
+        "src/pages/Payment.jsx": "const unchangedPaymentHelper = true;\nif (normalizedCoupon === 'SKY20') { applyDiscount(); }\n",
+        "src/pages/ReviewBooking.jsx": "const unchangedBookingHelper = true;\nconst discountPercent = couponCode === 'SKY20' ? 20 : 0;\n",
+        "src/services/bookingService.js": "const unchangedAmountHelper = true;\nthrow new Error('Invalid booking amount');\n",
+    }
+    for file_name, source in full_sources.items():
+        source_file = tmp_path / file_name
+        source_file.parent.mkdir(parents=True, exist_ok=True)
+        source_file.write_text(source, encoding="utf-8")
+
     state = {
         "ticket_id": "BUG-FLTR-202",
         "jira_raw_data": {
@@ -124,6 +136,7 @@ def test_multi_file_code_patch_creates_one_region_per_file():
         },
         "code_analysis_report": {
             "ticket_id": "BUG-FLTR-202",
+            "repo_root": str(tmp_path),
             "problem_summary": "Checkout data is not validated consistently",
             "root_cause": {
                 "status": "confirmed",
@@ -168,15 +181,21 @@ def test_multi_file_code_patch_creates_one_region_per_file():
         "src/pages/ReviewBooking.jsx",
         "src/services/bookingService.js",
     ]
+    assert [region.after_code for region in review_input.changed_regions] == list(full_sources.values())
     assert review_input.patch_applied is True
     assert "validated coupon" in review_input.changed_regions[0].patch
 
 
-def test_root_env_repository_is_first_priority(tmp_path, monkeypatch):
-    env_root = tmp_path / "demo-app"
-    env_root.mkdir()
-    (env_root / "src").mkdir()
-    (env_root / "src" / "App.jsx").write_text("export default function App() { return <main>Env root</main> }\n", encoding="utf-8")
+def test_code_analysis_repository_matches_applied_patch_root(tmp_path, monkeypatch):
+    applied_root = tmp_path / "applied-demo"
+    applied_file = applied_root / "src" / "App.jsx"
+    applied_file.parent.mkdir(parents=True)
+    applied_file.write_text("export default function App() { return <main>Patched source</main> }\n", encoding="utf-8")
+
+    env_root = tmp_path / "other-demo"
+    env_file = env_root / "src" / "App.jsx"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text("export default function App() { return <main>Wrong source</main> }\n", encoding="utf-8")
 
     state_root = tmp_path / "wrong-root"
     monkeypatch.setenv("BASE_ROOT_DIRECTORY", str(env_root))
@@ -186,7 +205,7 @@ def test_root_env_repository_is_first_priority(tmp_path, monkeypatch):
         "repo_root": str(state_root),
         "jira_raw_data": {"Ticket Id": "ENV-1", "Summary": "Verify root"},
         "analysis_report": {},
-        "code_analysis_report": {"repo_root": str(state_root)},
+        "code_analysis_report": {"repo_root": str(applied_root)},
         "code_patch": {
             "patched_files": [{"file_path": "src/App.jsx", "diff": "- old\n+ new"}],
             "patches": [{"file_path": "src/App.jsx", "patch": {"changes": [{"old_code": "old", "new_code": "new"}]}}],
@@ -198,11 +217,12 @@ def test_root_env_repository_is_first_priority(tmp_path, monkeypatch):
     review_input = ReviewInput.model_validate(payload)
 
     assert len(review_input.changed_regions) == 1
-    assert review_input.changed_regions[0].file == str((env_root / "src" / "App.jsx").resolve())
-    assert "Env root" in review_input.changed_regions[0].after_code
+    assert review_input.changed_regions[0].file == "src/App.jsx"
+    assert "Patched source" in review_input.changed_regions[0].after_code
+    assert "Wrong source" not in review_input.changed_regions[0].after_code
 
 
-def test_multi_file_payload_falls_back_to_applied_source_file(tmp_path):
+def test_multi_file_payload_uses_full_applied_source_file(tmp_path):
     source_file = tmp_path / "src" / "App.jsx"
     source_file.parent.mkdir(parents=True)
     source_file.write_text("export default function App() { return <main>Fixed</main> }\n", encoding="utf-8")
@@ -236,6 +256,41 @@ def test_multi_file_payload_falls_back_to_applied_source_file(tmp_path):
 
     assert len(review_input.changed_regions) == 1
     region = review_input.changed_regions[0]
-    assert region.file == str(source_file.resolve())
+    assert region.file == "src/App.jsx"
     assert "Fixed" in region.after_code
     assert "return <main>Fixed</main>" in region.after_code
+
+
+def test_multi_file_payload_does_not_fall_back_to_patch_hunks(tmp_path):
+    state = {
+        "ticket_id": "FULL-SOURCE-1",
+        "repo_root": str(tmp_path),
+        "jira_raw_data": {"Ticket Id": "FULL-SOURCE-1", "Summary": "Review the full patched file"},
+        "code_analysis_report": {"repo_root": str(tmp_path)},
+        "code_patch": {
+            "patch_applied": True,
+            "patched_files": [{"file_path": "src/App.jsx", "diff": "- old\n+ fixed"}],
+            "patches": [{
+                "file_path": "src/App.jsx",
+                "patch": {"changes": [{"old_code": "old", "new_code": "fixed"}]},
+            }],
+        },
+    }
+
+    with pytest.raises(ValueError, match="Full patched source file was not found"):
+        build_multi_file_state_review_payload(state)
+
+
+def test_multi_file_payload_requires_patch_to_be_applied(tmp_path):
+    state = {
+        "ticket_id": "UNAPPLIED-1",
+        "repo_root": str(tmp_path),
+        "code_analysis_report": {"repo_root": str(tmp_path)},
+        "code_patch": {
+            "patch_applied": False,
+            "patched_files": [{"file_path": "src/App.jsx", "diff": "- old\n+ fixed"}],
+        },
+    }
+
+    with pytest.raises(ValueError, match="approved Code Development patch to be applied"):
+        build_multi_file_state_review_payload(state)

@@ -53,6 +53,65 @@ class RejectionTests(unittest.TestCase):
     def test_unrecognized_text_keeps_the_decision(self):
         self.assertEqual(self._resume_value("approved", "looks fine"), "approved")
 
+    def test_failed_review_accepts_rework_and_resumes_graph(self):
+        graph = MagicMock()
+        graph.get_state.return_value.values = {
+            "pending_approval": "code_review",
+            "review_feedback": {"overallResult": "FAIL"},
+        }
+        graph.invoke.return_value = {}
+        with patch.object(main, "graph", graph):
+            response = TestClient(main.app).post(
+                "/api/v1/approve",
+                json={"ticket_id": "DEMO-1", "thread_id": "t", "decision": "rework"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(graph.invoke.call_args.args[0].resume, "rework")
+
+    def test_failed_review_cannot_be_approved(self):
+        graph = MagicMock()
+        graph.get_state.return_value.values = {
+            "pending_approval": "code_review",
+            "review_feedback": {"overallResult": "FAIL"},
+        }
+        with patch.object(main, "graph", graph):
+            response = TestClient(main.app).post(
+                "/api/v1/approve",
+                json={"ticket_id": "DEMO-1", "thread_id": "t", "decision": "approved"},
+            )
+        self.assertEqual(response.status_code, 409)
+        graph.invoke.assert_not_called()
+
+    def test_rework_is_rejected_when_review_did_not_fail(self):
+        graph = MagicMock()
+        graph.get_state.return_value.values = {
+            "pending_approval": "code_review",
+            "review_feedback": {"overallResult": "PASS"},
+        }
+        with patch.object(main, "graph", graph):
+            response = TestClient(main.app).post(
+                "/api/v1/approve",
+                json={"ticket_id": "DEMO-1", "thread_id": "t", "decision": "rework"},
+            )
+        self.assertEqual(response.status_code, 409)
+        graph.invoke.assert_not_called()
+
+    def test_rework_is_rejected_after_attempt_limit_and_run_stays_paused(self):
+        graph = MagicMock()
+        graph.get_state.return_value.values = {
+            "pending_approval": "code_review",
+            "review_feedback": {"overallResult": "FAIL"},
+            "rework_count": main.MAX_REWORK_ATTEMPTS,
+        }
+        graph.invoke.return_value = {}
+        with patch.object(main, "graph", graph):
+            response = TestClient(main.app).post(
+                "/api/v1/approve",
+                json={"ticket_id": "DEMO-1", "thread_id": "t", "decision": "rework"},
+            )
+        self.assertEqual(response.status_code, 409)
+        graph.invoke.assert_not_called()
+
 
 class AllowedOriginTests(unittest.TestCase):
     def _allowed_origin(self, origin):

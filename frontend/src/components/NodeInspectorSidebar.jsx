@@ -25,6 +25,7 @@ const STATUS_CHIP = {
 };
 
 const ARTIFACT_BOX = 'select-text';
+const MAX_REWORK_ATTEMPTS = 3;
 
 // The words the backend accepts as closure confirmation.
 const CLOSURE_WORDS = ['finished', 'done', 'complete', 'completed', 'ok', 'okay'];
@@ -56,9 +57,22 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
   const nodeData = selectedNode?.data || {};
   const completedSteps = graphState?.completed_steps || [];
   const artifactData = graphState?.step_outputs?.[nodeId] || graphState?.[nodeId] || null;
-  const nestedReview = artifactData?.code_review || artifactData?.review_feedback || artifactData?.review_report;
-  const llmUsage = artifactData?.llm_usage || artifactData?.llmUsage || nestedReview?.llmUsage || nestedReview?.llm_usage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
   const isPaused = graphState?.pending_approval === nodeId;
+  const nestedReview = artifactData?.code_review || artifactData?.review_feedback || artifactData?.review_report;
+  const reviewResult = String(
+    artifactData?.overallResult ||
+    artifactData?.overall_result ||
+    nestedReview?.overallResult ||
+    nestedReview?.overall_result ||
+    graphState?.review_feedback?.overallResult ||
+    graphState?.review_feedback?.overall_result ||
+    ''
+  ).toUpperCase();
+  const isFailedCodeReview = nodeId === 'code_review' && isPaused && reviewResult === 'FAIL';
+  const reworkCount = Math.max(0, Number(graphState?.rework_count) || 0);
+  const reworkLimitReached = isFailedCodeReview && reworkCount >= MAX_REWORK_ATTEMPTS;
+  const canApproveCodeReview = nodeId !== 'code_review' || ['PASS', 'PASS_WITH_COMMENTS'].includes(reviewResult);
+  const llmUsage = artifactData?.llm_usage || artifactData?.llmUsage || nestedReview?.llmUsage || nestedReview?.llm_usage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
   const isClosureTerminal = nodeId === 'jira_closure' && completedSteps.includes('jira_closure') && graphState?.current_step === 'completed';
   const isCompleted = (completedSteps.includes(nodeId) && !isPaused) || isClosureTerminal;
   // A step that stops with an error ends the workflow; the error text lives in the state.
@@ -160,6 +174,11 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
           ? { jira_ingestion_edits: jiraIngestionEdits, jira_analysis_edits: jiraAnalysisEdits }
           : null
     );
+  };
+
+  const handleRework = () => {
+    if (!isFailedCodeReview || isSubmitting) return;
+    onApproveStep(nodeId, { decision: 'rework' });
   };
 
   const chip = STATUS_CHIP[status] || STATUS_CHIP.PENDING;
@@ -322,7 +341,26 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
             </>
           )}
 
-          {status === 'PAUSED' && (nodeId !== 'jira_closure' || summaryApproved) && (
+          {isFailedCodeReview && (
+            <div className="space-y-2">
+              <p className="text-xs leading-5 text-fg-muted">
+                {reworkLimitReached
+                  ? `Rework limit reached (${reworkCount}/${MAX_REWORK_ATTEMPTS}). This failed review remains paused.`
+                  : `The review failed. Rework attempts: ${reworkCount}/${MAX_REWORK_ATTEMPTS}. Rework sends the latest review report and patch back to Code Development.`}
+              </p>
+              {!reworkLimitReached && (
+                <button
+                  type="button"
+                  onClick={handleRework}
+                  disabled={isSubmitting}
+                  className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-accent-solid text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">
+                  {isSubmitting ? 'Starting rework…' : 'Rework'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {status === 'PAUSED' && !isFailedCodeReview && canApproveCodeReview && (nodeId !== 'jira_closure' || summaryApproved) && (
             <>
               {nodeId === 'jira_closure' && (
                 <div className="space-y-2">
@@ -368,6 +406,12 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onGoHom
                 {nodeId === 'jira_closure' ? (isSubmitting ? 'Posting to Jira…' : 'Post to Jira and finish') : 'Approve and continue'}
               </button>
             </>
+          )}
+
+          {status === 'PAUSED' && nodeId === 'code_review' && !isFailedCodeReview && !canApproveCodeReview && (
+            <p role="alert" className="text-xs leading-5 text-danger">
+              This review is not a pass or a reported failure, so it cannot be approved or sent for rework.
+            </p>
           )}
 
           {nodeId === 'jira_closure' && status === 'COMPLETED' && (

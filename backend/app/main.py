@@ -13,7 +13,7 @@ from uuid import uuid4
 from datetime import datetime
 
 from app.graph.state import AgentState
-from app.graph.workflow import build_sdlc_graph, normalize_human_decision
+from app.graph.workflow import MAX_REWORK_ATTEMPTS, build_sdlc_graph, normalize_human_decision
 from app.utils import configure_terminal_logging, reset_ticket_log_file
 from app.env_config import env_path, env_str
 from app.workbook_preview import read_workbook
@@ -199,7 +199,7 @@ async def preview_stp_output(filename: str):
 class ApproveWorkflowRequest(BaseModel):
     ticket_id: str
     thread_id: str | None = None
-    decision: Literal["approved", "approve", "rejected", "reject"]
+    decision: Literal["approved", "approve", "rejected", "reject", "rework"]
     approval_text: str | None = None
     jira_ingestion_edits: Dict[str, object] | None = None
     jira_analysis_edits: Dict[str, object] | None = None
@@ -360,8 +360,15 @@ def get_workflow_run(thread_id: str):
 @app.post("/api/v1/approve")
 def approve_workflow(req: ApproveWorkflowRequest):
     # A rejection in either field wins: free text must never turn it into an approval.
-    decisions = (normalize_human_decision(req.decision), normalize_human_decision(req.approval_text))
-    normalized_decision = "rejected" if "rejected" in decisions else "approved"
+    requested_decision = normalize_human_decision(req.decision)
+    approval_text_decision = normalize_human_decision(req.approval_text)
+    decisions = (requested_decision, approval_text_decision)
+    if "rejected" in decisions:
+        normalized_decision = "rejected"
+    elif requested_decision == "rework":
+        normalized_decision = "rework"
+    else:
+        normalized_decision = "approved"
 
     thread_id = req.thread_id or req.ticket_id
     config = {
@@ -375,6 +382,24 @@ def approve_workflow(req: ApproveWorkflowRequest):
     current_state = graph.get_state(config)
     current_values = current_state.values or {}
     pending = current_values.get("pending_approval")
+
+    if pending == "code_review":
+        review_feedback = current_values.get("review_feedback")
+        review_feedback = review_feedback if isinstance(review_feedback, dict) else {}
+        review_result = str(
+            review_feedback.get("overallResult") or review_feedback.get("overall_result") or ""
+        ).strip().upper()
+        if normalized_decision == "rework" and review_result != "FAIL":
+            raise HTTPException(status_code=409, detail="Rework is only available after a failed code review.")
+        if normalized_decision == "rework" and int(current_values.get("rework_count") or 0) >= MAX_REWORK_ATTEMPTS:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Maximum rework attempts ({MAX_REWORK_ATTEMPTS}) reached.",
+            )
+        if normalized_decision == "approved" and review_result not in {"PASS", "PASS_WITH_COMMENTS"}:
+            raise HTTPException(status_code=409, detail="Only a passing code review can be approved.")
+        if normalized_decision == "rework" and req.approval_text and normalize_human_decision(req.approval_text) == "approved":
+            raise HTTPException(status_code=409, detail="A rework request cannot also approve the review.")
 
     # Edits only count on an approval, and only for the step that is waiting.
     try:
