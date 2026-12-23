@@ -112,7 +112,7 @@ const INITIAL_NODES = [
       label: 'Jira Closure Agent',
       icon: 'check-circle',
       status: 'PENDING',
-      subtitle: 'Update status & deploy to UAT',
+      subtitle: 'Update status',
       secondaryTargetHandleId: 'right-target',
       secondaryTargetHandlePosition: 'right'
     }
@@ -205,17 +205,20 @@ const getWorkflowNodeStatus = (nodeId, state = {}) => {
   const issueScope = state?.issue_scope ?? null;
   const needsCodeChange = state?.needs_code_change;
 
+  // A step that stops with an error in the state (and no result to approve) has failed;
+  // code development additionally counts as failed only while it has produced no patch.
+  if (currentStep === nodeId && state?.error && (nodeId !== 'code_development' || !state?.code_patch)) return 'FAILED';
   if (pendingApproval === nodeId) return 'PAUSED';
+  if (currentStep === nodeId) {
+    // A rerun can leave the step in completed_steps from its earlier execution.
+    return 'RUNNING';
+  }
   if (completed.has(nodeId)) {
     if ((nodeId === 'code_development' || nodeId === 'code_review') && needsCodeChange === false) {
       return 'SKIPPED';
     }
     return 'COMPLETED';
   }
-  // A step that stops with an error in the state (and no result to approve) has failed;
-  // code development additionally counts as failed only while it has produced no patch.
-  if (currentStep === nodeId && state?.error && (nodeId !== 'code_development' || !state?.code_patch)) return 'FAILED';
-  if (currentStep === nodeId) return 'RUNNING';
 
   if (nodeId === 'jira_ingestion') return 'PENDING';
   if (nodeId === 'jira_analysis') return completed.has('jira_ingestion') ? 'PENDING' : 'DISABLED';
@@ -423,6 +426,11 @@ export default function App() {
         message: 'The step could not be advanced. The screen has been re-synced with the backend, so you can review and approve again.',
         dismissible: true
       },
+      rerun: {
+        title: 'Could not rerun agent',
+        message: 'The agent could not be rerun. The screen has been re-synced with the backend, so you can review the current output again.',
+        dismissible: true
+      },
       resume: {
         title: 'Could not reopen this run',
         message: 'The run could not be loaded.'
@@ -449,6 +457,7 @@ export default function App() {
       current_step: closureDone ? 'completed' : (data.current_step || null),
       next_nodes: closureDone ? [] : (data.next_nodes || []),
       pending_approval: closureDone ? null : (data.pending_approval || null),
+      pending_retry: closureDone ? null : (data.pending_retry || null),
       approval_next: closureDone ? null : (data.approval_next || null)
     };
     setTicketId(finalized.ticket_id || '');
@@ -513,6 +522,7 @@ export default function App() {
     const startState = {
       ticket_id: cleanTicketId,
       hitl_mode: selectedHitlMode,
+      run_started_at: new Date().toISOString(),
       current_step: startNode,
       completed_steps: [],
       next_nodes: [startNode],
@@ -776,6 +786,65 @@ export default function App() {
     }
   };
 
+  const handleRerunStep = async (nodeId, rerunReason = null) => {
+    const canRerun = graphState?.pending_approval === nodeId || graphState?.pending_retry === nodeId;
+    if (!ticketId || !nodeId || !canRerun || isWorkflowRunning) return false;
+
+    const runningState = {
+      ...graphState,
+      current_step: nodeId,
+      rerunning_step: nodeId,
+      pending_approval: null,
+      pending_retry: null,
+      next_nodes: [nodeId],
+      error: null
+    };
+    setGraphState(runningState);
+    syncNodesWithState(runningState, [nodeId]);
+    setSelectedNode(INITIAL_NODES.find((node) => node.id === nodeId) || null);
+    setCurrentRunningNode(nodeId);
+    setIsWorkflowRunning(true);
+
+    try {
+      const currentThreadId = threadId || ticketId;
+      const res = await fetch(`${API_BASE_URL}/api/v1/rerun`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ticket_id: ticketId,
+          thread_id: currentThreadId,
+          rerun_reason: rerunReason
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.detail || 'Failed to rerun agent');
+
+      applyRunState(data);
+      return true;
+    } catch (err) {
+      console.error('Failed to rerun agent:', err);
+      showFriendlyError('rerun', describeError(err));
+      const runId = threadId || ticketId;
+      if (runId) {
+        try {
+          applyRunState(await fetchRun(runId));
+        } catch (resyncErr) {
+          console.error('Could not re-sync the run after rerun:', resyncErr);
+        }
+      }
+      return false;
+    } finally {
+      setGraphState((prevState) => (
+        prevState?.rerunning_step === nodeId
+          ? { ...prevState, rerunning_step: null }
+          : prevState
+      ));
+      setCurrentRunningNode(null);
+      setIsWorkflowRunning(false);
+    }
+  };
+
   const handleNodeClick = (event, node) => {
     setSelectedNode(node);
   };
@@ -825,6 +894,8 @@ export default function App() {
           onRestart={() => requestLeave('restart')}
           onResetToLanding={() => requestLeave('reset')}
           isWorkflowRunning={isWorkflowRunning}
+          currentRunningNode={currentRunningNode}
+          runMetrics={graphState}
           currentStep={graphState?.current_step}
           completedCount={completedCount}
           totalSteps={INITIAL_NODES.length}
@@ -882,6 +953,7 @@ export default function App() {
             selectedNode={selectedNode}
             graphState={graphState}
             onApproveStep={handleApproveStep}
+            onRerunStep={handleRerunStep}
             isSubmitting={isWorkflowRunning}
             onGoHome={clearWorkflowState}
             onClose={() => {

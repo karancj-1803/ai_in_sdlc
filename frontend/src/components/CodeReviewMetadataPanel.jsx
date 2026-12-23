@@ -176,23 +176,6 @@ export default function CodeReviewMetadataPanel({ data }) {
         ) : <p className="text-xs text-fg-subtle">No changed-file results reported.</p>}
       </Card>
 
-      <Card title="LLM semantic analysis">
-        <FieldGrid cols={2}>
-          <Field label="Executed">{llmAnalysis.executed === true ? 'Yes' : llmAnalysis.executed === false ? 'No' : 'Unknown'}</Field>
-          <Field label="Provider">{llmAnalysis.provider || llmUsage.provider || '—'}</Field>
-          <Field label="Model">{llmAnalysis.model || llmUsage.model || '—'}</Field>
-          <Field label="Confidence">{typeof llmAnalysis.confidence === 'number' ? `${llmAnalysis.confidence}%` : '—'}</Field>
-        </FieldGrid>
-        {llmAnalysis.summary && <div className="mt-3"><Detail label="Summary" value={llmAnalysis.summary} /></div>}
-        {normalizeList(llmAnalysis.reasoning).length > 0 && <div className="mt-3"><Detail label="Reasoning" value={normalizeList(llmAnalysis.reasoning)} /></div>}
-        <div className="mt-3">
-          <div className="mb-2 text-xs font-semibold text-fg-muted">Semantic findings</div>
-          {llmFindings.length > 0 ? llmFindings.map((finding, index) => (
-            <FindingItem key={index} finding={finding} index={index} />
-          )) : <p className="text-xs text-fg-subtle">No LLM semantic findings reported.</p>}
-        </div>
-      </Card>
-
       {providerError && (
         <Card title="Provider / review error">
           <Detail label="Message" value={providerError} />

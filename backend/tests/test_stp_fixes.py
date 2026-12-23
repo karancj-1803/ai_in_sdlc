@@ -385,8 +385,9 @@ class UnavailableModelTests(unittest.TestCase):
         result = prep.run_stp_preparation(state)
         self.assertIn("high demand", result["error"])
         self.assertIsNone(result["stp_plan"])
-        self.assertEqual(result["pending_approval"], "stp_preparation")
-        self.assertEqual(result["approval_next"], "stp_preparation")
+        self.assertIsNone(result["pending_approval"])
+        self.assertEqual(result["pending_retry"], "stp_preparation")
+        self.assertIsNone(result["approval_next"])
         self.assertEqual(result["completed_steps"], [])
 
 

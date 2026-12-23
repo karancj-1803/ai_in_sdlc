@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+from app.env_config import PROJECT_ROOT, env_path
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
@@ -22,12 +23,13 @@ COLLECTION_NAME = "help_portal_knowledge_with_url"
 
 VECTOR_SIZE = 384
 
-load_dotenv()
+load_dotenv(PROJECT_ROOT / ".env")
 
-EMBEDDINGS_FILE = (
-    os.getenv("HELP_PORTAL_EMBEDDINGS_FILE", "").strip()
-    or str(Path(__file__).resolve().parent / "output" / "embedding_points.json")
+EMBEDDINGS_FILE = env_path(
+    "HELP_PORTAL_EMBEDDINGS_FILE",
+    Path(__file__).resolve().parent / "output" / "embedding_points.json",
 )
+QDRANT_PATH = env_path("QDRANT_URL", Path(__file__).resolve().parent / "qdrant_db")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -51,7 +53,7 @@ class QdrantManager:
         )
 
         self.client = QdrantClient(
-            path="./qdrant_db"
+            path=str(QDRANT_PATH)
         )
 
     # -------------------------------------------------

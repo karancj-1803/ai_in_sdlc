@@ -7,14 +7,14 @@ from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from langgraph.types import Command
 from uuid import uuid4
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.graph.state import AgentState
-from app.graph.workflow import MAX_REWORK_ATTEMPTS, build_sdlc_graph, normalize_human_decision
-from app.utils import configure_terminal_logging, reset_ticket_log_file
+from app.graph.workflow import build_sdlc_graph, normalize_human_decision
+from app.utils import configure_terminal_logging, log_agent_file, log_agent_terminal, reset_ticket_log_file
 from app.env_config import env_path, env_str
 from app.workbook_preview import read_workbook
 from app.report_preview import docx_blocks, docx_image
@@ -214,6 +214,12 @@ class ApproveWorkflowRequest(BaseModel):
     jira_closure_notes: str | None = None
 
 
+class RerunWorkflowRequest(BaseModel):
+    ticket_id: str
+    thread_id: str | None = None
+    rerun_reason: str | None = Field(default=None, max_length=2000)
+
+
 def _approval_repo_root(current_values: Dict[str, object]) -> Path:
     report = current_values.get("code_analysis_report")
     report = report if isinstance(report, dict) else {}
@@ -327,10 +333,24 @@ def read_root():
     }
 
 
+def _finalize_run_if_terminal(result, config):
+    snapshot = graph.get_state(config)
+    if snapshot.next or result.get("run_finished_at"):
+        return result
+
+    finished_at = datetime.now(timezone.utc).isoformat()
+    graph.update_state(config, {"run_finished_at": finished_at})
+    result["run_finished_at"] = finished_at
+    return result
+
+
 @app.get("/api/v1/{ticket_id}")
 def run_agentic_workflow(ticket_id: str):
     reset_ticket_log_file(ticket_id)
-    state = {"ticket_id": ticket_id}
+    state = {
+        "ticket_id": ticket_id,
+        "run_started_at": datetime.now(timezone.utc).isoformat(),
+    }
     thread_id = str(uuid4())
     config = {
         "configurable": {
@@ -338,6 +358,7 @@ def run_agentic_workflow(ticket_id: str):
         }
     }
     result = graph.invoke(state, config=config)
+    result = _finalize_run_if_terminal(result, config)
     result["thread_id"] = thread_id
     result["ticket_id"] = ticket_id
     return result
@@ -382,24 +403,10 @@ def approve_workflow(req: ApproveWorkflowRequest):
     current_state = graph.get_state(config)
     current_values = current_state.values or {}
     pending = current_values.get("pending_approval")
+    pending_retry = current_values.get("pending_retry")
 
-    if pending == "code_review":
-        review_feedback = current_values.get("review_feedback")
-        review_feedback = review_feedback if isinstance(review_feedback, dict) else {}
-        review_result = str(
-            review_feedback.get("overallResult") or review_feedback.get("overall_result") or ""
-        ).strip().upper()
-        if normalized_decision == "rework" and review_result != "FAIL":
-            raise HTTPException(status_code=409, detail="Rework is only available after a failed code review.")
-        if normalized_decision == "rework" and int(current_values.get("rework_count") or 0) >= MAX_REWORK_ATTEMPTS:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Maximum rework attempts ({MAX_REWORK_ATTEMPTS}) reached.",
-            )
-        if normalized_decision == "approved" and review_result not in {"PASS", "PASS_WITH_COMMENTS"}:
-            raise HTTPException(status_code=409, detail="Only a passing code review can be approved.")
-        if normalized_decision == "rework" and req.approval_text and normalize_human_decision(req.approval_text) == "approved":
-            raise HTTPException(status_code=409, detail="A rework request cannot also approve the review.")
+    if pending_retry and normalized_decision == "approved":
+        raise HTTPException(status_code=409, detail="This step failed; retry it instead of approving its output.")
 
     # Edits only count on an approval, and only for the step that is waiting.
     try:
@@ -441,9 +448,13 @@ def approve_workflow(req: ApproveWorkflowRequest):
         update_payload["step_outputs"] = {**dict(current_values.get("step_outputs") or {}), "jira_closure": closure}
     if req.jira_ingestion_edits:
         current_state = graph.get_state(config)
-        existing_raw_data = dict((current_state.values or {}).get("jira_raw_data") or {})
+        existing_values = current_state.values or {}
+        existing_raw_data = dict(existing_values.get("jira_raw_data") or {})
         merged_raw_data = {**existing_raw_data, **req.jira_ingestion_edits}
         update_payload["jira_raw_data"] = merged_raw_data
+        step_outputs = dict(existing_values.get("step_outputs") or {})
+        step_outputs["jira_ingestion"] = merged_raw_data
+        update_payload["step_outputs"] = step_outputs
 
     if req.jira_analysis_edits:
         current_state = graph.get_state(config)
@@ -497,6 +508,47 @@ def approve_workflow(req: ApproveWorkflowRequest):
 
     command = Command(resume=normalized_decision, update=update_payload) if update_payload else Command(resume=normalized_decision)
     result = graph.invoke(command, config=config)
+    result = _finalize_run_if_terminal(result, config)
+    result["thread_id"] = thread_id
+    result["ticket_id"] = req.ticket_id
+    return result
+
+
+@app.post("/api/v1/rerun")
+def rerun_workflow_step(req: RerunWorkflowRequest):
+    thread_id = req.thread_id or req.ticket_id
+    config = {"configurable": {"thread_id": thread_id}}
+    current_state = graph.get_state(config)
+    current_values = current_state.values or {}
+    pending = current_values.get("pending_retry") or current_values.get("pending_approval")
+
+    if not current_values:
+        raise HTTPException(status_code=404, detail="This run is no longer available.")
+    if current_values.get("ticket_id") != req.ticket_id:
+        raise HTTPException(status_code=409, detail="This run belongs to a different ticket.")
+    if pending not in WORKFLOW_ORDER or current_state.next != ("human_approval",):
+        raise HTTPException(status_code=409, detail="Only the agent currently awaiting approval can be rerun.")
+
+    previous_output = (current_values.get("step_outputs") or {}).get(pending)
+    if previous_output is None:
+        raise HTTPException(status_code=409, detail="The pending agent has no output to rerun.")
+
+    reason = (req.rerun_reason or "").strip()
+    log_agent_terminal(pending, "rerun", req.ticket_id)
+    log_agent_file(pending, "rerun_requested", req.ticket_id, input_data={"reason": reason})
+
+    result = graph.invoke(
+        Command(
+            resume="rerun",
+            update={
+                "rerun_agent": pending,
+                "rerun_feedback": reason,
+                "rerun_previous_output": previous_output,
+            },
+        ),
+        config=config,
+    )
+    result = _finalize_run_if_terminal(result, config)
     result["thread_id"] = thread_id
     result["ticket_id"] = req.ticket_id
     return result

@@ -1,7 +1,9 @@
 import React from 'react';
-import { RotateCw, ArrowLeft, Pause, AlertTriangle } from 'lucide-react';
+import { useState } from 'react';
+import { RotateCw, ArrowLeft, Pause, AlertTriangle, Activity } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
 import CopyButton from './CopyButton';
+import RunMetricsDialog from './RunMetricsDialog';
 
 const HeaderBar = ({
   ticketId,
@@ -14,9 +16,12 @@ const HeaderBar = ({
   onSelectAwaiting,
   failedLabel = null,
   onSelectFailed,
+  runMetrics,
+  currentRunningNode,
   theme,
   setTheme
 }) => {
+  const [metricsOpen, setMetricsOpen] = useState(false);
   const approveName = awaitingLabel ? awaitingLabel.replace(/ Agent$/, '') : null;
   const failedName = failedLabel ? failedLabel.replace(/ Agent$/, '') : null;
   const failedChip = failedName && (
@@ -79,6 +84,17 @@ const HeaderBar = ({
 
         <button
           type="button"
+          onClick={() => setMetricsOpen(true)}
+          aria-label="Open run metrics"
+          title="View LLM usage and run time"
+          className="inline-flex h-9 items-center gap-2 rounded-full border border-line-strong bg-surface px-3 text-sm font-semibold text-fg transition-colors hover:bg-surface-2"
+        >
+          <Activity size={15} aria-hidden="true" />
+          <span className="hidden sm:inline">Metrics</span>
+        </button>
+
+        <button
+          type="button"
           onClick={onRestart}
           disabled={isWorkflowRunning}
           title="Start this ticket again from the first step"
@@ -114,6 +130,13 @@ const HeaderBar = ({
         </button>
       )}
     </div>
+    <RunMetricsDialog
+      isOpen={metricsOpen}
+      runMetrics={runMetrics}
+      isWorkflowRunning={isWorkflowRunning}
+      currentRunningNode={currentRunningNode}
+      onClose={() => setMetricsOpen(false)}
+    />
     </>
   );
 };

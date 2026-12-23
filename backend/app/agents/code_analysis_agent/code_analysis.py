@@ -18,6 +18,8 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.env_config import env_path
+
 from .agent import investigate
 from .artifact_manager import ensure_artifacts
 from .llm import get_provider
@@ -26,6 +28,7 @@ from app.utils import normalize_llm_usage
 
 try:  # inside the real project
     from app.graph.state import AgentState  # type: ignore
+    from app.agents.rerun_context import rerun_prompt_context  # type: ignore
 except Exception:  # standalone / tests
     AgentState = dict  # type: ignore
 
@@ -194,9 +197,8 @@ def _project_name(workspace_root: Path) -> str:
 
 
 def _artifact_folder(state: Optional[Dict[str, Any]] = None) -> Path:
-    configured = (os.getenv("CODE_ANALYSIS_ARTIFACTS_FOLDER") or "").strip()
     project_name = _project_name(_workspace_root(state))
-    root = Path(configured) if configured else DEFAULT_ARTIFACTS_ROOT
+    root = env_path("CODE_ANALYSIS_ARTIFACTS_FOLDER", DEFAULT_ARTIFACTS_ROOT)
     # Always a per-project subfolder: the indexer replaces its whole output folder.
     return (root / f"{project_name}_artifacts").resolve()
 
@@ -380,6 +382,9 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
     )
     jira_context = _format_jira_analysis_context(analysis)
     extra = "\n".join(part for part in (jira_context, _ticket_activity(jira)) if part)
+    rerun_context = rerun_prompt_context(state, "code_analysis")
+    if rerun_context:
+        extra = "\n".join(part for part in (extra, rerun_context) if part)
     provider = get_provider()
 
     try:

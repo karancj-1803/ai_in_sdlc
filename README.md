@@ -223,6 +223,8 @@ PROJECT_NAME=your-project-name
 BASE_ROOT_DIRECTORY=C:\path\to\jira-agent-main\demo_application
 ```
 
+`CODE_ANALYSIS_ARTIFACTS_FOLDER`, `EMBEDDING_MODEL_URL`, and `QDRANT_URL` may be relative to the application repository root. The application resolves these paths from that root, regardless of the current working directory. Code-analysis artifacts are stored in a project-specific subfolder under the configured artifacts directory.
+
 Generated patch backups are stored below the configured repository root.
 
 ### 5. Configure optional help-portal RAG features
@@ -234,12 +236,14 @@ HELP_PORTAL_BASE_URL=https://help.example.internal
 DETAIL_PAGE_URL=https://help.example.internal/detail-page
 HELP_PORTAL_USERNAME=your-username
 HELP_PORTAL_PASSWORD=your-password
-EMBEDDING_MODEL_URL=sentence-transformers/all-MiniLM-L6-v2
-QDRANT_URL=
+EMBEDDING_MODEL_URL=backend/app/help_portal/model/all-MiniLM-L6-v2
+QDRANT_URL=backend/app/help_portal/qdrant_db
 QDRANT_COLLECTION_NAME=help_portal_knowledge_with_url
 ```
 
-An empty or local Qdrant configuration may require a locally running Qdrant instance. Download browser binaries when Playwright is used:
+The model directory and Qdrant database are local data and are not included in Git. On a new checkout, install/copy the model files into the configured model directory and populate the Qdrant database before using RAG; relative paths locate these files but do not transfer or create their contents. You can use a Sentence Transformers model ID instead of a local model directory if the environment can download it.
+
+Download browser binaries when Playwright is used:
 
 ```powershell
 cd backend

@@ -128,13 +128,17 @@ def test_model_failure_falls_back_to_report_text(self):
 - Produces: `class JiraPublishError(RuntimeError)`
 - Produces: `publish_closure(ticket_id: str, comment: str, run_ref: str, target_status: str | None, session=requests) -> Dict[str, Any]` returning `{"comment": str, "status": str}` (the posted text and the ticket's status afterwards)
 
-**Calls, all under `{JIRA_DOMAIN}/rest/api/2/issue/{ticket_id}` with `timeout=30`:**
+**Calls use `{JIRA_DOMAIN}/rest/api/2` with `timeout=30`:**
 
-1. `GET /comment?orderBy=-created&maxResults=50`. If a body contains `Run: {run_ref}`, do not post again.
-2. `POST /comment` with `{"body": comment + "\nRun: " + run_ref}`. Success is 201.
-3. `GET ?fields=status`. If `target_status` is `None` or already the current status (case-insensitive), stop here.
-4. `GET /transitions`. Pick the one whose `to.name`, else `name`, equals `target_status` (case-insensitive).
-5. `POST /transitions` with `{"transition": {"id": ...}}`. Success is 204.
+1. `GET /issue/{ticket_id}/comment?orderBy=-created&maxResults=50`. Find a retry by its comment property
+   `ai-in-sdlc.run-ref`, whose value stores `run_ref`.
+2. `POST /issue/{ticket_id}/comment` with `{"body": comment}`. The run reference is not included in the visible text.
+3. `PUT /comment/{comment_id}/properties/ai-in-sdlc.run-ref` with `{"key": "ai-in-sdlc.run-ref", "value": {"run_ref": run_ref}}`.
+   If a prior attempt posted the exact comment but did not save its property, attach the metadata to that comment
+   rather than posting a duplicate. Existing legacy comments with a `Run:` footer are updated without the footer.
+4. `GET /issue/{ticket_id}?fields=status`. If `target_status` is `None` or already the current status (case-insensitive), stop here.
+5. `GET /issue/{ticket_id}/transitions`. Pick the one whose `to.name`, else `name`, equals `target_status` (case-insensitive).
+6. `POST /issue/{ticket_id}/transitions` with `{"transition": {"id": ...}}`. Success is 204.
 
 **Errors:** any other status code or `requests.RequestException` raises `JiraPublishError` with the step and code,
 never the token. No matching transition raises:
@@ -145,10 +149,10 @@ never the token. No matching transition raises:
 ```python
 def test_posts_comment_then_moves_to_fixed(self):
     result = publish_closure("T-1", "Problem: P", "abc12345", "Fixed", session=fake)
-    self.assertEqual(result, {"comment": "Problem: P\nRun: abc12345", "status": "Fixed"})
+    self.assertEqual(result, {"comment": "Problem: P", "status": "Fixed"})
     self.assertEqual(fake.posted_transition_id, "41")
 
-def test_retry_does_not_post_twice(self):        # fake already holds a "Run: abc12345" comment
+def test_retry_does_not_post_twice(self):        # fake comment has the matching retry property
     self.assertEqual(fake.comment_posts, 0)
 
 def test_already_fixed_skips_transition(self):

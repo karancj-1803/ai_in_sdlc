@@ -17,6 +17,7 @@ from app.agents.code_analysis_agent.language_registry import detect_language
 from app.agents.code_checks import structure_warnings
 from app.agents.ticket_markers import ticket_markers
 from app.graph.state import AgentState
+from app.agents.rerun_context import rerun_prompt_context
 from app.utils import normalize_llm_usage
 from app.env_config import env_int
 
@@ -1481,4 +1482,14 @@ class CodingAgent:
 
 def run_code_development(state: AgentState) -> Dict[str, Any]:
     agent = CodingAgent()
-    return agent.execute(state)
+    rerun_context = rerun_prompt_context(state, "code_development")
+    if not rerun_context:
+        return agent.execute(state)
+
+    rerun_state = dict(state)
+    report = dict(rerun_state.get("code_analysis_report") or {})
+    report["user_guidance"] = "\n\n".join(
+        part for part in (str(report.get("user_guidance") or "").strip(), rerun_context) if part
+    )
+    rerun_state["code_analysis_report"] = report
+    return agent.execute(rerun_state)

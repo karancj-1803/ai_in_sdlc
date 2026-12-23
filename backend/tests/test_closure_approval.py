@@ -32,7 +32,7 @@ def request(**overrides):
 class ClosureApprovalTests(unittest.TestCase):
     def test_approval_publishes_and_records_it(self):
         graph = waiting_run()
-        published = {"comment": COMMENT + "\nRun: abcdef12", "status": "Fixed"}
+        published = {"comment": COMMENT, "status": "Fixed"}
         with patch.object(main, "graph", graph), \
                 patch.object(main, "publish_closure", return_value=published) as publish:
             main.approve_workflow(request(jira_closure_notes="Check the export page too\n\n- Restart needed"))

@@ -14,6 +14,7 @@ from google import genai
 from openpyxl import Workbook, load_workbook
 
 from app.graph.state import AgentState
+from app.agents.rerun_context import rerun_prompt_context
 from app.utils import log_agent_file, log_agent_terminal, normalize_llm_usage
 from app.agents.llm_retry import call_with_retry, is_transient_llm_error
 from app.agents.stp_placeholders import unknown_placeholders
@@ -279,8 +280,12 @@ def _build_requirement_from_state(state: AgentState) -> str:
     return "\n".join(requirement_lines)
 
 
-def _generate_stp_plan(requirement: str) -> dict[str, Any]:
-    generated = generate_stp_data(requirement, with_usage=True)
+def _generate_stp_plan(requirement: str, rerun_context: str = "") -> dict[str, Any]:
+    generated = (
+        generate_stp_data(requirement, with_usage=True, rerun_context=rerun_context)
+        if rerun_context
+        else generate_stp_data(requirement, with_usage=True)
+    )
     if isinstance(generated, tuple):
         data, usage = generated
     else:
@@ -399,7 +404,7 @@ def validate_stp_data(data: Any) -> dict[str, Any]:
     return data
 
 
-def generate_stp_data(requirement: str, with_usage: bool = False):    
+def generate_stp_data(requirement: str, with_usage: bool = False, rerun_context: str = ""):
     model = _stp_model()
     live_outline = live_outline_section()
     prompt = f"""
@@ -521,6 +526,7 @@ The JSON must have exactly this structure:
 {live_outline}
 REQUIREMENT:
 {requirement}
+{rerun_context}
 """
 
     max_validation_retries = _get_retry_setting("STP_LLM_MAX_VALIDATION_RETRIES", 3)
@@ -821,7 +827,7 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
     )
 
     try:
-        stp_plan = _generate_stp_plan(requirement)
+        stp_plan = _generate_stp_plan(requirement, rerun_prompt_context(state, "stp_preparation"))
         output_path = generate_workbook(
             requirement=requirement,
             output_path=_ticket_output_path(ticket_id),
@@ -841,15 +847,11 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
                 f"[{timestamp}] [STP Preparation Agent] STP workbook generated successfully at {output_path}.",
             ]
         )
-        log_agent_terminal("stp_preparation", "complete", ticket_id)
+        log_agent_terminal("stp_preparation", "drafted", ticket_id)
         log_agent_file(
             "stp_preparation",
             "final_result",
             ticket_id,
-            output_data={
-                "stp_plan": stp_plan,
-                "output_path": str(output_path),
-            },
         )
 
         return {
@@ -859,6 +861,7 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
             "completed_steps": ["stp_preparation"],
             "step_outputs": {"stp_preparation": stp_plan},
             "pending_approval": "stp_preparation",
+            "pending_retry": None,
             "approval_next": "stp_execution",
             "llm_usage": stp_plan.get("llm_usage") or normalize_llm_usage(provider="gemini", model=_stp_model()),
             "error": None,
@@ -868,14 +871,11 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
         new_logs.extend(
             [
                 f"[{timestamp}] [STP Preparation Agent] Error: {error_message}",
-                f"[{timestamp}] [STP Preparation Agent] Approve to retry STP preparation, or reject to stop.",
+                f"[{timestamp}] [STP Preparation Agent] Retry STP preparation after resolving the reported issue.",
             ]
         )
-        log_agent_terminal("stp_preparation", "error", ticket_id, error=error_message)
-        log_agent_file("stp_preparation", "error", ticket_id, error=error_message)
 
-        # Return an error state instead of raising, so the run is not killed by a temporary
-        # provider problem. Approving sends the workflow back here; rejecting ends it.
+        # Keep the graph at its retry gate, but never treat a failed result as approvable output.
         failed_output = {"ticket_id": ticket_id, "error": error_message, "test_cases": []}
         return {
             "stp_plan": None,
@@ -883,8 +883,9 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
             "current_step": "stp_preparation",
             "completed_steps": [],
             "step_outputs": {"stp_preparation": failed_output},
-            "pending_approval": "stp_preparation",
-            "approval_next": "stp_preparation",
+            "pending_approval": None,
+            "pending_retry": "stp_preparation",
+            "approval_next": None,
             "error": error_message,
         }
 

@@ -8,6 +8,7 @@ import requests
 from app.agents.jira_ingestion import build_jira_auth, get_jira_auth_mode
 
 TIMEOUT = 30
+RUN_REF_PROPERTY = "ai-in-sdlc.run-ref"
 
 
 class JiraPublishError(RuntimeError):
@@ -16,7 +17,7 @@ class JiraPublishError(RuntimeError):
 
 def publish_closure(ticket_id: str, comment: str, run_ref: str, target_status: str | None,
                     session: Any = requests) -> Dict[str, Any]:
-    """Post one comment per run (updating it on a retry), then move the ticket to target_status.
+    """Post one comment per run and track it in Jira metadata, then move the ticket.
 
     A target_status of None leaves the status as it is.
     """
@@ -28,15 +29,19 @@ def publish_closure(ticket_id: str, comment: str, run_ref: str, target_status: s
                                         get_jira_auth_mode())
     except ValueError as exc:
         raise JiraPublishError(str(exc)) from exc
-    issue_url = f"{domain}/rest/api/2/issue/{quote(ticket_id, safe='')}"
+    api_url = f"{domain}/rest/api/2"
+    issue_url = f"{api_url}/issue/{quote(ticket_id, safe='')}"
+    comment_url = f"{api_url}/comment"
 
-    def call(step: str, method: str, path: str, expected: int, **kwargs: Any) -> Any:
+    def call(step: str, method: str, path: str, expected: int | tuple[int, ...],
+             base_url: str | None = None, **kwargs: Any) -> Any:
         try:
-            response = getattr(session, method)(issue_url + path, auth=auth, headers=headers,
+            response = getattr(session, method)((base_url or issue_url) + path, auth=auth, headers=headers,
                                                 timeout=TIMEOUT, **kwargs)
         except requests.RequestException as exc:
             raise JiraPublishError(f"Could not reach Jira while {step} ({type(exc).__name__}).") from exc
-        if response.status_code != expected:
+        expected_statuses = (expected,) if isinstance(expected, int) else expected
+        if response.status_code not in expected_statuses:
             raise JiraPublishError(f"Jira refused while {step} (HTTP {response.status_code}).")
         return response
 
@@ -47,17 +52,95 @@ def publish_closure(ticket_id: str, comment: str, run_ref: str, target_status: s
         except ValueError as exc:  # a sign-in or proxy page answered instead of Jira
             raise JiraPublishError(f"Jira sent an unreadable reply while {step}.") from exc
 
-    marker = f"Run: {run_ref}"
-    body = f"{comment}\n{marker}"
+    body = comment
     recent = read("reading comments", "/comment",
                   params={"orderBy": "-created", "maxResults": 50}).get("comments") or []
-    posted = next((item for item in recent if marker in str(item.get("body"))), None)
+
+    def comment_run_ref(item: Dict[str, Any]) -> str | None:
+        properties = item.get("properties")
+        if isinstance(properties, list):
+            entry = next((prop for prop in properties
+                          if isinstance(prop, dict) and prop.get("key") == RUN_REF_PROPERTY), None)
+            if entry is not None:
+                value = entry.get("value")
+                return str(value.get("run_ref")) if isinstance(value, dict) and value.get("run_ref") else (
+                    str(value) if value is not None else None
+                )
+            return None
+        if isinstance(properties, dict):
+            value = properties.get(RUN_REF_PROPERTY)
+            if isinstance(value, dict):
+                value = value.get("run_ref")
+            return str(value) if value is not None else None
+
+        comment_id = quote(str(item.get("id") or ""), safe="")
+        if not comment_id:
+            return None
+        response = call(
+            "reading comment retry metadata",
+            "get",
+            f"/{comment_id}/properties/{quote(RUN_REF_PROPERTY, safe='')}",
+            (200, 404),
+            base_url=comment_url,
+        )
+        if response.status_code == 404:
+            return None
+        try:
+            metadata = response.json()
+        except ValueError as exc:
+            raise JiraPublishError("Jira sent unreadable comment retry metadata.") from exc
+        if not isinstance(metadata, dict):
+            raise JiraPublishError("Jira sent unreadable comment retry metadata.")
+        value = metadata.get("value")
+        if isinstance(value, dict):
+            value = value.get("run_ref")
+        return str(value) if value is not None else None
+
+    posted = next(
+        (
+            item for item in recent
+            if isinstance(item, dict)
+            and (
+                comment_run_ref(item) == run_ref
+                or f"Run: {run_ref}" in str(item.get("body") or "")
+            )
+        ),
+        None,
+    )
     if posted is None:
-        call("posting the comment", "post", "/comment", 201, json={"body": body})
-    elif str(posted.get("body")).replace("\r\n", "\n").strip() != body:
+        # Recover if Jira accepted the comment but its response was lost before metadata was saved.
+        posted = next(
+            (
+                item for item in recent
+                if isinstance(item, dict)
+                and str(item.get("body") or "").replace("\r\n", "\n").strip() == body
+                and comment_run_ref(item) is None
+            ),
+            None,
+        )
+    if posted is None:
+        response = call("posting the comment", "post", "/comment", 201, json={"body": body})
+        try:
+            posted = response.json()
+        except ValueError as exc:
+            raise JiraPublishError("Jira posted the comment but did not return its ID for retry tracking.") from exc
+        if not isinstance(posted, dict) or not posted.get("id"):
+            raise JiraPublishError("Jira posted the comment but did not return its ID for retry tracking.")
+    if comment_run_ref(posted) is None:
+        comment_id = quote(str(posted.get("id") or ""), safe="")
+        if comment_id:
+            call(
+                "saving comment retry metadata",
+                "put",
+                f"/{comment_id}/properties/{quote(RUN_REF_PROPERTY, safe='')}",
+                (200, 201),
+                base_url=comment_url,
+                json={"key": RUN_REF_PROPERTY, "value": {"run_ref": run_ref}},
+            )
+    if posted is not None and posted in recent and str(posted.get("body") or "").replace("\r\n", "\n").strip() != body:
         # An earlier attempt posted it and the reviewer has since changed their notes.
-        call("updating the comment", "put", f"/comment/{quote(str(posted.get('id')), safe='')}", 200,
-             json={"body": body})
+        comment_id = quote(str(posted.get("id") or ""), safe="")
+        call("updating the comment", "put", f"/comment/{comment_id}", 200, json={"body": body})
 
     fields = read("reading the status", "", params={"fields": "status"}).get("fields") or {}
     current = str((fields.get("status") or {}).get("name") or "")

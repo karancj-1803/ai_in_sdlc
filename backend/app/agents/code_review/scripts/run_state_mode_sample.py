@@ -82,7 +82,7 @@ SAMPLE_STATE = {
     },
     "code_analysis_report": {
         "ticket_id": "SLAC-BIG-NUMBER-CONVERSION",
-        "repo_root": r"C:\Users\2000207829\Downloads\jira-agent-main\jira-agent-main\backend\app\test_file",
+        "repo_root": str(BACKEND_ROOT / "app" / "test_file"),
         "code_change_required": True,
         "problem_summary": "Large SLAC values cause a numeric conversion overflow",
         "investigation_status": "confirmed",
