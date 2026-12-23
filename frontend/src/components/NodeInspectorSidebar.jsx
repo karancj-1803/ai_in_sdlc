@@ -57,12 +57,16 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerun
 
   const nodeId = selectedNode?.id;
   const nodeData = selectedNode?.data || {};
+  const nodeLabel = typeof nodeData.label === 'string'
+    ? nodeData.label.replace(/ Agent$/, '')
+    : 'workflow step';
   const completedSteps = graphState?.completed_steps || [];
   const isRerunning = graphState?.rerunning_step === nodeId;
   const artifactData = isRerunning ? null : graphState?.step_outputs?.[nodeId] || graphState?.[nodeId] || null;
   const nestedReview = artifactData?.code_review || artifactData?.review_feedback || artifactData?.review_report;
   const reviewReport = nestedReview || artifactData || graphState?.review_feedback || graphState?.step_outputs?.code_review || {};
   const reviewResult = String(reviewReport?.overallResult || reviewReport?.overall_result || '').trim().toUpperCase();
+  const isPaused = graphState?.pending_approval === nodeId;
   const isFailedCodeReview = nodeId === 'code_review' && isPaused && reviewResult === 'FAIL';
   const reworkCount = Math.max(0, Number(graphState?.rework_count) || 0);
   const reworkLimitReached = isFailedCodeReview && reworkCount >= MAX_REWORK_ATTEMPTS;
@@ -70,7 +74,6 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerun
   const llmUsage = isRerunning
     ? null
     : artifactData?.llm_usage || artifactData?.llmUsage || nestedReview?.llmUsage || nestedReview?.llm_usage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
-  const isPaused = graphState?.pending_approval === nodeId;
   const isRetryPending = graphState?.pending_retry === nodeId;
   const isClosureTerminal = nodeId === 'jira_closure' && completedSteps.includes('jira_closure') && graphState?.current_step === 'completed';
   const isCompleted = (completedSteps.includes(nodeId) && !isPaused && graphState?.current_step !== nodeId) || isClosureTerminal;
@@ -201,7 +204,7 @@ const NodeInspectorSidebar = ({ selectedNode, graphState, onApproveStep, onRerun
       type="button"
       onClick={() => setShowRerunDialog(true)}
       disabled={isEditingArtifact || isSubmitting || (!isPaused && !isRetryPending)}
-      aria-label={isRetryPending ? `Retry ${nodeData.label.replace(/ Agent$/, '')}` : `Rerun ${nodeData.label.replace(/ Agent$/, '')}`}
+      aria-label={isRetryPending ? `Retry ${nodeLabel}` : `Rerun ${nodeLabel}`}
       className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-full border border-line-strong bg-surface px-3 text-sm font-semibold text-fg transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
     >
       <RotateCcw size={16} aria-hidden="true" />

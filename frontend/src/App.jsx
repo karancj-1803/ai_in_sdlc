@@ -127,7 +127,7 @@ const EDGE_DEFS = [
   { id: 'e3-4', source: 'code_analysis', target: 'code_development', centerY: 298 },
   { id: 'e3-6', source: 'code_analysis', target: 'stp_preparation', centerY: 298 },
   { id: 'e4-5', source: 'code_development', target: 'code_review' },
-  { id: 'e5-4-rework', source: 'code_review', target: 'code_development', sourceHandle: 'rework-source', targetHandle: 'rework-target', offset: 280, label: 'Rework', directional: true },
+  { id: 'e5-4-rework', source: 'code_review', target: 'code_development', sourceHandle: 'rework-source', targetHandle: 'rework-target', offset: 280, directional: true },
   { id: 'e5-7', source: 'code_review', target: 'stp_execution', centerY: 540 },
   { id: 'e6-7', source: 'stp_preparation', target: 'stp_execution', centerY: 540 },
   { id: 'e7-8', source: 'stp_execution', target: 'jira_closure' }
