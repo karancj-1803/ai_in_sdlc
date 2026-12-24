@@ -84,6 +84,99 @@ def test_critical_llm_security_finding_fails():
     assert "Command Injection Risk" in reason
 
 
+def test_high_llm_security_finding_fails_and_is_reported():
+    review_input = ReviewInput(
+        ticket=TicketDetails(id="BUG-XSS-1", summary="Render task details safely", description="Check the updated task component."),
+        changedRegion=ChangedRegion(
+            file="src/components/TaskForm.jsx",
+            function="TaskForm",
+            beforeCode="old();",
+            afterCode="const updated = true;",
+        ),
+    )
+
+    class HighFindingProvider:
+        model = "mock-gemini"
+
+        def generate(self, system_prompt, prompt):
+            return ({
+                "issueAddressed": True,
+                "rootCauseResolved": True,
+                "changeStatus": "CORRECT",
+                "confidence": 95,
+                "summary": "The requested change is present, but unsafe HTML rendering remains.",
+                "findings": [{
+                    "severity": "HIGH",
+                    "category": "security",
+                    "title": "Unsafe React HTML sink",
+                    "description": "Untrusted task content is rendered as HTML and may execute script.",
+                    "file": "src/components/TaskForm.jsx",
+                    "line": 12,
+                    "recommendation": "Render the title as text or sanitize it with a trusted sanitizer.",
+                }],
+            }, {"promptTokens": 300, "completionTokens": 100, "totalTokens": 400}, "")
+
+    orchestrator = CodeReviewOrchestrator()
+    orchestrator.provider = HighFindingProvider()
+    report = orchestrator.review(review_input)
+
+    assert report.overall_result == "FAIL"
+    assert report.ready_for_merge is False
+    assert report.review_findings[0].severity == "HIGH"
+    assert report.review_findings[0].title == "Unsafe React HTML sink"
+    assert "high LLM finding" in report.final_decision_reason
+
+
+def test_high_static_xss_finding_fails_without_gemini():
+    review_input = ReviewInput(
+        ticket=TicketDetails(id="BUG-XSS-2", summary="Render task details safely", description="Review the complete updated task component."),
+        changedRegion=ChangedRegion(
+            file="src/components/TaskForm.jsx",
+            function="TaskForm",
+            afterCode='<div dangerouslySetInnerHTML={{ __html: title }} />',
+        ),
+    )
+
+    orchestrator = CodeReviewOrchestrator()
+    orchestrator.provider = None
+    report = orchestrator.review(review_input)
+
+    assert report.overall_result == "FAIL"
+    assert report.ready_for_merge is False
+    assert report.standards_analysis.blocking_findings == 1
+    assert report.standards_analysis.findings[0].severity == "HIGH"
+    assert report.standards_analysis.findings[0].title == "Unsafe React or DOM HTML sink"
+    assert "high deterministic finding" in report.final_decision_reason
+
+
+def test_high_static_xss_finding_fails_multi_file_review():
+    review_input = ReviewInput(
+        ticket=TicketDetails(id="BUG-XSS-3", summary="Render task details safely", description="Review all changed task files."),
+        changedRegions=[
+            ChangedRegion(
+                file="src/components/TaskForm.jsx",
+                function="TaskForm",
+                afterCode='<div dangerouslySetInnerHTML={{ __html: title }} />',
+            ),
+            ChangedRegion(
+                file="src/components/TaskList.jsx",
+                function="TaskList",
+                afterCode="export default function TaskList() { return null }",
+            ),
+        ],
+    )
+
+    orchestrator = CodeReviewOrchestrator()
+    orchestrator.provider = None
+    report = orchestrator.review(review_input)
+
+    assert report.overall_result == "FAIL"
+    assert report.ready_for_merge is False
+    assert report.changed_regions[0].overall_result == "FAIL"
+    assert report.changed_regions[0].blocking_findings == 1
+    assert report.changed_regions[0].findings[0].severity == "HIGH"
+
+
 def test_llm_summary_can_be_preserved_as_detailed_analysis():
     llm_result = LLMReviewResult.model_validate({
         "issueAddressed": False,

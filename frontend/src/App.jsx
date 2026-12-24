@@ -4,6 +4,7 @@ import {
   Background,
   Controls,
   ControlButton,
+  MarkerType,
   useNodesState,
   useEdgesState
 } from '@xyflow/react';
@@ -68,13 +69,28 @@ const INITIAL_NODES = [
     id: 'code_development',
     type: 'agent',
     position: { x: 0, y: 330 },
-    data: { label: 'Code Development Agent', icon: 'git-pull-request', status: 'PENDING', subtitle: 'Generate code patch & diffs', conditional: true }
+    data: {
+      label: 'Code Development Agent',
+      icon: 'git-pull-request',
+      status: 'PENDING',
+      subtitle: 'Generate code patch & diffs',
+      conditional: true,
+      secondaryTargetHandleId: 'rework-target',
+      secondaryTargetHandlePosition: 'right'
+    }
   },
   {
     id: 'code_review',
     type: 'agent',
     position: { x: 0, y: 440 },
-    data: { label: 'Code Review Agent', icon: 'shield-check', status: 'PENDING', subtitle: 'Audit patch for syntax & security' }
+    data: {
+      label: 'Code Review Agent',
+      icon: 'shield-check',
+      status: 'PENDING',
+      subtitle: 'Audit patch for syntax & security',
+      secondarySourceHandleId: 'rework-source',
+      secondarySourceHandlePosition: 'right'
+    }
   },
   {
     id: 'stp_preparation',
@@ -111,6 +127,7 @@ const EDGE_DEFS = [
   { id: 'e3-4', source: 'code_analysis', target: 'code_development', centerY: 298 },
   { id: 'e3-6', source: 'code_analysis', target: 'stp_preparation', centerY: 298 },
   { id: 'e4-5', source: 'code_development', target: 'code_review' },
+  { id: 'e5-4-rework', source: 'code_review', target: 'code_development', sourceHandle: 'rework-source', targetHandle: 'rework-target', offset: 280, directional: true },
   { id: 'e5-7', source: 'code_review', target: 'stp_execution', centerY: 540 },
   { id: 'e6-7', source: 'stp_preparation', target: 'stp_execution', centerY: 540 },
   { id: 'e7-8', source: 'stp_execution', target: 'jira_closure' }
@@ -123,7 +140,19 @@ const buildEdge = (def, edgeState) => ({
   sourceHandle: def.sourceHandle ?? 'source',
   targetHandle: def.targetHandle ?? 'target',
   type: 'flow',
-  data: { state: edgeState, offset: def.offset, quiet: def.quiet, centerY: def.centerY }
+  ...(def.directional && {
+    markerEnd: {
+      type: MarkerType.ArrowClosed,
+      color: edgeState === 'done' ? 'var(--ok)' : edgeState === 'live' ? 'var(--accent-solid)' : 'var(--line-strong)'
+    }
+  }),
+  data: {
+    state: edgeState,
+    offset: def.offset,
+    quiet: def.quiet,
+    centerY: def.centerY,
+    label: def.label
+  }
 });
 
 const INITIAL_EDGES = EDGE_DEFS.map((def) => buildEdge(def, def.id === 'e1-2' ? 'live' : 'idle'));
@@ -134,6 +163,7 @@ const getRouteAwareEdges = (state = null) => {
   const needsCodeChange = state?.needs_code_change;
   const completed = new Set(state?.completed_steps || []);
   const isApp = issueScope === 'application';
+  const reworkCount = Number(state?.rework_count) || 0;
 
   // Which edges belong to the route that is actually being taken.
   const taken = {
@@ -143,6 +173,7 @@ const getRouteAwareEdges = (state = null) => {
     'e3-4': isApp && completed.has('code_analysis') && needsCodeChange === true,
     'e3-6': isApp && completed.has('code_analysis'),
     'e4-5': isApp && needsCodeChange === true && completed.has('code_development'),
+    'e5-4-rework': isApp && reworkCount > 0 && completed.has('code_review'),
     'e5-7': isApp && needsCodeChange === true && completed.has('code_review'),
     'e6-7': isApp && (completed.has('stp_preparation') || completed.has('code_review')),
     'e7-8': routeResolved && isApp && (completed.has('stp_preparation') || completed.has('code_review'))
@@ -150,7 +181,10 @@ const getRouteAwareEdges = (state = null) => {
 
   return EDGE_DEFS.map((def) => {
     if (!taken[def.id]) return buildEdge(def, 'idle');
-    return buildEdge(def, completed.has(def.target) ? 'done' : 'live');
+    const isReworkInProgress = def.id === 'e5-4-rework'
+      && state?.current_step === 'code_development'
+      && state?.pending_approval !== 'code_development';
+    return buildEdge(def, isReworkInProgress ? 'live' : (completed.has(def.target) ? 'done' : 'live'));
   });
 };
 
@@ -633,14 +667,15 @@ export default function App() {
   const handleApproveStep = async (nodeId, modifiedData = null) => {
     if (!ticketId || !nodeId) return;
 
-    const nextNodeId = graphState?.approval_next || pickNextNode(graphState);
+    const isRework = modifiedData?.decision === 'rework';
+    const nextNodeId = isRework ? 'code_development' : (graphState?.approval_next || pickNextNode(graphState));
     const confirmationText = modifiedData?.confirmation || null;
     const jiraIngestionEdits = modifiedData?.jira_ingestion_edits || null;
     const jiraAnalysisEdits = modifiedData?.jira_analysis_edits || null;
     const codeAnalysisGuidance = modifiedData?.code_analysis_guidance || null;
     const codeDevelopmentEdits = modifiedData?.code_development_edits || null;
     const stpNewTestCases = modifiedData?.stp_new_test_cases || null;
-    const normalizedDecision = 'approved';
+    const normalizedDecision = isRework ? 'rework' : 'approved';
     const isFinalClosureApproval = nodeId === 'jira_closure';
 
     // Closing writes to Jira, so the screen only shows it done once the backend says so.
@@ -650,8 +685,9 @@ export default function App() {
         current_step: nextNodeId || nodeId,
         pending_approval: null,
         completed_steps: Array.from(new Set([...(graphState.completed_steps || []), nodeId])),
+        ...(isRework && { rework_count: (Number(graphState.rework_count) || 0) + 1 }),
         next_nodes: graphState?.next_nodes || [],
-        logs: [...(graphState.logs || []), `[${new Date().toLocaleTimeString()}] Approved '${nodeId}' and moved to next step.`]
+        logs: [...(graphState.logs || []), `[${new Date().toLocaleTimeString()}] ${isRework ? 'Requested rework from' : 'Approved'} '${nodeId}' and moved to next step.`]
       }
       : null;
 

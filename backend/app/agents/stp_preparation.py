@@ -563,7 +563,10 @@ REQUIREMENT:
     try:
         # Waits and retries while Gemini is busy, then uses the shared fallback model if configured.
         response, validated, model = call_with_retry(
-            attempt, "STP Preparation Agent", prefix="STP_LLM_"
+            attempt,
+            "STP Preparation Agent",
+            prefix="STP_LLM_",
+            fallback_env="STP_FALLBACK_MODEL",
         )
     finally:
         client.close()

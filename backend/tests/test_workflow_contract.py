@@ -30,6 +30,164 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(normalize_human_decision("ok"), "approved")
         self.assertEqual(normalize_human_decision("reject"), "rejected")
         self.assertEqual(normalize_human_decision("rejected"), "rejected")
+        self.assertEqual(normalize_human_decision("rework"), "rework")
+
+    def test_failed_review_rework_routes_back_to_code_development(self):
+        from unittest.mock import patch
+        from app.graph import workflow
+
+        with patch.object(workflow, "interrupt", return_value="rework"):
+            result = workflow.human_approval({
+                "pending_approval": "code_review",
+                "review_feedback": {"overallResult": "FAIL"},
+                "rework_count": 1,
+            })
+
+        self.assertEqual(result.goto, "code_development")
+        self.assertEqual(result.update["human_decision"], "rework")
+        self.assertEqual(result.update["rework_count"], 2)
+
+    def test_failed_review_rework_is_blocked_at_attempt_limit(self):
+        from unittest.mock import patch
+        from app.graph import workflow
+
+        with patch.object(workflow, "interrupt", return_value="rework"):
+            result = workflow.human_approval({
+                "pending_approval": "code_review",
+                "review_feedback": {"overallResult": "FAIL"},
+                "rework_count": workflow.MAX_REWORK_ATTEMPTS,
+            })
+
+        self.assertEqual(result.goto, workflow.END)
+        self.assertIn("Maximum rework attempts", result.update["error"])
+
+    def test_failed_review_can_be_rerun_without_becoming_rework(self):
+        from unittest.mock import patch
+        from app.graph import workflow
+
+        with patch.object(workflow, "interrupt", return_value="rerun"):
+            result = workflow.human_approval({
+                "pending_approval": "code_review",
+                "review_feedback": {"overallResult": "FAIL"},
+            })
+
+        self.assertEqual(result.goto, "code_review")
+        self.assertEqual(result.update["human_decision"], "rerun")
+        self.assertNotIn("rework_count", result.update)
+
+    def test_rework_then_development_approval_routes_back_to_review(self):
+        from unittest.mock import patch
+        from app.graph import workflow
+
+        with patch.object(workflow, "interrupt", return_value="rework"):
+            rework = workflow.human_approval({
+                "pending_approval": "code_review",
+                "review_feedback": {"overallResult": "FAIL"},
+                "rework_count": 0,
+            })
+
+        self.assertEqual(rework.goto, "code_development")
+        self.assertEqual(rework.update["rework_count"], 1)
+
+        with patch.object(workflow, "interrupt", return_value="approved"):
+            development_approval = workflow.human_approval({
+                "pending_approval": "code_development",
+                "approval_next": "code_review",
+                "human_decision": rework.update["human_decision"],
+                "rework_count": rework.update["rework_count"],
+            })
+
+        self.assertEqual(development_approval.goto, "code_review")
+        self.assertEqual(development_approval.update["human_decision"], "approved")
+
+    def test_rework_and_review_rerun_coexist_in_one_graph_run(self):
+        from unittest.mock import patch
+        from langgraph.types import Command
+        from app.graph import workflow
+
+        original_patch = {"status": "WAITING_APPROVAL", "patch": {"summary": "original"}}
+        reworked_patch = {"status": "WAITING_APPROVAL", "patch": {"summary": "reworked"}}
+        failed_report = {"overallResult": "FAIL", "reviewFindings": [{"title": "Finding"}]}
+        passed_report = {"overallResult": "PASS", "reviewFindings": []}
+        development_inputs = []
+        review_calls = []
+
+        def develop(state):
+            development_inputs.append(dict(state))
+            return {
+                "code_patch": reworked_patch,
+                "step_outputs": {"code_development": reworked_patch},
+                "pending_approval": "code_development",
+                "approval_next": "code_review",
+                "current_step": "code_development",
+                "completed_steps": ["code_development"],
+                "error": None,
+            }
+
+        def review(_state):
+            report = failed_report if not review_calls else passed_report
+            review_calls.append(report)
+            return {
+                "review_feedback": report,
+                "step_outputs": {"code_review": report},
+                "pending_approval": "code_review",
+                "approval_next": "stp_preparation",
+                "current_step": "code_review",
+                "completed_steps": ["code_review"],
+                "error": None,
+            }
+
+        with patch.object(workflow, "run_code_development", develop), \
+             patch.object(workflow, "run_code_review", review), \
+             patch.object(workflow, "log_agent_terminal"), \
+             patch.object(workflow, "log_agent_file"):
+            graph = workflow.build_sdlc_graph()
+            config = {"configurable": {"thread_id": "rework-rerun-together"}}
+            graph.update_state(config, {
+                "ticket_id": "T-1",
+                "code_patch": original_patch,
+                "review_feedback": failed_report,
+                "step_outputs": {"code_review": failed_report},
+                "pending_approval": "code_review",
+                "approval_next": "stp_preparation",
+                "current_step": "code_review",
+                "rework_count": 0,
+            }, as_node="code_review")
+
+            graph.invoke(Command(resume="rework"), config=config)
+            after_rework = graph.get_state(config)
+            self.assertEqual(after_rework.next, ("human_approval",))
+            self.assertEqual(after_rework.values["pending_approval"], "code_development")
+            self.assertEqual(after_rework.values["rework_count"], 1)
+            self.assertEqual(development_inputs[0]["code_patch"], original_patch)
+            self.assertEqual(development_inputs[0]["review_feedback"], failed_report)
+
+            graph.invoke(Command(resume="approved"), config=config)
+            after_failed_review = graph.get_state(config)
+            self.assertEqual(after_failed_review.next, ("human_approval",))
+            self.assertEqual(after_failed_review.values["review_feedback"], failed_report)
+
+            graph.invoke(Command(resume="rerun"), config=config)
+            after_rerun = graph.get_state(config)
+            self.assertEqual(after_rerun.next, ("human_approval",))
+            self.assertEqual(after_rerun.values["pending_approval"], "code_review")
+            self.assertEqual(after_rerun.values["review_feedback"], passed_report)
+            self.assertEqual(after_rerun.values["rework_count"], 1)
+            self.assertEqual(len(review_calls), 2)
+
+    def test_failed_review_cannot_be_approved_to_next_step(self):
+        from unittest.mock import patch
+        from app.graph import workflow
+
+        with patch.object(workflow, "interrupt", return_value="approved"):
+            result = workflow.human_approval({
+                "pending_approval": "code_review",
+                "review_feedback": {"overallResult": "FAIL"},
+                "approval_next": "stp_preparation",
+            })
+
+        self.assertEqual(result.goto, workflow.END)
+        self.assertIn("Only a passing code review", result.update["error"])
 
     def test_application_issue_routes_to_code_analysis(self):
         self.assertEqual(route_after_jira_analysis({"issue_scope": "application"}), "code_analysis")

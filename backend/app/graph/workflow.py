@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from app.graph.state import AgentState
 from app.utils import log_agent_file, log_agent_terminal, merge_llm_usage, normalize_llm_usage
 
+MAX_REWORK_ATTEMPTS = 3
+
 
 def _snapshot_agent_input(agent_name: str, state: AgentState):
     ticket_id = state.get("ticket_id")
@@ -29,6 +31,9 @@ def _snapshot_agent_input(agent_name: str, state: AgentState):
             "ticket_id": ticket_id,
             "code_analysis_report": state.get("code_analysis_report"),
             "needs_code_change": state.get("needs_code_change"),
+            "code_patch": state.get("code_patch"),
+            "review_feedback": state.get("review_feedback"),
+            "rework_count": state.get("rework_count", 0),
         }
     if agent_name == "code_review":
         return {
@@ -218,8 +223,16 @@ def normalize_human_decision(value):
         "rejected": "rejected",
         "deny": "rejected",
         "decline": "rejected",
+        "rework": "rework",
     }
-    return aliases.get(normalized, normalized if normalized in {"approved", "rejected", "rerun"} else None)
+    return aliases.get(normalized, normalized if normalized in {"approved", "rejected", "rerun", "rework"} else None)
+
+
+def _review_result(state: AgentState) -> str:
+    report = state.get("review_feedback")
+    if not isinstance(report, dict):
+        return ""
+    return str(report.get("overallResult") or report.get("overall_result") or "").strip().upper()
 
 
 def resolve_approval_target(state: AgentState):
@@ -264,6 +277,39 @@ def human_approval(state: AgentState):
     if retry_agent and decision not in {"rerun", "rejected"}:
         raise ValueError("A failed workflow step must be retried or rejected.")
 
+    if decision == "rework":
+        if retry_agent or agent_name != "code_review" or _review_result(state) != "FAIL":
+            return Command(goto=END, update={
+                "human_decision": "rejected",
+                "pending_approval": None,
+                "pending_retry": None,
+                "approval_next": None,
+                "next_nodes": [],
+                "current_step": "human_approval",
+                "error": "Rework is only available after a failed code review.",
+            })
+        rework_count = int(state.get("rework_count") or 0)
+        if rework_count >= MAX_REWORK_ATTEMPTS:
+            return Command(goto=END, update={
+                "human_decision": "rejected",
+                "pending_approval": None,
+                "pending_retry": None,
+                "approval_next": None,
+                "next_nodes": [],
+                "current_step": "human_approval",
+                "error": f"Maximum rework attempts ({MAX_REWORK_ATTEMPTS}) reached.",
+            })
+        return Command(goto="code_development", update={
+            "human_decision": "rework",
+            "rework_count": rework_count + 1,
+            "pending_approval": None,
+            "pending_retry": None,
+            "approval_next": None,
+            "next_nodes": ["code_development"],
+            "current_step": "code_development",
+            "error": None,
+        })
+
     if decision == "rerun":
         if agent_name not in {
             "jira_ingestion",
@@ -283,6 +329,17 @@ def human_approval(state: AgentState):
             "approval_next": None,
             "next_nodes": [agent_name],
             "current_step": agent_name,
+        })
+
+    if agent_name == "code_review" and _review_result(state) not in {"PASS", "PASS_WITH_COMMENTS"}:
+        return Command(goto=END, update={
+            "human_decision": "rejected",
+            "pending_approval": None,
+            "pending_retry": None,
+            "approval_next": None,
+            "next_nodes": [],
+            "current_step": "human_approval",
+            "error": "Only a passing code review can proceed to the next workflow step.",
         })
 
     if decision == 'rejected':
