@@ -67,7 +67,6 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
   const nestedReview = artifactData?.code_review || artifactData?.review_feedback || artifactData?.review_report;
   const reviewReport = nestedReview || artifactData || graphState?.review_feedback || graphState?.step_outputs?.code_review || {};
   const reviewResult = String(reviewReport?.overallResult || reviewReport?.overall_result || '').trim().toUpperCase();
-  const isPaused = graphState?.pending_approval === nodeId;
   const isFailedCodeReview = nodeId === 'code_review' && isPaused && reviewResult === 'FAIL';
   const reworkCount = Math.max(0, Number(graphState?.rework_count) || 0);
   const reworkLimitReached = isFailedCodeReview && reworkCount >= MAX_REWORK_ATTEMPTS;
