@@ -53,6 +53,8 @@ The normal LangGraph workflow does not require `--mode` or a standalone input fi
 - `code_analysis_report`
 - `code_patch`
 
+The approved patch must already be applied. State mode reads the complete patched contents of every file listed in `code_patch`; if the repository root or any source file cannot be resolved and read, the review stops with an error instead of sending only patch hunks.
+
 ### JSON mode
 
 ```powershell

@@ -315,10 +315,7 @@ def build_state_review_payload(state: Dict[str, Any]) -> dict:
         and str(region.get("afterCode") or "").strip()
     ]
 
-    primary_region = regions[0] if regions else {
-        "file": "", "lineStart": 0, "lineEnd": 0,
-        "beforeCode": "", "afterCode": "", "patch": "",
-    }
+    primary_region = regions[0]
 
     recommended_action = _as_dict(analysis.get("recommended_action") or code_analysis.get("recommended_action"))
 
@@ -355,7 +352,18 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
     analysis = _as_dict(state.get("analysis_report"))
     code_analysis = _as_dict(state.get("code_analysis_report"))
     code_patch = _as_dict(state.get("code_patch"))
+    if code_patch.get("patch_applied") is not True:
+        raise ValueError("Code Review requires the approved Code Development patch to be applied.")
+
     repo_root = _resolve_repo_root(state, code_analysis, code_patch)
+    patched_files = _as_list(code_patch.get("patched_files") or code_patch.get("patchedFiles"))
+    if not patched_files:
+        raise ValueError("Code Review requires at least one patched file in workflow state.")
+    for index, entry in enumerate(patched_files):
+        if not isinstance(entry, dict):
+            raise ValueError(f"Patched file entry {index + 1} is invalid.")
+        if not _first_text(entry.get("file_path"), entry.get("file"), entry.get("filePath")):
+            raise ValueError(f"Patched file entry {index + 1} has no file path.")
 
     issue_summary = _as_dict(analysis.get("issue_summary"))
     evidence_analysis = _as_dict(analysis.get("evidence_analysis"))
@@ -414,10 +422,7 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
             likely_by_file[str(candidate["file"])] = candidate
 
     diff_by_file: Dict[str, str] = {}
-    patched_files = _as_list(code_patch.get("patched_files") or code_patch.get("patchedFiles"))
-    for entry in _as_list(code_patch.get("patched_files") or code_patch.get("patchedFiles")):
-        if not isinstance(entry, dict):
-            continue
+    for entry in patched_files:
         file_name = _first_text(entry.get("file_path"), entry.get("file"), entry.get("filePath"))
         if file_name:
             diff_by_file[file_name] = str(entry.get("diff") or entry.get("patch") or "")
@@ -427,23 +432,19 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
 
     for entry in _as_list(code_patch.get("patches") or code_patch.get("Patches") or []):
         if not isinstance(entry, dict):
-            continue
+            raise ValueError("Code Review found an invalid per-file patch entry.")
         file_name = _first_text(entry.get("file_path"), entry.get("file"), entry.get("filePath"))
         if not file_name:
-            continue
+            raise ValueError("Code Review found a per-file patch without a file path.")
 
         patch = _as_dict(entry.get("patch") or entry.get("Patch"))
         before_blocks: list[str] = []
-        after_blocks: list[str] = []
         for change in _as_list(patch.get("changes") or entry.get("changes")):
             if not isinstance(change, dict):
                 continue
             old_code = str(change.get("old_code") or change.get("oldCode") or "")
-            new_code = str(change.get("new_code") or change.get("newCode") or "")
             if old_code:
                 before_blocks.append(old_code)
-            if new_code:
-                after_blocks.append(new_code)
 
         file_fixes = fixes_by_file.get(file_name, [])
         if not file_fixes:
@@ -464,11 +465,7 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
         if not function and _same_file(file_name, str(root_cause.get("file") or "")):
             function = str(root_cause.get("function") or single_problem.get("function") or "")
 
-        full_source, resolved_file = _read_applied_source(file_name, repo_root)
-        after_code = full_source if full_source else "\n".join(after_blocks)
-        review_file = resolved_file if resolved_file else file_name
-        if not str(review_file).strip() or not str(after_code).strip():
-            continue
+        after_code, review_file = _read_applied_source(file_name, repo_root)
 
         line_start, line_end = _parse_line_range(line_range)
         regions.append({
@@ -488,16 +485,12 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
         patch = _as_dict(code_patch.get("patch") or code_patch.get("Patch"))
         changes = _as_list(patch.get("changes") or code_patch.get("changes"))
         before_code = "\n".join(str(c.get("old_code") or c.get("oldCode") or "") for c in changes if isinstance(c, dict))
-        after_code = "\n".join(str(c.get("new_code") or c.get("newCode") or "") for c in changes if isinstance(c, dict))
-
-        target_file = ""
-        if patched_files and isinstance(patched_files[0], dict):
-            target_file = _first_text(patched_files[0].get("file_path"), patched_files[0].get("file"))
-        target_file = _first_text(target_file, root_cause.get("file"), single_problem.get("file"))
-
-        full_source, resolved_target = _read_applied_source(target_file, repo_root)
-        after_code = full_source if full_source else after_code
-        review_file = resolved_target if resolved_target else target_file
+        target_file = _first_text(
+            patched_files[0].get("file_path"),
+            patched_files[0].get("file"),
+            patched_files[0].get("filePath"),
+        )
+        after_code, review_file = _read_applied_source(target_file, repo_root)
 
         line_range = str(root_cause.get("line_range") or root_cause.get("lineRange") or single_problem.get("line_range") or "")
         line_start, line_end = _parse_line_range(line_range)
@@ -513,11 +506,9 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
         })
 
     # Do not lose a patched file that lacks a patch entry.
-    for entry in _as_list(code_patch.get("patched_files") or code_patch.get("patchedFiles")):
-        if not isinstance(entry, dict):
-            continue
+    for entry in patched_files:
         file_name = _first_text(entry.get("file_path"), entry.get("file"), entry.get("filePath"))
-        if not file_name or any(_same_file(file_name, seen) for seen in seen_files):
+        if any(_same_file(file_name, seen) for seen in seen_files):
             continue
         file_fixes = fixes_by_file.get(file_name, [])
         line_range = ""
@@ -525,8 +516,6 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
             line_range = f"{file_fixes[0].get('start_line', 0)}-{file_fixes[0].get('end_line', 0)}"
         line_start, line_end = _parse_line_range(line_range)
         full_source, resolved_file = _read_applied_source(file_name, repo_root)
-        if not full_source:
-            continue
         regions.append({
             "file": resolved_file,
             "function": str(root_cause.get("function") or "") if _same_file(file_name, str(root_cause.get("file") or "")) else "",
@@ -537,6 +526,9 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
             "patch": _diff_for_file(diff_by_file, file_name),
             "gitStatus": "M",
         })
+
+    if not regions:
+        raise ValueError("Code Review could not load any complete patched source files.")
 
     primary_region = regions[0] if regions else {
         "file": "", "lineStart": 0, "lineEnd": 0,
@@ -586,20 +578,23 @@ def build_multi_file_state_review_payload(state: Dict[str, Any]) -> dict:
 
 def _resolve_repo_root(state: Dict[str, Any], code_analysis: Dict[str, Any], code_patch: Dict[str, Any]) -> Path:
     configured = _first_text(
+        code_analysis.get("repo_root"),
+        code_analysis.get("repository_root"),
         os.getenv("BASE_ROOT_DIRECTORY"),
         state.get("repo_root"),
         state.get("repository_root"),
-        code_analysis.get("repo_root"),
-        code_analysis.get("repository_root"),
         code_patch.get("repo_root"),
         code_patch.get("repository_root"),
     )
-    if configured:
-        try:
-            return Path(configured).expanduser().resolve()
-        except Exception:
-            pass
-    return Path.cwd().resolve()
+    if not configured:
+        raise ValueError("Repository root is not configured for full-source code review.")
+    try:
+        repo_root = Path(configured).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"Repository root for full-source code review is invalid: {configured}") from exc
+    if not repo_root.is_dir():
+        raise ValueError(f"Repository root for full-source code review is not a directory: {repo_root}")
+    return repo_root
 
 
 def _normalize_file_key(file_name: str) -> str:
@@ -646,16 +641,24 @@ def _resolve_target_path(file_name: str, repo_root: Path) -> tuple[Path | None, 
 def _read_applied_source(file_name: str, repo_root: Path) -> tuple[str, str]:
     target, display_file = _resolve_target_path(file_name, repo_root)
     if target is None:
-        return "", display_file
+        raise ValueError(f"Full patched source file was not found: {file_name} (repository root: {repo_root}).")
+
+    try:
+        target.relative_to(repo_root)
+    except ValueError as exc:
+        raise ValueError(f"Patched source file is outside the configured repository root: {file_name}") from exc
 
     for encoding in ("utf-8", "utf-8-sig"):
         try:
-            return target.read_text(encoding=encoding), display_file
+            source = target.read_text(encoding=encoding)
+            if not source.strip():
+                raise ValueError(f"Full patched source file is empty: {display_file}")
+            return source, display_file
         except UnicodeDecodeError:
             continue
-        except OSError:
-            break
-    return "", display_file
+        except OSError as exc:
+            raise ValueError(f"Unable to read full patched source file {display_file}: {exc}") from exc
+    raise ValueError(f"Full patched source file is not valid UTF-8 text: {display_file}")
 
 
 def _diff_for_file(diff_by_file: Dict[str, str], file_name: str) -> str:

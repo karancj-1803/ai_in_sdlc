@@ -24,6 +24,9 @@ from code_review_agent.providers.gemini_provider import GeminiProvider, GeminiPr
 from pydantic import ValidationError
 
 
+BLOCKING_SEVERITIES = {"HIGH", "CRITICAL"}
+
+
 class CodeReviewOrchestrator:
     def __init__(
         self,
@@ -108,7 +111,7 @@ class CodeReviewOrchestrator:
             change_status = "INCORRECT"
             issue_addressed = any(item.issue_addressed for item in llm_findings) if llm_findings else issue_addressed
             root_cause_resolved = all(item.root_cause_resolved for item in llm_findings) if llm_findings else root_cause_resolved
-            reason = "Fail: at least one changed file was INCORRECT or contains a critical finding."
+            reason = "Fail: at least one changed file was INCORRECT or contains a high- or critical-severity finding."
         elif any(item.overall_result == "INSUFFICIENT_INPUT" for item in reports):
             overall = "INSUFFICIENT_INPUT"
             change_status = "UNASSESSABLE"
@@ -161,6 +164,7 @@ class CodeReviewOrchestrator:
 
         profile = self._load_profile(review_input.coding_standards_profile)
         critical_static = [finding for finding in static_findings if finding.severity == "CRITICAL"]
+        blocking_static = [finding for finding in static_findings if finding.severity in BLOCKING_SEVERITIES]
 
         llm_result: LLMReviewResult | None = None
         llm_findings: list[Finding] = []
@@ -228,20 +232,20 @@ class CodeReviewOrchestrator:
 
         standards_analysis = StandardsAnalysis(
             profile=review_input.coding_standards_profile,
-            blocking_findings=len(critical_static),
+            blocking_findings=len(blocking_static),
             findings=static_findings,
         )
 
         all_findings = self._deduplicate(static_findings + llm_findings)
         overall, issue_addressed, root_cause_resolved, change_status, reason = self._determine_result(
-            critical_static, llm_result, provider_error,
+            static_findings, llm_result, provider_error,
         )
 
         if llm_result:
             confidence_score = llm_result.confidence
             llm_reasoning = [llm_result.summary] if llm_result.summary else ["The Gemini semantic review completed."]
         else:
-            confidence_score = 60 if critical_static else 30
+            confidence_score = 60 if blocking_static else 30
             llm_reasoning = [reason]
 
         if static_findings:
@@ -295,6 +299,7 @@ class CodeReviewOrchestrator:
         static_findings = self._deduplicate(static_findings)
 
         critical_static = [finding for finding in static_findings if finding.severity == "CRITICAL"]
+        blocking_static = [finding for finding in static_findings if finding.severity in BLOCKING_SEVERITIES]
         profile = self._load_profile(review_input.coding_standards_profile)
 
         llm_result: LLMReviewResult | None = None
@@ -367,18 +372,18 @@ class CodeReviewOrchestrator:
 
         standards_analysis = StandardsAnalysis(
             profile=review_input.coding_standards_profile,
-            blocking_findings=len(critical_static),
+            blocking_findings=len(blocking_static),
             findings=static_findings,
         )
         overall, issue_addressed, root_cause_resolved, change_status, reason = self._determine_result(
-            critical_static, llm_result, provider_error,
+            static_findings, llm_result, provider_error,
         )
 
         if llm_result:
             confidence_score = llm_result.confidence
             llm_reasoning = [llm_result.summary] if llm_result.summary else ["The Gemini multi-file review completed."]
         else:
-            confidence_score = 60 if critical_static else 30
+            confidence_score = 60 if blocking_static else 30
             llm_reasoning = [reason]
         if static_findings:
             llm_reasoning.insert(0, f"{len(static_findings)} deterministic standards finding(s) were analyzed across {len(regions)} file(s).")
@@ -402,14 +407,14 @@ class CodeReviewOrchestrator:
                 if finding.file and str(finding.file).strip() == region.file
             ]
             region_findings = self._deduplicate(region_static + region_llm)
-            critical_region = [
+            blocking_region = [
                 finding for finding in region_findings
-                if finding.severity == "CRITICAL"
+                if finding.severity in BLOCKING_SEVERITIES
             ]
-            blocking_region = len(critical_region)
+            blocking_count = len(blocking_region)
 
             verdict = verdict_by_file.get(region.file.strip())
-            if critical_region:
+            if blocking_region:
                 file_overall = "FAIL"
                 file_change_status = "INCORRECT"
             elif llm_result is None:
@@ -447,7 +452,7 @@ class CodeReviewOrchestrator:
                 lineEnd=region.line_end,
                 overallResult=file_overall,
                 changeStatus=file_change_status,
-                blockingFindings=blocking_region,
+                blockingFindings=blocking_count,
                 findings=region_findings,
             ))
 
@@ -456,7 +461,7 @@ class CodeReviewOrchestrator:
             change_status = "INCORRECT"
             issue_addressed = any(item.issue_addressed for item in llm_result.file_verdicts) if llm_result and llm_result.file_verdicts else issue_addressed
             root_cause_resolved = all(item.root_cause_resolved for item in llm_result.file_verdicts) if llm_result and llm_result.file_verdicts else root_cause_resolved
-            reason = "Fail: at least one changed file was INCORRECT or contains a critical finding."
+            reason = "Fail: at least one changed file was INCORRECT or contains a high- or critical-severity finding."
         elif any(item.overall_result == "REVIEW_INCOMPLETE" for item in file_results):
             overall = "REVIEW_INCOMPLETE"
             change_status = "UNASSESSABLE"
@@ -556,32 +561,49 @@ class CodeReviewOrchestrator:
 
     def _determine_result(
         self,
-        critical_static: list[Finding],
+        static_findings: list[Finding],
         llm_result: LLMReviewResult | None,
         provider_error: str,
     ) -> tuple[str, bool, bool, str, str]:
-        if critical_static:
-            title = critical_static[0].title
-            return "FAIL", False, False, "INCORRECT", f"Fail: critical deterministic finding - {title}."
+        blocking_static = [
+            finding for finding in static_findings
+            if finding.severity in BLOCKING_SEVERITIES
+        ]
+        if blocking_static:
+            finding = blocking_static[0]
+            return (
+                "FAIL",
+                False,
+                False,
+                "INCORRECT",
+                f"Fail: {finding.severity.lower()} deterministic finding - {finding.title}.",
+            )
 
         if provider_error.startswith("Insufficient input:"):
             return "INSUFFICIENT_INPUT", False, False, "UNASSESSABLE", provider_error
 
         if llm_result is not None:
-            critical_llm = []
+            blocking_llm = []
             for finding in llm_result.findings:
                 severity = finding.severity if isinstance(finding, Finding) else finding.get("severity")
-                if severity == "CRITICAL":
-                    critical_llm.append(finding)
-            if critical_llm:
-                finding = critical_llm[0]
+                if severity in BLOCKING_SEVERITIES:
+                    blocking_llm.append(finding)
+            if blocking_llm:
+                finding = blocking_llm[0]
                 if isinstance(finding, Finding):
-                    title = str(finding.title or "Critical security vulnerability")
-                    description = str(finding.description or "The LLM identified a critical security vulnerability.")
+                    title = str(finding.title or "High- or critical-severity finding")
+                    description = str(finding.description or "The LLM identified a high- or critical-severity finding.")
                 else:
-                    title = str(finding.get("title") or "Critical security vulnerability")
-                    description = str(finding.get("description") or "The LLM identified a critical security vulnerability.")
-                return "FAIL", llm_result.issue_addressed, llm_result.root_cause_resolved, "INCORRECT", f"Fail: critical LLM security finding - {title}. {description}"
+                    title = str(finding.get("title") or "High- or critical-severity finding")
+                    description = str(finding.get("description") or "The LLM identified a high- or critical-severity finding.")
+                severity = finding.severity if isinstance(finding, Finding) else finding.get("severity")
+                return (
+                    "FAIL",
+                    llm_result.issue_addressed,
+                    llm_result.root_cause_resolved,
+                    "INCORRECT",
+                    f"Fail: {str(severity).lower()} LLM finding - {title}. {description}",
+                )
 
         if llm_result is None:
             if provider_error.startswith("Insufficient input:"):

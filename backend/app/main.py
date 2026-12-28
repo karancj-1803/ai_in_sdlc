@@ -229,7 +229,7 @@ async def preview_stp_output(filename: str):
 class ApproveWorkflowRequest(BaseModel):
     ticket_id: str
     thread_id: str | None = None
-    decision: Literal["approved", "approve", "rejected", "reject"]
+    decision: Literal["approved", "approve", "rejected", "reject", "rework"]
     approval_text: str | None = None
     jira_ingestion_edits: Dict[str, object] | None = None
     jira_analysis_edits: Dict[str, object] | None = None
@@ -885,8 +885,15 @@ def resume_workflow_run(thread_id: str):
 @app.post("/api/v1/approve")
 def approve_workflow(req: ApproveWorkflowRequest):
     # A rejection in either field wins: free text must never turn it into an approval.
-    decisions = (normalize_human_decision(req.decision), normalize_human_decision(req.approval_text))
-    normalized_decision = "rejected" if "rejected" in decisions else "approved"
+    requested_decision = normalize_human_decision(req.decision)
+    approval_text_decision = normalize_human_decision(req.approval_text)
+    decisions = (requested_decision, approval_text_decision)
+    if "rejected" in decisions:
+        normalized_decision = "rejected"
+    elif requested_decision == "rework":
+        normalized_decision = "rework"
+    else:
+        normalized_decision = "approved"
 
     thread_id = req.thread_id or req.ticket_id
     config = {
@@ -907,6 +914,30 @@ def approve_workflow(req: ApproveWorkflowRequest):
 
     if pending_retry and normalized_decision == "approved":
         raise HTTPException(status_code=409, detail="This step failed; retry it instead of approving its output.")
+
+    if normalized_decision == "rework":
+        review_feedback = current_values.get("review_feedback")
+        review_feedback = review_feedback if isinstance(review_feedback, dict) else {}
+        review_result = str(
+            review_feedback.get("overallResult") or review_feedback.get("overall_result") or ""
+        ).strip().upper()
+        if pending_retry or pending != "code_review" or review_result != "FAIL":
+            raise HTTPException(status_code=409, detail="Rework is only available after a failed code review.")
+        if int(current_values.get("rework_count") or 0) >= MAX_REWORK_ATTEMPTS:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Maximum rework attempts ({MAX_REWORK_ATTEMPTS}) reached.",
+            )
+        if approval_text_decision == "approved":
+            raise HTTPException(status_code=409, detail="A rework request cannot also approve the review.")
+    elif pending == "code_review" and normalized_decision == "approved":
+        review_feedback = current_values.get("review_feedback")
+        review_feedback = review_feedback if isinstance(review_feedback, dict) else {}
+        review_result = str(
+            review_feedback.get("overallResult") or review_feedback.get("overall_result") or ""
+        ).strip().upper()
+        if review_result not in {"PASS", "PASS_WITH_COMMENTS"}:
+            raise HTTPException(status_code=409, detail="Only a passing code review can be approved.")
 
     # Edits only count on an approval, and only for the step that is waiting.
     try:

@@ -23,6 +23,31 @@ class CodeDevelopmentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "single_problem_file is required"):
             self.agent._extract_single_problem({"code_analysis_report": {}})
 
+    def test_rework_prompt_includes_full_review_and_latest_patch_context(self):
+        feedback = {
+            "overallResult": "FAIL",
+            "reviewFindings": [{
+                "title": "Unsafe command construction",
+                "description": "Untrusted input reaches the command invocation.",
+                "file": "src/handler.py",
+                "line": 12,
+                "recommendation": "Avoid shell command construction.",
+            }],
+        }
+        report = {
+            "ticket_summary": "Handle uploads safely",
+            "review_feedback_for_rework": feedback,
+            "previous_patch_for_rework": {"summary": "Initial upload fix"},
+        }
+
+        context = self.agent._problem_context(report, "src/handler.py")
+        locations = self.agent._review_locations(feedback)
+
+        self.assertIn("latest developed patch", context)
+        self.assertIn("Unsafe command construction", context)
+        self.assertIn("Initial upload fix", context)
+        self.assertEqual(locations, [{"file": "src/handler.py", "start": 12, "end": 12}])
+
     def test_load_file_rejects_path_outside_repository(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             repo = Path(temp_dir)
