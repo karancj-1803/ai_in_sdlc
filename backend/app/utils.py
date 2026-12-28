@@ -284,12 +284,13 @@ def merge_llm_usage(existing: Any, agent_name: str, agent_usage: Any) -> dict[st
     usage = agent_usage if isinstance(agent_usage, dict) else normalize_llm_usage(agent_usage)
     usage = normalize_llm_usage(usage, provider=str(usage.get("provider") or "unknown"), model=str(usage.get("model") or ""))
 
+    # A rerun or rework spends tokens again: add to the agent's earlier attempts, never replace them.
+    earlier = by_agent.get(agent_name) or {}
     by_agent[agent_name] = {
         **usage,
-        "input_tokens": int(usage.get("input_tokens") or 0),
-        "output_tokens": int(usage.get("output_tokens") or 0),
-        "total_tokens": int(usage.get("total_tokens") or 0),
-        "call_count": int(usage.get("call_count") or 0),
+        **{key: int(earlier.get(key) or 0) + int(usage.get(key) or 0)
+           for key in ("input_tokens", "output_tokens", "total_tokens", "call_count")},
+        "usage_available": bool(earlier.get("usage_available", True)) and bool(usage.get("usage_available", True)),
     }
 
     input_tokens = sum(int(item.get("input_tokens") or 0) for item in by_agent.values())

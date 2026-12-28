@@ -48,7 +48,7 @@ class JiraClosureDraftTests(unittest.TestCase):
         self.assertEqual((status["outcome"], status["target_status"], status["posted"]), ("fixed", "Fixed", False))
         self.assertEqual(
             status["comment"],
-            "Problem: P\nRoot cause: R\nFix: F (orders/Calc.asp)\nTested: 3 of 3 passed\nResult: Fixed",
+            "Problem: P\nRoot cause: R\nFix: F\nTested: 3 of 3 passed\nResult: Fixed",
         )
         self.assertEqual(status["current_status"], "In Progress")
         self.assertEqual(out["pending_approval"], "jira_closure")
@@ -85,7 +85,15 @@ class JiraClosureDraftTests(unittest.TestCase):
         for llm in (FakeLLM(RuntimeError("down")), FakeLLM("not json")):
             status = draft(llm=llm)
             self.assertEqual(status["problem"], "List value overflows for large numbers")
-            self.assertEqual(status["fix"], "Replaced CInt with CLng (orders/Calc.asp)")
+            self.assertEqual(status["fix"], "Replaced CInt with CLng")
+
+    def test_the_model_is_told_to_leave_file_names_out(self):
+        llm = FakeLLM()
+        llm.invoke = lambda prompt: (setattr(llm, "prompt", prompt), SimpleNamespace(content=REPLY))[1]
+
+        draft(llm=llm)
+
+        self.assertIn("Never mention file names or file paths", llm.prompt)
 
     def test_missing_model_configuration_still_drafts(self):
         with patch("app.agents.jira_closure.build_chat_model", side_effect=RuntimeError("no key")):

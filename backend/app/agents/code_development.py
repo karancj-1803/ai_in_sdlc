@@ -236,8 +236,15 @@ class CodingAgent:
         return places + extra
 
     def _recommendation(self, report: Dict[str, Any], file_fixes: List[Dict[str, Any]],
-                        unchecked: List[Dict[str, Any]]) -> str:
-        """What code analysis recommends for one file, as text for the model to weigh."""
+                        unchecked: List[Dict[str, Any]], file_name: str = "") -> str:
+        """What code analysis, or on rework the review, recommends for one file."""
+        review_feedback = report.get("review_feedback_for_rework")
+        if isinstance(review_feedback, dict):
+            # Analysis's hints describe the bug the applied patch already fixed.
+            return "\n".join(dict.fromkeys(
+                f"Line {finding.get('line')}: {finding.get('title')}. {finding.get('recommendation') or ''}".strip()
+                for finding in self._rework_findings(review_feedback)
+                if str(finding.get("file") or "").strip() == file_name))
         parts: List[str] = []
         for fix in sorted(file_fixes, key=lambda f: int(f.get("start_line") or 0)):
             why = f"\nWhy: {fix['why']}" if fix.get("why") else ""
@@ -346,7 +353,7 @@ class CodingAgent:
         optional = all(loc.get("optional") for loc in locations)
         prompt = self.build_patch_prompt(
             ticket_id=ticket_id, file_path=str(target_file), analysis_report=report, likely_file=likely_file,
-            snippet=snippet, code_fix_suggestion=self._recommendation(report, file_fixes, unchecked),
+            snippet=snippet, code_fix_suggestion=self._recommendation(report, file_fixes, unchecked, str(locations[0]["file"])),
             context_lines=context_lines, function_block=function_block,
             other_changes=other_changes, optional=optional)
 
@@ -546,7 +553,7 @@ class CodingAgent:
             }
 
             response = {
-                "code_patch": code_patch,
+                "code_patch": self._with_earlier_patches(code_patch, state_dict.get("code_patch")),
                 "logs": [
                     f"[{timestamp}] [Code Development Agent] Preparing surgical patch for ticket '{ticket_id}'.",
                     f"[{timestamp}] [Code Development Agent] Patch validated and awaits approval.",
@@ -823,22 +830,52 @@ class CodingAgent:
         previous_patch = report.get("previous_patch_for_rework")
         if isinstance(previous_patch, dict):
             context += (
-                "Latest patch submitted for review (reference context):\n"
-                + json.dumps(previous_patch, ensure_ascii=False)
+                "Latest patch, already applied. This is what it wrote; take old_code only from the current code below:\n"
+                + CodingAgent._applied_patch_text(previous_patch)
                 + "\n"
             )
         return context
 
     @staticmethod
+    def _with_earlier_patches(code_patch: Dict[str, Any], previous: Any) -> Dict[str, Any]:
+        """Keeps the patches already applied in this run, so the closure can describe all of them."""
+        if not isinstance(previous, dict):
+            return code_patch
+        earlier = list(previous.get("earlier_patches") or [])
+        if previous.get("patch_applied") is True:
+            earlier.append({key: value for key, value in previous.items() if key != "earlier_patches"})
+        return {**code_patch, "earlier_patches": earlier} if earlier else code_patch
+
+    @staticmethod
+    def _applied_patch_text(previous_patch: Dict[str, Any]) -> str:
+        """The applied patch as summary and new code only: showing replaced text invites the model to match it again."""
+        parts = [str(previous_patch.get("summary") or "").strip()]
+        files = previous_patch.get("patched_files") or []
+        for index, entry in enumerate(previous_patch.get("patches") or []):
+            shown = files[index] if index < len(files) and isinstance(files[index], dict) else {}
+            name = str(shown.get("file_path") or Path(str(entry.get("file_path") or "")).name)
+            parts += [f"{name}:\n{change.get('new_code', '')}"
+                      for change in (entry.get("patch") or {}).get("changes") or []]
+        return "\n".join(part for part in parts if part)
+
+    @staticmethod
+    def _rework_findings(review_feedback: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The model review's findings, plus every blocking one the rule checks raised on their own."""
+        listed = review_feedback.get("reviewFindings") or review_feedback.get("review_findings") or review_feedback.get("findings")
+        findings = list(listed) if isinstance(listed, list) else []
+        standards = review_feedback.get("standardsAnalysis") or review_feedback.get("standards_analysis") or {}
+        regions = review_feedback.get("changedRegions") or review_feedback.get("changed_regions") or []
+        for group in [standards, *regions]:
+            findings += [finding for finding in (group.get("findings") or [])
+                         if isinstance(finding, dict)
+                         and str(finding.get("severity") or "").upper() in {"HIGH", "CRITICAL"}]
+        return [finding for finding in findings if isinstance(finding, dict)]
+
+    @staticmethod
     def _review_locations(review_feedback: Dict[str, Any]) -> List[Dict[str, Any]]:
-        findings = review_feedback.get("reviewFindings") or review_feedback.get("review_findings") or review_feedback.get("findings")
-        if not isinstance(findings, list):
-            return []
         locations: List[Dict[str, Any]] = []
         seen = set()
-        for finding in findings:
-            if not isinstance(finding, dict):
-                continue
+        for finding in CodingAgent._rework_findings(review_feedback):
             file_name = str(finding.get("file") or "").strip()
             line = finding.get("line")
             try:

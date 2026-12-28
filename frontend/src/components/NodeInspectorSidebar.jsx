@@ -67,6 +67,7 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
   const nestedReview = artifactData?.code_review || artifactData?.review_feedback || artifactData?.review_report;
   const reviewReport = nestedReview || artifactData || graphState?.review_feedback || graphState?.step_outputs?.code_review || {};
   const reviewResult = String(reviewReport?.overallResult || reviewReport?.overall_result || '').trim().toUpperCase();
+  const isPaused = nodeStatus === 'PAUSED' || graphState?.pending_approval === nodeId;
   const isFailedCodeReview = nodeId === 'code_review' && isPaused && reviewResult === 'FAIL';
   const reworkCount = Math.max(0, Number(graphState?.rework_count) || 0);
   const reworkLimitReached = isFailedCodeReview && reworkCount >= MAX_REWORK_ATTEMPTS;
@@ -74,7 +75,6 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
   const llmUsage = isRerunning
     ? null
     : artifactData?.llm_usage || artifactData?.llmUsage || nestedReview?.llmUsage || nestedReview?.llm_usage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
-  const isPaused = nodeStatus === 'PAUSED' || graphState?.pending_approval === nodeId;
   const isPausedAtCurrentStep = nodeStatus === 'PAUSED_RUN' || (
     graphState?.run_status === 'paused'
     && graphState?.current_step === nodeId
@@ -266,7 +266,7 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
               <div role="alert" className="mb-3 rounded-lg border border-danger/30 bg-danger-soft p-3 text-xs text-danger">
                 <div className="mb-1 font-semibold">{nodeData.label.replace(/ Agent$/, '')} could not finish</div>
                 <div className="whitespace-pre-wrap break-words">{String(stepError)}</div>
-                <div className="mt-2 text-xs opacity-80">The run has stopped at this step.{nodeId === 'code_development' ? ' Nothing was changed in the repository.' : ''}</div>
+                <div className="mt-2 text-xs opacity-80">The run has stopped at this step.{nodeId === 'code_development' ? (reworkCount > 0 ? ' Patches you approved earlier are still applied.' : ' Nothing was changed in the repository.') : ''}</div>
               </div>
             )}
             {artifactData ? (
@@ -464,7 +464,7 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
                   }
                   className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-accent-solid px-3 text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">
                   <CheckCircle size={16} aria-hidden="true" />
-                  {nodeId === 'jira_closure' ? (isSubmitting ? 'Posting to Jira…' : 'Post to Jira and finish') : 'Approve'}
+                  {nodeId === 'jira_closure' ? (isSubmitting ? 'Posting to Jira…' : 'Post to Jira') : 'Approve'}
                 </button>
                 {rerunButton}
               </div>

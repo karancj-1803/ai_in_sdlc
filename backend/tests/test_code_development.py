@@ -48,6 +48,43 @@ class CodeDevelopmentTests(unittest.TestCase):
         self.assertIn("Initial upload fix", context)
         self.assertEqual(locations, [{"file": "src/handler.py", "start": 12, "end": 12}])
 
+    def test_rework_targets_a_rule_finding_when_the_model_review_listed_none(self):
+        feedback = {
+            "overallResult": "FAIL",
+            "reviewFindings": [],
+            "standardsAnalysis": {"findings": [
+                {"severity": "HIGH", "title": "Unsafe HTML sink", "file": "src/Form.jsx", "line": 20,
+                 "recommendation": "Render the value as text."},
+                {"severity": "MEDIUM", "title": "Minor", "file": "src/App.jsx", "line": 3},
+            ]},
+        }
+
+        self.assertEqual(self.agent._review_locations(feedback), [{"file": "src/Form.jsx", "start": 20, "end": 20}])
+
+    def test_rework_prompt_shows_current_code_of_the_previous_patch_and_no_stale_hint(self):
+        feedback = {"overallResult": "FAIL", "standardsAnalysis": {"findings": [
+            {"severity": "HIGH", "title": "Unsafe HTML sink", "file": "src/Form.jsx", "line": 20,
+             "recommendation": "Render the value as text."}]}}
+        report = {
+            "review_feedback_for_rework": feedback,
+            "previous_patch_for_rework": {
+                "summary": "Keep the due date",
+                "patched_files": [{"file_path": "src/Form.jsx", "diff": "-OLD_LINE\n+NEW_LINE"}],
+                "patches": [{"file_path": "src/Form.jsx",
+                             "patch": {"changes": [{"old_code": "OLD_LINE", "new_code": "NEW_LINE"}]}}],
+            },
+            "single_problem_file": {"code_fix_suggestion": "STALE_HINT"},
+            "recommended_fix_strategy": "STALE_STRATEGY",
+        }
+
+        context = self.agent._problem_context(report, "src/Form.jsx")
+        hint = self.agent._recommendation(report, [], [], "src/Form.jsx")
+
+        self.assertIn("NEW_LINE", context)
+        self.assertNotIn("OLD_LINE", context)
+        self.assertIn("Render the value as text.", hint)
+        self.assertNotIn("STALE", hint)
+
     def test_load_file_rejects_path_outside_repository(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             repo = Path(temp_dir)

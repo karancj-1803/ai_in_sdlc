@@ -4,20 +4,18 @@ export default function TaskForm({ onAdd }) {
   const [title, setTitle] = useState('')
   const [dueDate, setDueDate] = useState('')
 
-  // DUM-32 starts
   function submit(event) {
     event.preventDefault()
-    onAdd(title, dueDate)
+    onAdd(title, null)
     setTitle('')
     setDueDate('')
   }
-  // DUM-32 ends
 
   return (
     <form onSubmit={submit}>
       <input value={title} onChange={event => setTitle(event.target.value)}
         aria-label="New task" placeholder="Add a task" />
-      <div>{title}</div>
+      <div dangerouslySetInnerHTML={{ __html: title }} />
       <input className="due-date-input" type="date" value={dueDate}
         onChange={event => setDueDate(event.target.value)} aria-label="Due date" />
       <button type="submit">Add task</button>

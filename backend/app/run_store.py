@@ -206,9 +206,9 @@ class RunStore:
         with self._connection() as connection:
             rows = connection.execute(
                 """
-                SELECT payload, created_at
+                SELECT event_type, payload, created_at
                 FROM workflow_run_events
-                WHERE run_id = ? AND event_type = 'agent_started'
+                WHERE run_id = ? AND event_type IN ('agent_started', 'agent_finished')
                 ORDER BY event_id DESC
                 """,
                 (run_id,),
@@ -216,6 +216,8 @@ class RunStore:
         for row in rows:
             payload = json.loads(row["payload"])
             if payload.get("agent") == agent_name:
+                if row["event_type"] == "agent_finished":
+                    return None
                 return payload.get("started_at") or row["created_at"]
         return None
 

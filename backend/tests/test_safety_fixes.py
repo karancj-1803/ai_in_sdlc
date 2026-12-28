@@ -100,18 +100,19 @@ class ReviewReworkApiTests(unittest.TestCase):
         return response, graph
 
     def test_failed_review_rework_resumes_with_rework_decision(self):
-        response, graph = self._post({
-            "ticket_id": "DEMO-1",
-            "pending_approval": "code_review",
-            "review_feedback": {
-                "overallResult": "FAIL",
-                "reviewFindings": [{"severity": "HIGH", "title": "Unsafe HTML rendering"}],
-            },
-            "rework_count": 1,
-        })
+        with patch.object(main, "_run_workflow_worker") as run_worker:
+            response, _graph = self._post({
+                "ticket_id": "DEMO-1",
+                "pending_approval": "code_review",
+                "review_feedback": {
+                    "overallResult": "FAIL",
+                    "reviewFindings": [{"severity": "HIGH", "title": "Unsafe HTML rendering"}],
+                },
+                "rework_count": 1,
+            })
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(graph.invoke.call_args.args[0].resume, "rework")
+        self.assertEqual(run_worker.call_args.kwargs["resume"], "rework")
 
     def test_rework_is_rejected_when_review_did_not_fail(self):
         response, graph = self._post({

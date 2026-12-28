@@ -11,7 +11,7 @@ A typical run follows these stages:
 1. **Jira Ingestion** - retrieves the issue, description, comments, status, and supported attachments from Jira.
 2. **Jira Analysis** - converts the issue into a structured analysis containing scope, requirements, evidence, root-cause ideas, and a recommended route.
 3. **Code Analysis** - searches the configured application repository and determines whether the issue is application-related or external and whether code changes are likely.
-4. **Code Development** - creates a patch proposal and, after approval, can apply the patch to an approved target file with a backup.
+4. **Code Development** - creates a patch proposal and, after approval, can apply the patch in place to an approved target file.
 5. **Code Review** - provides review feedback for the proposed change.
 6. **STP Preparation** - generates a Software Test Plan and test cases, including an Excel workbook for STP execution.
 7. **STP Execution** - creates an execution report for the generated test plan.
@@ -235,7 +235,7 @@ BASE_ROOT_DIRECTORY=C:\path\to\jira-agent-main\demo_application
 
 `CODE_ANALYSIS_ARTIFACTS_FOLDER`, `EMBEDDING_MODEL_URL`, and `QDRANT_URL` may be relative to the application repository root. The application resolves these paths from that root, regardless of the current working directory. Code-analysis artifacts are stored in a project-specific subfolder under the configured artifacts directory.
 
-Generated patch backups are stored below the configured repository root.
+Approved patches edit the source files in place. No backup copies are written, so keep the repository under version control to be able to undo a change.
 
 ### 5. Configure optional help-portal RAG features
 
@@ -426,7 +426,7 @@ Review these directories before publishing artifacts. STP workbooks and Jira log
 - Rotate any API key or Jira token that may have been committed or shared.
 - Restrict network access to Jira, LLM providers, Qdrant, and help portals.
 - Review code patches and generated test artifacts before applying or publishing them.
-- Keep generated backups and runtime data outside version control.
+- Keep runtime data outside version control.
 
 ## Troubleshooting
 

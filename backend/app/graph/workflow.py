@@ -132,6 +132,13 @@ def wrap_agent_node(agent_name: str, node_fn, event_store: RunStore | None = Non
             started_at = perf_counter()
             result = node_fn(state)
             duration_ms = max(0, round((perf_counter() - started_at) * 1000))
+            # Reruns and reworks add up, so the screen needs both this attempt and the total.
+            total_ms = int((state.get("agent_durations") or {}).get(agent_name) or 0) + duration_ms
+            if agent_name != "human_approval":
+                publish_current_run_event(
+                    "agent_finished",
+                    {"agent": agent_name, "duration_ms": duration_ms, "total_ms": total_ms},
+                )
             if isinstance(result, dict):
                 if agent_name == "jira_closure":
                     run_usage = state.get("run_llm_usage") or result.get("run_llm_usage") or {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "call_count": 0, "by_agent": {}}
@@ -158,7 +165,7 @@ def wrap_agent_node(agent_name: str, node_fn, event_store: RunStore | None = Non
                         result["run_llm_usage"] = run_usage
                 result["agent_durations"] = {
                     **(state.get("agent_durations") or {}),
-                    agent_name: duration_ms,
+                    agent_name: total_ms,
                 }
             elif agent_name == "human_approval" and isinstance(result, Command):
                 update = dict(getattr(result, "update", None) or {})

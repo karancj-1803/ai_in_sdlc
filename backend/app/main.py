@@ -17,7 +17,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from uuid import uuid4
 from datetime import datetime, timezone
 
-from app.graph.workflow import build_sdlc_graph, normalize_human_decision
+from app.graph.workflow import MAX_REWORK_ATTEMPTS, build_sdlc_graph, normalize_human_decision
 from app.run_store import RunStore
 from app.run_process import (
     _WORKERS_LOCK,
@@ -911,6 +911,8 @@ def approve_workflow(req: ApproveWorkflowRequest):
     stored_run = run_store.get_run(thread_id)
     if stored_run and stored_run["status"] in {"paused", "pause_requested"}:
         raise HTTPException(status_code=409, detail="Resume this paused run before approving its current step.")
+    if stored_run and stored_run["status"] == "running":
+        raise HTTPException(status_code=409, detail="This run is already working on the last request.")
 
     if pending_retry and normalized_decision == "approved":
         raise HTTPException(status_code=409, detail="This step failed; retry it instead of approving its output.")
@@ -1037,6 +1039,9 @@ def approve_workflow(req: ApproveWorkflowRequest):
         update_payload["decision_reason"] = decision_reason
         update_payload["approval_next"] = route
 
+    wait = pending == "jira_closure"
+    # Read before the worker starts, so the event stream replays everything this request causes.
+    event_cursor = run_store.get_event_snapshot(thread_id)[0]
     run_store.mark_running(thread_id)
     try:
         result = _run_workflow_worker(
@@ -1045,17 +1050,26 @@ def approve_workflow(req: ApproveWorkflowRequest):
             "command",
             resume=normalized_decision,
             update=update_payload,
-            wait=True,
+            wait=wait,
         )
     except Exception:
         _persist_run_state(config, thread_id, req.ticket_id, failed=True)
         raise
+    # A dict instead of a worker means nothing was started: send the run as it stands.
+    if not wait and not isinstance(result, dict):
+        return _accepted(thread_id, req.ticket_id, event_cursor)
     stored_run = run_store.get_run(thread_id)
     result["thread_id"] = thread_id
     result["ticket_id"] = req.ticket_id
     result["run_paused"] = bool(stored_run and stored_run["status"] == "paused")
     result["run_status"] = stored_run["status"] if stored_run else None
     return result
+
+
+def _accepted(thread_id: str, ticket_id: str, event_cursor: int) -> dict:
+    """The work has started; its progress and result arrive on the run's event stream."""
+    return {"thread_id": thread_id, "ticket_id": ticket_id, "accepted": True,
+            "run_status": "running", "event_cursor": event_cursor}
 
 
 @app.post("/api/v1/rerun")
@@ -1071,6 +1085,8 @@ def rerun_workflow_step(req: RerunWorkflowRequest):
         raise HTTPException(status_code=404, detail="This run is no longer available.")
     if stored_run and stored_run["status"] in {"paused", "pause_requested"}:
         raise HTTPException(status_code=409, detail="Resume this paused run before rerunning its current step.")
+    if stored_run and stored_run["status"] == "running":
+        raise HTTPException(status_code=409, detail="This run is already working on the last request.")
     if current_values.get("ticket_id") != req.ticket_id:
         raise HTTPException(status_code=409, detail="This run belongs to a different ticket.")
     if pending not in WORKFLOW_ORDER or current_state.next != ("human_approval",):
@@ -1081,6 +1097,7 @@ def rerun_workflow_step(req: RerunWorkflowRequest):
         raise HTTPException(status_code=409, detail="The pending agent has no output to rerun.")
 
     reason = (req.rerun_reason or "").strip()
+    event_cursor = run_store.get_event_snapshot(thread_id)[0]
     run_store.mark_running(thread_id)
     with agent_terminal_context(thread_id, pending, req.ticket_id):
         log_agent_terminal(pending, "rerun", req.ticket_id)
@@ -1097,17 +1114,12 @@ def rerun_workflow_step(req: RerunWorkflowRequest):
                 "rerun_feedback": reason,
                 "rerun_previous_output": previous_output,
             },
-            wait=True,
+            wait=False,
         )
     except Exception:
         _persist_run_state(config, thread_id, req.ticket_id, failed=True)
         raise
-    stored_run = run_store.get_run(thread_id)
-    result["thread_id"] = thread_id
-    result["ticket_id"] = req.ticket_id
-    result["run_paused"] = bool(stored_run and stored_run["status"] == "paused")
-    result["run_status"] = stored_run["status"] if stored_run else None
-    return result
+    return result if isinstance(result, dict) else _accepted(thread_id, req.ticket_id, event_cursor)
 
 
 if __name__ == "__main__":

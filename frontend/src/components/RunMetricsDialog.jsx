@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
+import { AgentTimingContext, agentSeconds } from './agentTiming';
 import { X } from 'lucide-react';
 
 const formatNumber = (value) => {
@@ -26,6 +27,7 @@ export default function RunMetricsDialog({
   onClose
 }) {
   const [clockNow, setClockNow] = useState(Date.now);
+  const { finished } = useContext(AgentTimingContext);
   const startedAt = Date.parse(runMetrics?.run_started_at || '');
   const finishedAt = Date.parse(runMetrics?.run_finished_at || '');
   const runElapsed = Number.isFinite(startedAt)
@@ -45,10 +47,22 @@ export default function RunMetricsDialog({
   const totalTokens = runUsage.total_tokens ?? runUsage.totalTokens ?? (Number(inputTokens) + Number(outputTokens));
   const callCount = runUsage.call_count ?? runUsage.callCount ?? 0;
 
+  // Saved durations hold finished attempts; a running agent adds its current attempt on top.
+  const timings = Object.fromEntries(agentNames.map((name) => [name, agentSeconds(name, {
+    savedMs: agentDurations[name],
+    runningAgent: isWorkflowRunning ? currentRunningNode : null,
+    startedAt: currentAgentStartedAt,
+    finished,
+    now: clockNow
+  })]));
+  // The sum of the rows as shown, so the total always matches them.
+  const agentTime = agentNames.reduce((sum, name) => sum + (timings[name].seconds || 0), 0) * 1000;
+  const hasLiveAgent = agentNames.some((name) => timings[name].live);
+
   useEffect(() => {
     if (!isOpen) return undefined;
     if (runMetrics?.run_finished_at) return undefined;
-    const timer = setInterval(() => setClockNow(Date.now()), 1000);
+    const timer = setInterval(() => setClockNow(Date.now()), 250);
     return () => clearInterval(timer);
   }, [isOpen, runMetrics?.run_started_at, runMetrics?.run_finished_at]);
 
@@ -96,17 +110,21 @@ export default function RunMetricsDialog({
         </div>
 
         <div className="max-h-[calc(100vh-9rem)] space-y-5 overflow-y-auto p-5">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <Metric label="Input tokens" value={formatNumber(inputTokens)} />
             <Metric label="Output tokens" value={formatNumber(outputTokens)} />
             <Metric label="Total tokens" value={formatNumber(totalTokens)} emphasized />
             <Metric label="LLM calls" value={formatNumber(callCount)} />
+            <Metric label="Agent time" value={formatDuration(agentTime)} live={hasLiveAgent} />
             <Metric
-              label="Run elapsed"
+              label="Total elapsed"
               value={runElapsed === null ? '—' : formatDuration(runElapsed)}
               live={Boolean(runElapsed !== null && !Number.isFinite(finishedAt))}
             />
           </div>
+          <p className="text-xs text-fg-subtle">
+            Agent time is the work of all agents, including reruns. Total elapsed also counts the time spent waiting for your approval.
+          </p>
 
           {runUsage.usage_available === false && (
             <p className="text-xs text-fg-subtle">Provider token usage was not reported for this run.</p>
@@ -132,9 +150,8 @@ export default function RunMetricsDialog({
                       const input = usage.input_tokens ?? usage.inputTokens ?? usage.prompt_tokens ?? 0;
                       const output = usage.output_tokens ?? usage.outputTokens ?? usage.completion_tokens ?? 0;
                       const total = usage.total_tokens ?? usage.totalTokens ?? (Number(input) + Number(output));
-                      const duration = agentDurations[name];
-                      const isActiveAgent = isWorkflowRunning && currentRunningNode === name;
-                      const agentStartedAt = Date.parse(currentAgentStartedAt || '');
+                      const { seconds, live } = timings[name];
+                      const isStarting = seconds === null && isWorkflowRunning && currentRunningNode === name;
                       return (
                         <tr key={name}>
                           <th scope="row" className="px-3 py-2 font-medium text-fg-subtle">{agentLabel(name)}</th>
@@ -142,14 +159,10 @@ export default function RunMetricsDialog({
                           <td className="px-3 py-2 text-right font-mono">{formatNumber(output)}</td>
                           <td className="px-3 py-2 text-right font-mono font-semibold">{formatNumber(total)}</td>
                           <td className="px-3 py-2 text-right font-mono">
-                            {isActiveAgent
-                              ? Number.isFinite(agentStartedAt)
-                                ? formatDuration(clockNow - agentStartedAt)
-                                : 'Running…'
-                              : Number.isFinite(Number(duration))
-                                ? formatDuration(Number(duration))
-                                : '—'}
-                            {isActiveAgent && Number.isFinite(agentStartedAt) && (
+                            {isStarting
+                              ? 'Starting…'
+                              : seconds === null ? '—' : formatDuration(seconds * 1000)}
+                            {live && (
                               <span className="ml-1 text-[10px] font-sans text-fg-muted">live</span>
                             )}
                           </td>

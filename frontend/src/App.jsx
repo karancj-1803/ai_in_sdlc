@@ -9,6 +9,7 @@ import {
   useEdgesState
 } from '@xyflow/react';
 import { RotateCcw } from 'lucide-react';
+import { AgentTimingContext } from './components/agentTiming';
 
 import { API_BASE_URL } from './config';
 import HeroLanding from './components/HeroLanding';
@@ -238,6 +239,11 @@ const getWorkflowNodeStatus = (nodeId, state = {}) => {
     if ((nodeId === 'code_development' || nodeId === 'code_review') && needsCodeChange === false) {
       return 'SKIPPED';
     }
+    // A failed review is not done: it runs again after the rework patch.
+    const review = state?.step_outputs?.code_review;
+    if (nodeId === 'code_review' && String(review?.overallResult || review?.overall_result).toUpperCase() === 'FAIL') {
+      return 'PENDING';
+    }
     return 'COMPLETED';
   }
 
@@ -342,6 +348,8 @@ export default function App() {
   const [runTransition, setRunTransition] = useState(null);
   const [currentRunningNode, setCurrentRunningNode] = useState(null);
   const [currentAgentStartedAt, setCurrentAgentStartedAt] = useState(null);
+  const [agentFinished, setAgentFinished] = useState(null);
+  const rerunningStep = useRef(null);
   const [uiError, setUiError] = useState(null);
   const [incompleteRuns, setIncompleteRuns] = useState([]);
   const [incompleteRunCount, setIncompleteRunCount] = useState(0);
@@ -772,11 +780,20 @@ export default function App() {
     const handleRunState = (event) => {
       const data = parseEvent(event);
       if (!data) return;
-      applyRunState(data);
-      const failed = hasWorkflowFailure(data) || data.run_status === 'failed';
-      if (hasWorkflowFailure(data)) {
+      // The worker sends 'running' updates before and after the agent: they end nothing.
+      if (data.run_status !== 'running') {
+        rerunningStep.current = null;
+        setAgentFinished(null);
+      }
+      applyRunState({ ...data, rerunning_step: rerunningStep.current });
+      // A step that ended with an error but waits for your decision is shown in its panel, not as a crash.
+      const waitingStep = data.pending_approval || data.pending_retry;
+      const reviewable = Boolean(data.error && data.jira_raw_data && waitingStep && waitingStep === data.current_step);
+      const broken = data.run_status !== 'running' && !reviewable && hasWorkflowFailure(data);
+      const failed = broken || (data.run_status === 'failed' && !reviewable);
+      if (broken) {
         showFriendlyError(data.error ? 'default' : 'ticket_not_found', data.error || '');
-      } else if (data.run_status === 'failed') {
+      } else if (failed) {
         showFriendlyError('start', data.error || 'The workflow stopped unexpectedly.');
       }
       const active = !failed && isBackendRunActive(data.run_status);
@@ -795,12 +812,20 @@ export default function App() {
       const payload = parseEvent(event);
       if (!payload) return;
       if (payload.state) {
-        applyRunState(payload.state);
+        setAgentFinished(null);
+        // The stored output of a step being rerun is the old one: keep hiding it.
+        applyRunState({ ...payload.state, rerunning_step: rerunningStep.current === payload.agent ? payload.agent : null });
         setIsWorkflowRunning(true);
         setCurrentRunningNode(payload.agent);
         setCurrentAgentStartedAt(payload.started_at || new Date().toISOString());
       }
       appendEventLog(event, payload);
+    });
+    source.addEventListener('agent_finished', (event) => {
+      const payload = parseEvent(event);
+      if (!payload) return;
+      const ms = Number(payload.duration_ms) || 0;
+      setAgentFinished({ agent: payload.agent, ms, totalMs: Number(payload.total_ms) || ms });
     });
     source.onerror = () => {
       if (closed || source.readyState !== EventSource.CLOSED) return;
@@ -922,7 +947,8 @@ export default function App() {
       setTicketId(cleanTicketId);
       setHasStarted(true);
       setCurrentRunningNode(startNode);
-      setCurrentAgentStartedAt(startState.run_started_at);
+      setCurrentAgentStartedAt(null);
+      setAgentFinished(null);
       setNodes(INITIAL_NODES);
       setSelectedNode(startMatch || null);
       setGraphState(startState);
@@ -1096,7 +1122,8 @@ export default function App() {
         const nextNodeMatch = INITIAL_NODES.find((node) => node.id === nextNodeId);
         setSelectedNode(nextNodeMatch || null);
         setCurrentRunningNode(nextNodeId);
-        setCurrentAgentStartedAt(new Date().toISOString());
+        setCurrentAgentStartedAt(null);
+        setAgentFinished(null);
       } else {
         const currentNodeMatch = INITIAL_NODES.find((node) => node.id === nodeId);
         setSelectedNode(currentNodeMatch || null);
@@ -1105,6 +1132,7 @@ export default function App() {
 
     setIsWorkflowRunning(true);
     setIsStreamingRun(false);
+    let accepted = false;
 
     try {
       const currentThreadId = threadId || ticketId;
@@ -1133,6 +1161,12 @@ export default function App() {
 
       if (data.thread_id) {
         setThreadId(data.thread_id);
+      }
+      if (data.accepted) {
+        accepted = true;
+        eventCursor.current = Number(data.event_cursor) || 0;
+        setIsStreamingRun(true);
+        return;
       }
 
       const finalClosureCompleted = nodeId === 'jira_closure' &&
@@ -1185,9 +1219,11 @@ export default function App() {
         }
       }
     } finally {
-      setCurrentRunningNode(null);
-      setCurrentAgentStartedAt(null);
-      setIsWorkflowRunning(false);
+      if (!accepted) {
+        setCurrentRunningNode(null);
+        setCurrentAgentStartedAt(null);
+        setIsWorkflowRunning(false);
+      }
     }
   };
 
@@ -1209,9 +1245,12 @@ export default function App() {
     syncNodesWithState(runningState, [nodeId]);
     setSelectedNode(INITIAL_NODES.find((node) => node.id === nodeId) || null);
     setCurrentRunningNode(nodeId);
-    setCurrentAgentStartedAt(new Date().toISOString());
+    setCurrentAgentStartedAt(null);
+    setAgentFinished(null);
+    rerunningStep.current = nodeId;
     setIsWorkflowRunning(true);
     setIsStreamingRun(false);
+    let accepted = false;
 
     try {
       const currentThreadId = threadId || ticketId;
@@ -1228,7 +1267,13 @@ export default function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data?.detail || 'Failed to rerun agent');
 
-      applyRunState(data);
+      if (!data.accepted) {
+        applyRunState(data);
+        return true;
+      }
+      accepted = true;
+      eventCursor.current = Number(data.event_cursor) || 0;
+      setIsStreamingRun(true);
       return true;
     } catch (err) {
       console.error('Failed to rerun agent:', err);
@@ -1243,14 +1288,17 @@ export default function App() {
       }
       return false;
     } finally {
-      setGraphState((prevState) => (
-        prevState?.rerunning_step === nodeId
-          ? { ...prevState, rerunning_step: null }
-          : prevState
-      ));
-      setCurrentRunningNode(null);
-      setCurrentAgentStartedAt(null);
-      setIsWorkflowRunning(false);
+      if (!accepted) {
+        rerunningStep.current = null;
+        setGraphState((prevState) => (
+          prevState?.rerunning_step === nodeId
+            ? { ...prevState, rerunning_step: null }
+            : prevState
+        ));
+        setCurrentRunningNode(null);
+        setCurrentAgentStartedAt(null);
+        setIsWorkflowRunning(false);
+      }
     }
   };
 
@@ -1336,6 +1384,7 @@ export default function App() {
 
   // Render the workflow canvas
   return (
+    <AgentTimingContext.Provider value={{ startedAt: currentAgentStartedAt, finished: agentFinished }}>
     <div className={isDarkTheme ? 'dark' : 'light'}>
       <div className="w-screen h-screen flex flex-col bg-bg text-fg overflow-hidden font-sans">
         <HeaderBar
@@ -1471,5 +1520,6 @@ export default function App() {
         )}
       </div>
     </div>
+    </AgentTimingContext.Provider>
   );
 }
