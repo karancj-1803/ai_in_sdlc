@@ -8,8 +8,10 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
 from app import main
-from app.graph import workflow
-from app.run_store import RunStore
+from api_patch import patch_api
+from api_patch import patch_api
+from app.workflow import pipeline as workflow
+from app.runs.store import RunStore
 
 
 class ReplyAtOnceTests(unittest.TestCase):
@@ -18,9 +20,9 @@ class ReplyAtOnceTests(unittest.TestCase):
         graph.get_state.return_value = SimpleNamespace(values=values, next=("human_approval",))
         store.get_run.return_value = {"status": status, "pause_requested": False}
         store.get_event_snapshot.return_value = (41, [])
-        with patch.object(main, "graph", graph), patch.object(main, "run_store", store), \
-             patch.object(main, "_run_workflow_worker") as worker, \
-             patch.object(main, "log_agent_terminal"), patch.object(main, "log_agent_file"):
+        with patch_api("graph", graph), patch_api("run_store", store), \
+             patch_api("_run_workflow_worker") as worker, \
+             patch_api("log_agent_terminal"), patch_api("log_agent_file"):
             response = TestClient(main.app).post(url, json={"ticket_id": "T-1", "thread_id": "r", **body})
         return response, worker
 
@@ -51,9 +53,9 @@ class NothingStartedTests(ReplyAtOnceTests.__bases__[0]):
         store.get_run.return_value = {"status": "failed", "pause_requested": False}
         store.get_event_snapshot.return_value = (41, [])
         for url, body in (("/api/v1/approve", {"decision": "approved"}), ("/api/v1/rerun", {})):
-            with patch.object(main, "graph", graph), patch.object(main, "run_store", store), \
-                 patch.object(main, "_run_workflow_worker", return_value={"run_status": "failed"}), \
-                 patch.object(main, "log_agent_terminal"), patch.object(main, "log_agent_file"):
+            with patch_api("graph", graph), patch_api("run_store", store), \
+                 patch_api("_run_workflow_worker", return_value={"run_status": "failed"}), \
+                 patch_api("log_agent_terminal"), patch_api("log_agent_file"):
                 response = TestClient(main.app).post(url, json={"ticket_id": "T-1", "thread_id": "r", **body})
 
             self.assertNotIn("accepted", response.json(), url)

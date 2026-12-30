@@ -45,7 +45,7 @@ def apply_code_development_edits(code_patch: Any, edits: List[Dict[str, Any]], r
     Only new_code can change. old_code stays what the file really contains, so an edit can never
     point the patch at different text.
     """
-    from app.agents.code_development import CodingAgent, PatchProposal
+    from app.agents.code_development.agent import CodingAgent, PatchProposal
 
     if not isinstance(code_patch, dict):
         raise ApprovalEditError("Code Development patch is missing from workflow state.", 409)
@@ -162,7 +162,7 @@ def build_user_test_case(raw: Dict[str, Any], existing: List[Dict[str, Any]]) ->
 
 def apply_stp_test_cases(stp_plan: Any, new_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Append test cases to the plan and rebuild the workbook, so the file matches the plan."""
-    from app.agents.stp_preparation import generate_workbook
+    from app.agents.stp_preparation.agent import generate_workbook
 
     if not isinstance(stp_plan, dict) or not isinstance(stp_plan.get("test_cases"), list):
         raise ApprovalEditError("The STP plan is missing from the workflow state.", 409)

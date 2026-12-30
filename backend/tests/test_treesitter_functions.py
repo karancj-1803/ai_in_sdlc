@@ -123,7 +123,7 @@ class TreeSitterSyntaxTests(unittest.TestCase):
 
     def test_patches_to_csharp_and_php_are_checked_through_validate_structure(self):
         _need_tree_sitter(self)
-        from app.agents.code_development import CodingAgent
+        from app.agents.code_development.agent import CodingAgent
         agent = CodingAgent()
         self.assertEqual(agent.validate_structure(Path("Repo.cs"), CSHARP, CSHARP.replace("Add", "Append"))["warnings"], [])
         broken_cs = CSHARP.replace("return null;", "return null")  # balanced brackets: only a parser sees it
@@ -136,7 +136,7 @@ class TreeSitterSyntaxTests(unittest.TestCase):
         self.assertEqual(agent.validate_structure(Path("Repo.cs"), broken_cs, broken_cs + "\n")["warnings"], [])
 
     def test_without_tree_sitter_csharp_is_not_judged(self):
-        from app.agents import code_checks
+        from app.agents.code_development import code_checks
         with patch.dict(ts._PARSERS, {".cs": None}):
             self.assertEqual(code_checks.syntax_status(Path("a.cs"), "class A {"), "not checked")
 

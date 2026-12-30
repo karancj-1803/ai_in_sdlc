@@ -1,9 +1,9 @@
-import argparse
 import json
+from functools import partial
+import time  # noqa: F401  (tests patch time.sleep through this module)
 import logging
 import os
 import re
-import time
 from copy import copy
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -14,19 +14,21 @@ from dotenv import load_dotenv
 from google import genai
 from openpyxl import Workbook, load_workbook
 
-from app.graph.state import AgentState
+from app.runs.events import publish_progress
+from app.workflow.state import AgentState
 from app.agents.rerun_context import rerun_prompt_context
-from app.utils import log_agent_file, log_agent_message, normalize_llm_usage
-from app.agents.llm_retry import call_with_retry, is_transient_llm_error
-from app.agents.stp_placeholders import unknown_placeholders
-from app.agents.stp_live_outline import live_outline_section
-from app.env_config import env_int, env_path
+from app.core.terminal_logging import log_agent_file, log_agent_message
+from app.llm.usage import normalize_llm_usage
+from app.llm.retry import call_with_retry, is_transient_llm_error
+from app.agents.stp_preparation.placeholders import unknown_placeholders
+from app.agents.stp_preparation.live_outline import fix_title_checks, live_outline
+from app.core.env_config import env_int, env_path
 from app.llm.provider import build_provider_client, resolve_model
 
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_TEMPLATE = BASE_DIR / "Template" / "STP_Template.xlsx"
-DEFAULT_OUTPUT_DIR = env_path("STP_OUTPUT_DIR", BASE_DIR / "Output")
+DEFAULT_OUTPUT_DIR = env_path("STP_OUTPUT_DIR", BASE_DIR.parent / "Output")
 
 REQUIRED_TEST_CASE_FIELDS = (
     "tc_no",
@@ -408,7 +410,7 @@ def validate_stp_data(data: Any) -> dict[str, Any]:
 
 def generate_stp_data(requirement: str, with_usage: bool = False, rerun_context: str = ""):
     model = _stp_model()
-    live_outline = live_outline_section()
+    outline = live_outline()
     prompt = f"""
 You are an expert software test engineer.
 
@@ -431,6 +433,8 @@ Each execution step must include `step` and `expected`; include `data` for value
 Use only these action names: goto, click, dblclick, hover, fill, select_option, check, uncheck, press, wait_for_text, wait, assert_text_visible, assert_text_absent, assert_url_contains, assert_title_contains, assert_element_visible, assert_value, assert_css, assert_dialog_shown.
 A native browser dialog (alert, confirm, prompt) is accepted automatically; verify it with `assert_dialog_shown` and its `text`. Put that
 assertion in the step that triggers the dialog.
+Use `assert_text_visible` and `wait_for_text` only for text shown inside the page, never for the browser tab title; check the
+title with `assert_title_contains`.
 Every step with a non-empty `expected` must contain at least one assertion action. Navigation steps must include an assertion action for a visible application element.
 For CSS assertions, use `assert_css` with `selector`, `property`, and `value`.
 
@@ -525,7 +529,7 @@ The JSON must have exactly this structure:
     ]
 }}
 
-{live_outline}
+{outline.section}
 REQUIREMENT:
 {requirement}
 {rerun_context}
@@ -553,10 +557,9 @@ REQUIREMENT:
                 validation_failures += 1
                 if validation_failures > max_validation_retries:
                     raise
-                log_agent_message(
-                    f"[STP Preparation Agent] Plan rejected ({exc}); asking again "
-                    f"({validation_failures}/{max_validation_retries}).",
-                    level=logging.WARNING,
+                publish_progress(
+                    "STP Preparation Agent",
+                    f"Plan rejected ({exc}); asking again ({validation_failures}/{max_validation_retries}).",
                 )
                 feedback = (
                     f"\n\nYOUR PREVIOUS ANSWER WAS REJECTED: {exc}\n"
@@ -573,6 +576,13 @@ REQUIREMENT:
         )
     finally:
         client.close()
+
+    corrected = fix_title_checks(validated, outline.hidden_title)
+    if corrected:
+        log_agent_message(
+            f"[STP Preparation Agent] {corrected} check(s) looked for the browser tab title on the page; "
+            "changed to a title check."
+        )
 
     if with_usage:
         usage = normalize_llm_usage(response, provider="gemini", model=model)
@@ -803,19 +813,17 @@ def generate_workbook(
 
 
 def run_stp_preparation(state: AgentState) -> dict[str, Any]:
-    timestamp = datetime.now().strftime("%H:%M:%S")
     live_input = _extract_live_stp_input(state)
     ticket_id = live_input["ticket_id"]
     requirement = _build_requirement_from_state(state)
     summary = live_input["summary"]
     issue_scope = live_input["issue_scope"]
 
+    note = partial(publish_progress, "STP Preparation Agent")
     new_logs = [
-        f"[{timestamp}] [STP Preparation Agent] Starting STP preparation for ticket '{ticket_id}'.",
-        f"[{timestamp}] [STP Preparation Agent] Summary: {summary}",
-        f"[{timestamp}] [STP Preparation Agent] Issue scope: {issue_scope}",
-        f"[{timestamp}] [STP Preparation Agent] Validation steps captured: {len(live_input['verification_steps'])}",
-        f"[{timestamp}] [STP Preparation Agent] Expected results captured: {len(live_input['expected_results'])}",
+        note(f"Starting STP preparation for ticket '{ticket_id}': {summary}"),
+        note(f"Issue scope {issue_scope}; {len(live_input['verification_steps'])} validation step(s) and "
+             f"{len(live_input['expected_results'])} expected result(s) captured."),
     ]
 
     log_agent_file(
@@ -836,7 +844,9 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
     )
 
     try:
+        new_logs.append(note("Asking the model for a test plan."))
         stp_plan = _generate_stp_plan(requirement, rerun_prompt_context(state, "stp_preparation"))
+        new_logs.append(note("Test plan accepted. Writing the workbook."))
         output_path = generate_workbook(
             requirement=requirement,
             output_path=_ticket_output_path(ticket_id),
@@ -850,12 +860,7 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
         stp_plan["artifact_path"] = str(output_path)
         stp_plan["source"] = "gemini"
 
-        new_logs.extend(
-            [
-                f"[{timestamp}] [STP Preparation Agent] STP data generated successfully for ticket '{ticket_id}'.",
-                f"[{timestamp}] [STP Preparation Agent] STP workbook generated successfully at {output_path}.",
-            ]
-        )
+        new_logs.append(note(f"STP workbook generated successfully at {output_path}."))
         log_agent_file(
             "stp_preparation",
             "final_result",
@@ -876,12 +881,10 @@ def run_stp_preparation(state: AgentState) -> dict[str, Any]:
         }
     except Exception as exc:
         error_message = f"STP preparation failed: {exc}"
-        new_logs.extend(
-            [
-                f"[{timestamp}] [STP Preparation Agent] Error: {error_message}",
-                f"[{timestamp}] [STP Preparation Agent] Retry STP preparation after resolving the reported issue.",
-            ]
-        )
+        new_logs.extend([
+            note(f"Error: {error_message}"),
+            note("Retry STP preparation after resolving the reported issue."),
+        ])
 
         # Keep the graph at its retry gate, but never treat a failed result as approvable output.
         failed_output = {"ticket_id": ticket_id, "error": error_message, "test_cases": []}

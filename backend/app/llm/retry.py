@@ -14,9 +14,9 @@ import os
 import time
 from typing import Any, Callable, Optional
 
-from app.env_config import env_int, env_str
-from app.run_events import publish_current_run_event
-from app.utils import log_agent_message
+from app.core.env_config import env_int, env_str
+from app.runs.events import publish_current_run_event
+from app.core.terminal_logging import log_agent_message
 
 _TRANSIENT_MARKERS = (
     "503", "429", "500", "502", "504", "unavailable", "high demand", "overloaded", "rate limit",

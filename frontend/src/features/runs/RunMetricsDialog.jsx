@@ -1,6 +1,7 @@
 import React, { useContext, useEffect, useState } from 'react';
-import { AgentTimingContext, agentSeconds } from './agentTiming';
+import { AgentTimingContext, agentSeconds } from '../../utils/agentTiming';
 import { X } from 'lucide-react';
+import Modal from '../../components/Modal';
 
 const formatNumber = (value) => {
   const parsed = Number(value);
@@ -75,24 +76,20 @@ export default function RunMetricsDialog({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
 
+  if (!isOpen) return null;
+
   return (
-    <div
-      aria-hidden={!isOpen}
-      inert={!isOpen}
-      className={`fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-3 pt-16 transition-opacity duration-200 ease-out motion-reduce:transition-none sm:justify-end sm:p-5 sm:pt-16 ${
-        isOpen ? 'opacity-100' : 'pointer-events-none opacity-0'
-      }`}
+    <Modal
+      className="items-start justify-center overflow-y-auto bg-black/40 p-3 pt-16 sm:justify-end sm:p-5 sm:pt-16"
       onMouseDown={(event) => {
-        if (isOpen && event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) onClose();
       }}
     >
       <section
-        role={isOpen ? 'dialog' : undefined}
-        aria-modal={isOpen ? 'true' : undefined}
+        role="dialog"
+        aria-modal="true"
         aria-labelledby="run-metrics-title"
-        className={`w-full max-w-2xl origin-top-right overflow-hidden rounded-2xl border border-line bg-surface text-fg shadow-overlay transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none ${
-          isOpen ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-2 scale-[0.96] opacity-0'
-        }`}
+        className="modal-panel w-full max-w-2xl overflow-hidden rounded-2xl border border-line bg-surface text-fg shadow-overlay"
       >
         <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
           <div>
@@ -180,7 +177,7 @@ export default function RunMetricsDialog({
           </div>
         </div>
       </section>
-    </div>
+    </Modal>
   );
 }
 

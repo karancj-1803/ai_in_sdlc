@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from requests.auth import HTTPBasicAuth
 
-from app.agents.jira_ingestion import build_jira_auth, get_jira_auth_mode
+from app.agents.jira_ingestion.agent import build_jira_auth, get_jira_auth_mode
 
 
 class JiraIngestionAuthTests(unittest.TestCase):

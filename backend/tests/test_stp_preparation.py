@@ -3,11 +3,11 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from app.agents.stp_preparation import generate_stp_data, normalize_stp_action, run_stp_preparation
+from app.agents.stp_preparation.agent import generate_stp_data, normalize_stp_action, run_stp_preparation
 
 
 class STPPreparationWorkflowTests(unittest.TestCase):
-    @patch("app.agents.stp_preparation.generate_stp_data")
+    @patch("app.agents.stp_preparation.agent.generate_stp_data")
     def test_run_stp_preparation_uses_agent_state_and_returns_workflow_contract(self, mock_generate_stp_data):
         mock_generate_stp_data.return_value = {
             "summary": {"title": "System Test Plan - LMSC-100724", "version": "1.0"},
@@ -96,8 +96,8 @@ class STPPreparationWorkflowTests(unittest.TestCase):
             run_stp_preparation(state)
 
     @patch.dict("os.environ", {"STP_LLM_MAX_RETRIES": "3", "STP_LLM_RETRY_BACKOFF_SECONDS": "1", "LLM_FALLBACK_MODEL": ""})
-    @patch("app.agents.stp_preparation.time.sleep")
-    @patch("app.agents.stp_preparation._get_client")
+    @patch("app.agents.stp_preparation.agent.time.sleep")
+    @patch("app.agents.stp_preparation.agent._get_client")
     def test_generate_stp_data_retries_transient_llm_failure(self, mock_get_client, mock_sleep):
         valid_data = {
             "summary": {"title": "System Test Plan - TEST-1", "version": "1.0"},
@@ -125,8 +125,8 @@ class STPPreparationWorkflowTests(unittest.TestCase):
         self.assertEqual(client.models.generate_content.call_count, 2)
         mock_sleep.assert_called_once_with(1)
 
-    @patch("app.agents.stp_preparation.time.sleep")
-    @patch("app.agents.stp_preparation._get_client")
+    @patch("app.agents.stp_preparation.agent.time.sleep")
+    @patch("app.agents.stp_preparation.agent._get_client")
     def test_generate_stp_data_does_not_retry_permanent_llm_failure(self, mock_get_client, mock_sleep):
         client = SimpleNamespace()
         client.close = lambda: None

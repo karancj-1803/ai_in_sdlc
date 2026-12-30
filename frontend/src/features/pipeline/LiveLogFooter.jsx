@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Terminal, ChevronUp, ChevronDown, ArrowDown } from 'lucide-react';
-import CopyButton from './CopyButton';
+import CopyButton from '../../components/CopyButton';
 
 const MIN_LOG_HEIGHT = 140;
 const MAX_LOG_HEIGHT = 420;
@@ -55,8 +55,8 @@ const LiveLogFooter = ({ logs = [], inspectorOpen = false }) => {
   };
 
   const lineTone = (log) =>
-    log.includes('PASSED') || log.includes('Successfully') ? 'text-ok'
-      : log.includes('PAUSED') || log.includes('Mode') ? 'text-warn'
+    log.includes('PASSED') || log.includes('successfully') ? 'text-ok'
+      : log.includes('PAUSED') || log.includes('Model busy') ? 'text-warn'
         : 'text-fg-muted';
 
   const latest = logs.length > 0 ? logs[logs.length - 1] : 'No events yet';
@@ -67,9 +67,14 @@ const LiveLogFooter = ({ logs = [], inspectorOpen = false }) => {
       style={{ height: `${COLLAPSED_HEIGHT}px` }}
       onKeyDown={(event) => { if (event.key === 'Escape' && isExpanded) setIsExpanded(false); }}
     >
-      {isExpanded && (
+      {/* Always mounted so it can slide both ways. overflow-clip hides it behind the bar
+          while closed without giving the page anything to scroll to; the padding leaves room for the shadow. */}
+      <div
+        inert={!isExpanded}
+        className={`pointer-events-none absolute bottom-full left-0 right-0 overflow-clip pt-12 ${inspectorOpen ? 'xl:right-[25.75rem]' : ''}`}
+      >
         <div
-          className={`absolute bottom-full left-0 right-0 flex max-h-[40vh] flex-col border-t border-line bg-surface shadow-overlay xl:max-h-[60vh] ${inspectorOpen ? 'xl:right-[25.75rem]' : ''}`}
+          className={`relative flex max-h-[40vh] flex-col border-t border-line bg-surface transition-[translate,visibility] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] xl:max-h-[60vh] ${isExpanded ? 'pointer-events-auto visible translate-y-0 shadow-overlay' : 'invisible translate-y-full'}`}
           style={{ height: `${panelHeight}px` }}
         >
           <div
@@ -118,14 +123,14 @@ const LiveLogFooter = ({ logs = [], inspectorOpen = false }) => {
             </button>
           )}
         </div>
-      )}
+      </div>
 
       <button
         type="button"
         onClick={() => setIsExpanded((v) => !v)}
         aria-expanded={isExpanded}
         aria-controls="run-log"
-        className="flex h-10 w-full shrink-0 items-center justify-between gap-4 px-4 text-left transition-colors hover:bg-surface-2"
+        className="flex h-10 w-full shrink-0 items-center justify-between gap-4 px-4 text-left transition-colors hover:bg-surface-2 active:!transform-none"
       >
         <span className="flex shrink-0 items-center gap-2">
           <Terminal size={16} className="text-fg-subtle" aria-hidden="true" />

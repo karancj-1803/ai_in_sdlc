@@ -1,18 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Card, Sub } from './PanelKit';
-import { API_BASE_URL } from '../config';
-import AttachmentPreviewModal from './AttachmentPreviewModal';
-
-const formatText = (value) => {
-  if (value === null || value === undefined || value === '') return '—';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
-  if (typeof value === 'object') return JSON.stringify(value, null, 2);
-  return String(value);
-};
-
-const DetailRow = ({ label, value }) => <Sub label={label} value={value} />;
+import { Card, Sub } from '../../../components/PanelKit';
+import { API_BASE_URL } from '../../../config';
+import AttachmentPreviewModal from '../../../components/AttachmentPreviewModal';
+import ThemedSelect from '../../../components/ThemedSelect';
+import { formatText } from '../../../utils/format';
 
 const normalizeOutputFile = (value) => {
   if (!value) return null;
@@ -33,6 +24,8 @@ const normalizeOutputFile = (value) => {
 };
 
 const EMPTY_CASE = { description: '', precondition: '', steps: '', expected_result: '', priority: 'medium' };
+const PRIORITIES = ['critical', 'high', 'medium', 'low']
+  .map((level) => ({ value: level, label: level[0].toUpperCase() + level.slice(1) }));
 const FIELD = 'w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none placeholder:text-fg-subtle focus:border-accent';
 
 // Test cases the reviewer adds by hand. They are sent when the step is approved: the backend numbers
@@ -101,10 +94,12 @@ const AddTestCase = ({ cases, onChange, onEditingChange }) => {
             <textarea id="tc-expected" rows={2} value={form.expected_result} onChange={set('expected_result')} className={FIELD} placeholder="An error message is shown and the user stays signed out" />
           </div>
           <div>
-            <label htmlFor="tc-priority" className="mb-1 block text-xs font-semibold text-fg-muted">Priority</label>
-            <select id="tc-priority" value={form.priority} onChange={set('priority')} className={FIELD}>
-              {['critical', 'high', 'medium', 'low'].map((level) => <option key={level} value={level}>{level[0].toUpperCase() + level.slice(1)}</option>)}
-            </select>
+            <ThemedSelect
+              label="Priority"
+              value={form.priority}
+              options={PRIORITIES}
+              onChange={(priority) => setForm((prev) => ({ ...prev, priority }))}
+            />
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => { setForm(EMPTY_CASE); setIsOpen(false); }} className="rounded-full border border-line-strong bg-surface px-4 py-1.5 text-sm font-medium text-fg hover:bg-surface-2">Cancel</button>
@@ -126,7 +121,6 @@ export default function STPPreparationMetadata({ data, canEdit = false, newCases
   const testCases = Array.isArray(payload.test_cases) ? payload.test_cases : [];
 
   const title = summary.title || metadata.objective || 'System Test Plan';
-  const ticketId = payload.ticket_id || metadata.ticket_id || 'N/A';
   const objective = metadata.objective || 'No objective captured.';
   const outputPath = payload.output_path || payload.artifact_path || payload.file_path || null;
   const outputFileName = useMemo(() => {

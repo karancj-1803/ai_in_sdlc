@@ -1,16 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Card, Sub } from './PanelKit';
-import CopyButton from './CopyButton';
-
-const normalizeList = (value) => {
-  if (Array.isArray(value)) return value.filter((item) => item !== null && item !== undefined && item !== '');
-  if (typeof value === 'string' && value.trim()) return [value.trim()];
-  return [];
-};
-
-const Section = Card;
-
-const Detail = ({ label, value }) => <Sub label={label} value={value} />;
+import { Card, Sub } from '../../../components/PanelKit';
+import CopyButton from '../../../components/CopyButton';
+import { normalizeList } from '../../../utils/format';
 
 // Turn a unified diff into numbered rows. The +/- sign is a real column, not only a colour,
 // so added and removed lines stay distinguishable without relying on red versus green.
@@ -124,7 +115,7 @@ const PatchEditor = ({ patches, files, savedEdits, onSave, onEditingChange }) =>
   const editedCount = (savedEdits || []).reduce((n, e) => n + e.changes.length, 0);
 
   return (
-    <Section
+    <Card
       title="Edit patch"
       action={!isEditing ? (
         <button type="button" onClick={startEditing} className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2">
@@ -168,7 +159,7 @@ const PatchEditor = ({ patches, files, savedEdits, onSave, onEditingChange }) =>
           </div>
         </div>
       )}
-    </Section>
+    </Card>
   );
 };
 
@@ -198,54 +189,54 @@ export default function CodeDevelopmentMetadata({ data, canEdit = false, edits =
 
   return (
     <div className="space-y-3 text-fg">
-      <Section title="Patch summary">
+      <Card title="Patch summary">
         <div className="grid grid-cols-2 gap-2">
-          <Detail label="Ticket" value={payload.ticket_id || 'N/A'} />
-          <Detail label="Risk" value={payload.risk || patch.risk} />
+          <Sub label="Ticket" value={payload.ticket_id || 'N/A'} />
+          <Sub label="Risk" value={payload.risk || patch.risk} />
         </div>
         <div className="mt-2">
-          <Detail label="Summary" value={payload.summary || patch.summary} />
+          <Sub label="Summary" value={payload.summary || patch.summary} />
         </div>
-      </Section>
+      </Card>
 
       {canEdit && onEditsChange && patchEntries.length > 0 && patchEntries.length === displayFiles.length && (
         <PatchEditor patches={patchEntries} files={displayFiles} savedEdits={edits} onSave={onEditsChange} onEditingChange={onEditingChange} />
       )}
 
-      <Section title="Validation">
+      <Card title="Validation">
         <div className="grid grid-cols-2 gap-2">
-          <Detail label="Match count" value={validation.match_count ?? '—'} />
-          <Detail label="Status" value={payload.status || 'Generated'} />
-          <Detail label="Patch source" value={{
+          <Sub label="Match count" value={validation.match_count ?? '—'} />
+          <Sub label="Status" value={payload.status || 'Generated'} />
+          <Sub label="Patch source" value={{
             edited: 'Edited by you',
             model: 'Model-written patch',
             analysis_fixes_fallback: 'Checked fix from analysis (the model could not write a valid patch)',
             mixed: 'Model-written, with the checked fix from analysis for some files',
             analysis_fixes: 'Checked fixes from analysis',
           }[validation.source] || '—'} />
-          <Detail label="Files changed" value={diffs.length || '—'} />
+          <Sub label="Files changed" value={diffs.length || '—'} />
         </div>
         {normalizeList(validation.model_errors).length > 0 && (
           <div className="mt-2">
-            <Detail label="Why the model patch was not used" value={normalizeList(validation.model_errors)} />
+            <Sub label="Why the model patch was not used" value={normalizeList(validation.model_errors)} />
           </div>
         )}
         {normalizeList(payload.remaining_fixes).length > 0 && (
           <div className="mt-2">
-            <Detail label="Edits not patched" value={normalizeList(payload.remaining_fixes).map((fix) => fix?.problem || fix?.file || String(fix))} />
+            <Sub label="Edits not patched" value={normalizeList(payload.remaining_fixes).map((fix) => fix?.problem || fix?.file || String(fix))} />
           </div>
         )}
         {structuralWarnings.length > 0 && (
           <div className="mt-2">
-            <Detail label="Structural warnings" value={structuralWarnings} />
+            <Sub label="Structural warnings" value={structuralWarnings} />
           </div>
         )}
         {normalizeList(structuralValidation.warnings).length > 0 && (
           <div className="mt-2">
-            <Detail label="Structural validation" value={normalizeList(structuralValidation.warnings)} />
+            <Sub label="Structural validation" value={normalizeList(structuralValidation.warnings)} />
           </div>
         )}
-      </Section>
+      </Card>
 
       {diffs.some((item) => item.diff) ? (
         <div className="space-y-3">
@@ -259,7 +250,7 @@ export default function CodeDevelopmentMetadata({ data, canEdit = false, edits =
       ) : diffText ? (
         <FileDiff path={diffs.length === 1 ? diffs[0].file_path : 'All changes'} diff={diffText} defaultOpen />
       ) : patchChanges.length > 0 ? (
-        <Section title="Proposed changes">
+        <Card title="Proposed changes">
           <div className="space-y-2">
             {patchChanges.map((change, index) => (
               <div key={index} className="space-y-2 border-t border-line pt-2.5 first:border-t-0 first:pt-0">
@@ -281,9 +272,9 @@ export default function CodeDevelopmentMetadata({ data, canEdit = false, edits =
               </div>
             ))}
           </div>
-        </Section>
+        </Card>
       ) : (
-        <Section title="Patched files"><div className="text-xs text-fg-subtle">No patched files reported.</div></Section>
+        <Card title="Patched files"><div className="text-xs text-fg-subtle">No patched files reported.</div></Card>
       )}
     </div>
   );

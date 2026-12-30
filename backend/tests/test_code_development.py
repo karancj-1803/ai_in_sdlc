@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from app.agents.code_development import CodingAgent, PatchChange, PatchProposal
+from app.agents.code_development.agent import CodingAgent, PatchChange, PatchProposal
 
 
 class CodeDevelopmentTests(unittest.TestCase):
@@ -258,7 +258,7 @@ class CodeDevelopmentTests(unittest.TestCase):
         self.assertTrue(agent.validate_structure(Path("a.xml"), xml, "<a><b></a>\n")["warnings"])
 
     def _need_oxc(self):
-        from app.agents import code_checks
+        from app.agents.code_development import code_checks
         if not (code_checks.TOOLS_DIR / "node_modules" / "rolldown").is_dir():
             self.skipTest("backend/tools is not installed (run npm install there)")
 
@@ -273,7 +273,7 @@ class CodeDevelopmentTests(unittest.TestCase):
 
     def test_tsx_generics_enums_and_jsx_in_js_files_parse(self):
         self._need_oxc()
-        from app.agents.code_checks import syntax_status
+        from app.agents.code_development.code_checks import syntax_status
         self.assertEqual(syntax_status(Path("a.tsx"), "const a = <T,>(x: T) => <div>{x}</div>\nenum E { A }\n"), "ok")
         self.assertEqual(syntax_status(Path("a.js"), "import x from 'y'\nexport const z = <b/>\n"), "ok")
         self.assertNotIn(syntax_status(Path("a.ts"), "const x: number = ;"), ("ok", "not checked"))
@@ -311,13 +311,13 @@ class CodeDevelopmentTests(unittest.TestCase):
         self.assertEqual(agent.validate_structure(Path("q.sql"), odd, odd + "x\n")["warnings"].count("no longer parses"), 0)
 
     def test_sql_without_sqlglot_and_plsql_files_are_not_judged(self):
-        from app.agents import code_checks
+        from app.agents.code_development import code_checks
         with patch.dict("sys.modules", {"sqlglot": None}):
             self.assertEqual(code_checks.syntax_status(Path("q.sql"), "SELECT ("), "not checked")
         self.assertEqual(code_checks.syntax_status(Path("p.pkb"), "CREATE PACKAGE BODY p AS BEGIN NULL; END;"), "not checked")
 
     def test_without_the_tools_package_jsx_and_css_are_not_judged_and_nothing_crashes(self):
-        from app.agents import code_checks
+        from app.agents.code_development import code_checks
         with patch.object(code_checks, "TOOLS_DIR", Path("does-not-exist")):
             for name in ("a.jsx", "a.tsx", "a.css", "a.scss", "a.less"):
                 self.assertEqual(code_checks.syntax_status(Path(name), "<div>"), "not checked", name)

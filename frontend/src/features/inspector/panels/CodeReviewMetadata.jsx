@@ -1,20 +1,6 @@
 import React from 'react';
-import { Card, Field, FieldGrid, Pill, Sub } from './PanelKit';
-
-const formatText = (value) => {
-  if (value === null || value === undefined || value === '') return '—';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
-  if (typeof value === 'object') return JSON.stringify(value, null, 2);
-  return String(value);
-};
-
-const normalizeList = (value) => {
-  if (Array.isArray(value)) return value.filter((item) => item !== null && item !== undefined && item !== '');
-  if (typeof value === 'string' && value.trim()) return [value.trim()];
-  return [];
-};
+import { Card, Field, FieldGrid, Pill, Sub } from '../../../components/PanelKit';
+import { formatText, normalizeList } from '../../../utils/format';
 
 const resultTone = (result) => {
   const value = String(result || '').toUpperCase();
@@ -32,12 +18,6 @@ const severityTone = (severity) => {
   return 'run';
 };
 
-const number = (value) => {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed.toLocaleString() : '0';
-};
-
-const Detail = ({ label, value }) => <Sub label={label} value={value} />;
 
 const BooleanBadge = ({ label, value }) => (
   <div className="flex items-center justify-between gap-2 border-t border-line pt-2.5 first:border-t-0 first:pt-0">
@@ -99,18 +79,7 @@ export default function CodeReviewMetadataPanel({ data }) {
     : primaryRegion.file ? [primaryRegion] : [];
 
   const confidence = payload.confidence && typeof payload.confidence === 'object' ? payload.confidence : {};
-  const llmAnalysis = payload.llmAnalysis || payload.llm_analysis || {};
-  const llmFindings = normalizeList(llmAnalysis.findings).length
-    ? normalizeList(llmAnalysis.findings)
-    : normalizeList(payload.reviewFindings || payload.review_findings).filter(
-      (finding) => typeof finding !== 'object' || finding.source !== 'static'
-    );
 
-  const llmUsage = payload.llmUsage || payload.llm_usage || {};
-  const inputTokens = llmUsage.input_tokens ?? llmUsage.inputTokens ?? llmUsage.prompt_tokens ?? llmUsage.promptTokens ?? 0;
-  const outputTokens = llmUsage.output_tokens ?? llmUsage.outputTokens ?? llmUsage.completion_tokens ?? llmUsage.completionTokens ?? 0;
-  const totalTokens = llmUsage.total_tokens ?? llmUsage.totalTokens ?? (Number(inputTokens) + Number(outputTokens));
-  const usageAvailable = llmUsage.usage_available ?? llmUsage.usageAvailable;
 
   const overallResult = payload.overallResult || payload.overall_result || 'REVIEW_INCOMPLETE';
   const readyForMerge = payload.readyForMerge ?? payload.ready_for_merge ?? payload.is_passed ?? false;
@@ -124,11 +93,11 @@ export default function CodeReviewMetadataPanel({ data }) {
           <Pill tone={readyForMerge ? 'ok' : 'danger'}>{readyForMerge ? 'Ready for merge' : 'Not ready'}</Pill>
         </div>
         <div className="mt-3 space-y-3">
-          {payload.ticketId || payload.ticket_id ? <Detail label="Ticket" value={payload.ticketId || payload.ticket_id} /> : null}
-          <Detail label="Summary" value={payload.summary} />
-          <Detail label="Final decision" value={payload.finalDecisionReason || payload.final_decision_reason || payload.recommendation} />
-          {typeof confidence.score === 'number' && <Detail label="Confidence" value={`${confidence.score}%`} />}
-          {normalizeList(confidence.reasoning).length > 0 && <Detail label="Confidence reasoning" value={normalizeList(confidence.reasoning)} />}
+          {payload.ticketId || payload.ticket_id ? <Sub label="Ticket" value={payload.ticketId || payload.ticket_id} /> : null}
+          <Sub label="Summary" value={payload.summary} />
+          <Sub label="Final decision" value={payload.finalDecisionReason || payload.final_decision_reason || payload.recommendation} />
+          {typeof confidence.score === 'number' && <Sub label="Confidence" value={`${confidence.score}%`} />}
+          {normalizeList(confidence.reasoning).length > 0 && <Sub label="Confidence reasoning" value={normalizeList(confidence.reasoning)} />}
         </div>
       </Card>
 
@@ -178,7 +147,7 @@ export default function CodeReviewMetadataPanel({ data }) {
 
       {providerError && (
         <Card title="Provider / review error">
-          <Detail label="Message" value={providerError} />
+          <Sub label="Message" value={providerError} />
         </Card>
       )}
     </div>

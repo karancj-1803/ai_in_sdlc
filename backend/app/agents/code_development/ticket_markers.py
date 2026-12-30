@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from typing import Optional, Tuple
 
-from app.agents.code_checks import jsx_tag_balance, mask
+from app.agents.code_development.code_checks import jsx_tag_balance, mask
 
 SLASH, HASH, DASH, QUOTE = ("//", ""), ("#", ""), ("--", ""), ("'", "")
 BLOCK, MARKUP = ("/*", "*/"), ("<!--", "-->")

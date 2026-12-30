@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from app.agents import stp_preparation as prep
+from app.agents.stp_preparation import agent as prep
 from app.agents.stp_execution_agent.agent import executor as ex
 from app.agents.stp_execution_agent.agent.config import Settings
 from app.agents.stp_execution_agent.agent.models import TestCase, TestStep
@@ -311,7 +311,7 @@ class PromptGuidanceTests(unittest.TestCase):
         for text in ("AMBIGUOUS_SELECTOR", "${TODAY}", "Never return only actions"):
             self.assertIn(text, SYSTEM_PROMPT)
 
-    @patch("app.agents.stp_preparation._get_client")
+    @patch("app.agents.stp_preparation.agent._get_client")
     def test_stp_prompt_covers_seed_data_and_dates(self, mock_client):
         captured = {}
 
@@ -348,8 +348,8 @@ class UnavailableModelTests(unittest.TestCase):
         self.assertTrue(prep._is_retryable_stp_error(self.OVERLOADED))
 
     @patch.dict(os.environ, {"STP_LLM_MAX_RETRIES": "2", "STP_FALLBACK_MODEL": ""}, clear=False)
-    @patch("app.agents.stp_preparation.time.sleep")
-    @patch("app.agents.stp_preparation._get_client")
+    @patch("app.agents.stp_preparation.agent.time.sleep")
+    @patch("app.agents.stp_preparation.agent._get_client")
     def test_retries_until_the_model_recovers(self, mock_client, mock_sleep):
         client = self._client([self.OVERLOADED, self.OVERLOADED, self._valid_response()])
         mock_client.return_value = client
@@ -358,8 +358,8 @@ class UnavailableModelTests(unittest.TestCase):
         self.assertEqual(client.models.generate_content.call_count, 3)
 
     @patch.dict(os.environ, {"STP_LLM_MAX_RETRIES": "1", "STP_FALLBACK_MODEL": "backup-model"}, clear=False)
-    @patch("app.agents.stp_preparation.time.sleep")
-    @patch("app.agents.stp_preparation._get_client")
+    @patch("app.agents.stp_preparation.agent.time.sleep")
+    @patch("app.agents.stp_preparation.agent._get_client")
     def test_switches_to_fallback_model_after_retries(self, mock_client, mock_sleep):
         client = self._client([self.OVERLOADED, self.OVERLOADED, self._valid_response()])
         mock_client.return_value = client
@@ -369,8 +369,8 @@ class UnavailableModelTests(unittest.TestCase):
         self.assertEqual(len(models_used), 3)
 
     @patch.dict(os.environ, {"STP_LLM_MAX_RETRIES": "1", "STP_FALLBACK_MODEL": ""}, clear=False)
-    @patch("app.agents.stp_preparation.time.sleep")
-    @patch("app.agents.stp_preparation._get_client")
+    @patch("app.agents.stp_preparation.agent.time.sleep")
+    @patch("app.agents.stp_preparation.agent._get_client")
     def test_node_returns_error_state_instead_of_raising(self, mock_client, mock_sleep):
         mock_client.return_value = self._client(self.OVERLOADED)
         state = {

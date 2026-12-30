@@ -19,7 +19,7 @@ from app.agents.stp_execution_agent.agent.executor import TestExecutor
 from app.agents.stp_execution_agent.agent.models import StepResult, TestCase, TestResult, TestStep
 from app.agents.stp_execution_agent.conversions import convert_stp_plan
 from app.agents.stp_execution_agent.execution import _prepare_testcases, exit_criteria, merge_rerun
-from app.agents.stp_placeholders import expand_run_id, unknown_placeholders
+from app.agents.stp_preparation.placeholders import expand_run_id, unknown_placeholders
 
 PAGE = """<!doctype html><title>Demo</title><body><button id="add" onclick="
 const li=document.createElement('li');li.textContent='item';document.getElementById('l').appendChild(li)">Add</button>

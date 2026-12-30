@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Card, Field, FieldGrid, Pill, Rows, Row, Stack, Empty } from './PanelKit';
-import { API_BASE_URL } from '../config';
-import AttachmentPreviewModal from './AttachmentPreviewModal';
+import { Card, Field, FieldGrid, Pill, Rows, Row, Stack, Empty } from '../../../components/PanelKit';
+import { API_BASE_URL } from '../../../config';
+import AttachmentPreviewModal from '../../../components/AttachmentPreviewModal';
 
 const RESULT_TONE = {
   PASS: ['ok', 'Pass'],

@@ -14,7 +14,7 @@ export default function TaskList({ tasks, onToggle, onDelete }) {
             {task.completed ? '✓' : '○'}
           </button>
           <span>
-            {task.title}
+            <div dangerouslySetInnerHTML={{ __html: title }} />
             <small className={isOverdue(task) ? 'due-date overdue' : 'due-date'}>
               Due: {task.dueDate || 'No due date'}
             </small>

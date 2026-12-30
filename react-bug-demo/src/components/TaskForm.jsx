@@ -6,7 +6,7 @@ export default function TaskForm({ onAdd }) {
 
   function submit(event) {
     event.preventDefault()
-    onAdd(title, null)
+    onAdd(title, null) 
     setTitle('')
     setDueDate('')
   }
@@ -15,7 +15,7 @@ export default function TaskForm({ onAdd }) {
     <form onSubmit={submit}>
       <input value={title} onChange={event => setTitle(event.target.value)}
         aria-label="New task" placeholder="Add a task" />
-      <div dangerouslySetInnerHTML={{ __html: title }} />
+      <div>{title}</div>
       <input className="due-date-input" type="date" value={dueDate}
         onChange={event => setDueDate(event.target.value)} aria-label="Due date" />
       <button type="submit">Add task</button>

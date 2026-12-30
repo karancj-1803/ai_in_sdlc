@@ -7,14 +7,16 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
 from app import main
-from app.agents.jira_ingestion import get_ticket_details
+from api_patch import patch_api
+from app.api.routes import approvals
+from app.agents.jira_ingestion.agent import get_ticket_details
 
 
 class JiraCredentialOutputTests(unittest.TestCase):
     def _run(self, auth_mode):
         response = MagicMock(status_code=401)
         output = io.StringIO()
-        with patch("app.agents.jira_ingestion.requests.get", return_value=response):
+        with patch("app.agents.jira_ingestion.agent.requests.get", return_value=response):
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
                 with self.assertRaises(ValueError):
                     get_ticket_details(
@@ -34,10 +36,10 @@ class RejectionTests(unittest.TestCase):
         graph = MagicMock()
         graph.get_state.return_value.values = {}
         worker_result = {}
-        with patch.object(main, "graph", graph), \
-             patch.object(main, "_run_workflow_worker", return_value=worker_result) as run_worker, \
-             patch.object(main, "log_agent_terminal"), \
-             patch.object(main, "log_agent_file"):
+        with patch_api("graph", graph), \
+             patch_api("_run_workflow_worker", return_value=worker_result) as run_worker, \
+             patch_api("log_agent_terminal"), \
+             patch_api("log_agent_file"):
             response = TestClient(main.app).post(
                 "/api/v1/approve",
                 json={"ticket_id": "DEMO-1", "thread_id": "t", "decision": decision, "approval_text": approval_text},
@@ -69,7 +71,7 @@ class RejectionTests(unittest.TestCase):
             next=("human_approval",),
         )
 
-        with patch.object(main, "graph", graph):
+        with patch_api("graph", graph):
             response = TestClient(main.app).post(
                 "/api/v1/approve",
                 json={"ticket_id": "DEMO-1", "thread_id": "t", "decision": "approved"},
@@ -93,14 +95,14 @@ class ReviewReworkApiTests(unittest.TestCase):
             "decision": decision,
             "approval_text": approval_text,
         }
-        with patch.object(main, "graph", graph), \
-             patch.object(main, "log_agent_terminal"), \
-             patch.object(main, "log_agent_file"):
+        with patch_api("graph", graph), \
+             patch_api("log_agent_terminal"), \
+             patch_api("log_agent_file"):
             response = TestClient(main.app).post("/api/v1/approve", json=payload)
         return response, graph
 
     def test_failed_review_rework_resumes_with_rework_decision(self):
-        with patch.object(main, "_run_workflow_worker") as run_worker:
+        with patch_api("_run_workflow_worker") as run_worker:
             response, _graph = self._post({
                 "ticket_id": "DEMO-1",
                 "pending_approval": "code_review",
@@ -129,7 +131,7 @@ class ReviewReworkApiTests(unittest.TestCase):
             "ticket_id": "DEMO-1",
             "pending_approval": "code_review",
             "review_feedback": {"overallResult": "FAIL"},
-            "rework_count": main.MAX_REWORK_ATTEMPTS,
+            "rework_count": approvals.MAX_REWORK_ATTEMPTS,
         })
 
         self.assertEqual(response.status_code, 409)
@@ -180,10 +182,10 @@ class RerunWorkflowTests(unittest.TestCase):
         )
         worker_result = {"current_step": "jira_analysis"}
 
-        with patch.object(main, "graph", graph), \
-             patch.object(main, "_run_workflow_worker", return_value=worker_result) as run_worker, \
-             patch.object(main, "log_agent_terminal"), \
-             patch.object(main, "log_agent_file"):
+        with patch_api("graph", graph), \
+             patch_api("_run_workflow_worker", return_value=worker_result) as run_worker, \
+             patch_api("log_agent_terminal"), \
+             patch_api("log_agent_file"):
             response = TestClient(main.app).post(
                 "/api/v1/rerun",
                 json={
@@ -221,10 +223,10 @@ class RerunWorkflowTests(unittest.TestCase):
         )
         worker_result = {"current_step": "stp_execution"}
 
-        with patch.object(main, "graph", graph), \
-             patch.object(main, "_run_workflow_worker", return_value=worker_result) as run_worker, \
-             patch.object(main, "log_agent_terminal"), \
-             patch.object(main, "log_agent_file"):
+        with patch_api("graph", graph), \
+             patch_api("_run_workflow_worker", return_value=worker_result) as run_worker, \
+             patch_api("log_agent_terminal"), \
+             patch_api("log_agent_file"):
             response = TestClient(main.app).post(
                 "/api/v1/rerun",
                 json={"ticket_id": "DEMO-1", "thread_id": "run-1"},
@@ -246,7 +248,7 @@ class RerunWorkflowTests(unittest.TestCase):
             next=(),
         )
 
-        with patch.object(main, "graph", graph):
+        with patch_api("graph", graph):
             response = TestClient(main.app).post(
                 "/api/v1/rerun",
                 json={"ticket_id": "DEMO-1", "thread_id": "run-1"},

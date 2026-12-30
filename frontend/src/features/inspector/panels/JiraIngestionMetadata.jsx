@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Card, Sub } from './PanelKit';
+import { Card, Sub } from '../../../components/PanelKit';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { API_BASE_URL } from '../config';
-import AttachmentPreviewModal from './AttachmentPreviewModal';
+import { API_BASE_URL } from '../../../config';
+import AttachmentPreviewModal from '../../../components/AttachmentPreviewModal';
 
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -66,8 +66,6 @@ const formatText = (value) => {
   if (isPlainObject(value)) return JSON.stringify(value, null, 2);
   return String(value);
 };
-
-const DetailRow = ({ label, value }) => <Sub label={label} value={value} />;
 
 export default function JiraIngestionMetadata({ data, onUpdateArtifact, onEditingChange }) {
   const [expandedAttachment, setExpandedAttachment] = useState(null);
@@ -155,9 +153,6 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact, onEditin
 
       return blocks.map((entry, index) => {
         const original = originalComments[index] || originalComments[0] || {};
-        const authorName = isPlainObject(original)
-          ? (original.author_name || original.author || original.user || 'Unknown user')
-          : 'Unknown user';
 
         return {
           ...original,
@@ -235,51 +230,53 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact, onEditin
 
   return (
     <div className="space-y-3 text-fg">
-      <div className={`-mx-1 flex min-h-9 items-center justify-between gap-2 px-1 py-1 `}>
-        <span className="text-xs font-medium text-warn" role="status">{isEditing ? 'Unsaved edits. Save or cancel before approving.' : ''}</span>
-        {!isEditing ? (
-          <button
-            type="button"
-            onClick={() => {
-              syncEditedFields();
-              setIsEditing(true);
-            }}
-            className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2"
-          >
-            Edit ticket details
-          </button>
-        ) : (
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={handleSaveEdits}
-              className="rounded-full bg-fg px-3 py-1 text-xs font-medium text-bg hover:opacity-90"
-            >
-              Save
-            </button>
+      {onUpdateArtifact && (
+        <div className={`-mx-1 flex min-h-9 items-center justify-between gap-2 px-1 py-1 `}>
+          <span className="text-xs font-medium text-warn" role="status">{isEditing ? 'Unsaved edits. Save or cancel before approving.' : ''}</span>
+          {!isEditing ? (
             <button
               type="button"
               onClick={() => {
                 syncEditedFields();
-                setIsEditing(false);
+                setIsEditing(true);
               }}
               className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2"
             >
-              Cancel
+              Edit ticket details
             </button>
-          </div>
-        )}
-      </div>
+          ) : (
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleSaveEdits}
+                className="rounded-full bg-fg px-3 py-1 text-xs font-medium text-bg hover:opacity-90"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  syncEditedFields();
+                  setIsEditing(false);
+                }}
+                className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       <Card title="Details">
         <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-          <DetailRow label="Ticket ID" value={ticketId} />
-          <DetailRow label="Priority" value={priority} />
-          <DetailRow label="Status" value={status} />
-          <DetailRow label="Type" value={issueType} />
+          <Sub label="Ticket ID" value={ticketId} />
+          <Sub label="Priority" value={priority} />
+          <Sub label="Status" value={status} />
+          <Sub label="Type" value={issueType} />
           <div className="col-span-2">
             {!isEditing ? (
-              <DetailRow label="Summary" value={summary} />
+              <Sub label="Summary" value={summary} />
             ) : (
               <label className="block">
                 <span className="mb-1 block text-xs font-medium text-fg-muted">Summary</span>
@@ -301,13 +298,13 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact, onEditin
             <ReactMarkdown
               remarkPlugins={[remarkGfm]}
               components={{
-                p: ({ node, ...props }) => <p className="mb-2 last:mb-0" {...props} />,
-                a: ({ node, ...props }) => <a className="text-accent underline underline-offset-2 hover:text-accent" target="_blank" rel="noreferrer" {...props} />,
-                ul: ({ node, ...props }) => <ul className="mb-2 list-disc space-y-1 pl-5" {...props} />,
-                ol: ({ node, ...props }) => <ol className="mb-2 list-decimal space-y-1 pl-5" {...props} />,
-                li: ({ node, ...props }) => <li className="text-fg" {...props} />,
-                strong: ({ node, ...props }) => <strong className="font-semibold text-fg" {...props} />,
-                em: ({ node, ...props }) => <em className="italic text-fg" {...props} />,
+                p: ({ node: _node, ...props }) => <p className="mb-2 last:mb-0" {...props} />,
+                a: ({ node: _node, ...props }) => <a className="text-accent underline underline-offset-2 hover:text-accent" target="_blank" rel="noreferrer" {...props} />,
+                ul: ({ node: _node, ...props }) => <ul className="mb-2 list-disc space-y-1 pl-5" {...props} />,
+                ol: ({ node: _node, ...props }) => <ol className="mb-2 list-decimal space-y-1 pl-5" {...props} />,
+                li: ({ node: _node, ...props }) => <li className="text-fg" {...props} />,
+                strong: ({ node: _node, ...props }) => <strong className="font-semibold text-fg" {...props} />,
+                em: ({ node: _node, ...props }) => <em className="italic text-fg" {...props} />,
                 code: ({ className, children, ...props }) => {
                   const isInline = !className || !className.includes('language-');
                   if (isInline) {
@@ -315,15 +312,15 @@ export default function JiraIngestionMetadata({ data, onUpdateArtifact, onEditin
                   }
                   return <code className={className} {...props}>{children}</code>;
                 },
-                pre: ({ node, ...props }) => <pre className="mb-2 overflow-x-auto rounded-md border border-line bg-surface-2 p-2 text-xs text-fg" {...props} />,
-                blockquote: ({ node, ...props }) => <blockquote className="mb-2 border-l-2 border-accent/30 pl-3 text-fg-muted italic" {...props} />,
-                h1: ({ node, ...props }) => <h1 className="mb-2 text-sm font-bold text-fg" {...props} />,
-                h2: ({ node, ...props }) => <h2 className="mb-2 text-sm font-bold text-fg" {...props} />,
-                h3: ({ node, ...props }) => <h3 className="mb-2 text-xs font-bold text-fg" {...props} />,
-                hr: ({ node, ...props }) => <hr className="my-3 border-line-strong" {...props} />,
-                table: ({ node, ...props }) => <table className="mb-2 w-full border-collapse text-left text-xs" {...props} />,
-                th: ({ node, ...props }) => <th className="border border-line-strong bg-surface-2 px-2 py-1 font-semibold text-fg" {...props} />,
-                td: ({ node, ...props }) => <td className="border border-line-strong px-2 py-1 text-fg" {...props} />,
+                pre: ({ node: _node, ...props }) => <pre className="mb-2 overflow-x-auto rounded-md border border-line bg-surface-2 p-2 text-xs text-fg" {...props} />,
+                blockquote: ({ node: _node, ...props }) => <blockquote className="mb-2 border-l-2 border-accent/30 pl-3 text-fg-muted italic" {...props} />,
+                h1: ({ node: _node, ...props }) => <h1 className="mb-2 text-sm font-bold text-fg" {...props} />,
+                h2: ({ node: _node, ...props }) => <h2 className="mb-2 text-sm font-bold text-fg" {...props} />,
+                h3: ({ node: _node, ...props }) => <h3 className="mb-2 text-xs font-bold text-fg" {...props} />,
+                hr: ({ node: _node, ...props }) => <hr className="my-3 border-line-strong" {...props} />,
+                table: ({ node: _node, ...props }) => <table className="mb-2 w-full border-collapse text-left text-xs" {...props} />,
+                th: ({ node: _node, ...props }) => <th className="border border-line-strong bg-surface-2 px-2 py-1 font-semibold text-fg" {...props} />,
+                td: ({ node: _node, ...props }) => <td className="border border-line-strong px-2 py-1 text-fg" {...props} />,
               }}
             >
               {markdownDescription}

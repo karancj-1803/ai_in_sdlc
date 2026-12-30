@@ -1,13 +1,13 @@
 import React from 'react';
 import { ArrowUp, Check } from 'lucide-react';
-import JiraIngestionMetadata from './JiraIngestionMetadata';
-import JiraAnalysisMetadata from './JiraAnalysisMetadata';
-import CodeAnalysisMetadata from './CodeAnalysisMetadata';
-import CodeDevelopmentMetadata from './CodeDevelopmentMetadata';
-import CodeReviewMetadata from './CodeReviewMetadata';
-import STPPreparationMetadata from './STPPreparationMetadata';
-import STPExecutionMetadata from './STPExecutionMetadata';
-import { Card, Field, FieldGrid, Pill } from './PanelKit';
+import JiraIngestionMetadata from '../inspector/panels/JiraIngestionMetadata';
+import JiraAnalysisMetadata from '../inspector/panels/JiraAnalysisMetadata';
+import CodeAnalysisMetadata from '../inspector/panels/CodeAnalysisMetadata';
+import CodeDevelopmentMetadata from '../inspector/panels/CodeDevelopmentMetadata';
+import CodeReviewMetadata from '../inspector/panels/CodeReviewMetadata.jsx';
+import STPPreparationMetadata from '../inspector/panels/STPPreparationMetadata';
+import STPExecutionMetadata from '../inspector/panels/STPExecutionMetadata';
+import { Card, Field, FieldGrid, Pill } from '../../components/PanelKit';
 import { DEMO_DATA, DEMO_ID } from './landingDemo';
 
 const Closure = () => (

@@ -226,6 +226,18 @@ textarea:focus-visible {
   from { transform: scale(0.6); opacity: 0; }
   to { transform: scale(1); opacity: 1; }
 }
+/* One motion for every popup: the backdrop fades while the panel lifts into place,
+   and both reverse on the way out. */
+@keyframes modal-fade { from { opacity: 0; } }
+@keyframes modal-lift { from { opacity: 0; transform: translateY(12px) scale(0.97); } }
+@keyframes modal-fade-out { to { opacity: 0; } }
+@keyframes modal-drop { to { opacity: 0; transform: translateY(8px) scale(0.98); } }
+.modal-layer { animation: modal-fade 0.22s ease-out both; }
+.modal-panel { animation: modal-lift 0.22s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.modal-leaving { animation: modal-fade-out 0.18s ease-in both; pointer-events: none; }
+.modal-leaving * { animation: none !important; }
+.modal-leaving .modal-panel { animation: modal-drop 0.18s ease-in both !important; }
+
 @keyframes ring-run {
   0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--run) 50%, transparent); }
   70%, 100% { box-shadow: 0 0 0 12px transparent; }

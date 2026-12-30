@@ -1,10 +1,10 @@
 """A retried or reworked step must add to the run's totals and summary, not replace them."""
 import unittest
 
-from app.agents.code_development import CodingAgent
-from app.agents.jira_closure import run_jira_closure
-from app.graph.workflow import wrap_agent_node
-from app.utils import merge_llm_usage
+from app.agents.code_development.agent import CodingAgent
+from app.agents.jira_closure.agent import run_jira_closure
+from app.workflow.pipeline import wrap_agent_node
+from app.llm.usage import merge_llm_usage
 
 from tests.test_jira_closure import FakeLLM, fixed_state
 

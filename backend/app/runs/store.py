@@ -188,7 +188,7 @@ class RunStore:
                 """
                 SELECT event_id, payload, created_at
                 FROM workflow_run_events
-                WHERE run_id = ? AND event_type = 'log'
+                WHERE run_id = ? AND event_type IN ('log', 'agent_started')
                 ORDER BY event_id
                 """,
                 (run_id,),

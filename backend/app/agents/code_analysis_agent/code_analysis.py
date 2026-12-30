@@ -18,16 +18,17 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.env_config import env_path
+from app.runs.events import publish_progress
+from app.core.env_config import env_path
 
 from .agent import investigate
 from .artifact_manager import ensure_artifacts
 from .llm import get_provider
 from .repo_index import RepoIndex
-from app.utils import normalize_llm_usage
+from app.llm.usage import normalize_llm_usage
 
 try:  # inside the real project
-    from app.graph.state import AgentState  # type: ignore
+    from app.workflow.state import AgentState  # type: ignore
     from app.agents.rerun_context import rerun_prompt_context  # type: ignore
 except Exception:  # standalone / tests
     AgentState = dict  # type: ignore
@@ -391,6 +392,7 @@ def build_report(state: Dict[str, Any], llm: Any = None) -> Dict[str, Any]:
         artifact_folder = _artifact_folder(state)
         lifecycle = ensure_artifacts(_workspace_root(state), artifact_folder)
         log.info("Code analysis artifacts %s: %s", lifecycle["action"], artifact_folder)
+        publish_progress("Code Analysis Agent", "Indexing the repository.")
         index = RepoIndex.load(artifact_folder, _workspace_root(state))
         result = investigate(
             {"summary": summary, "description": description, "extra": extra},
@@ -578,11 +580,11 @@ def _failed_report(ticket_id: str, summary: str, cause: str) -> Dict[str, Any]:
 
 
 def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # type: ignore[valid-type]
-    stamp = datetime.datetime.now().strftime("%H:%M:%S")
     jira = state.get("jira_raw_data") or {}
     ticket_id = state.get(
         "ticket_id", jira.get("Ticket Id", jira.get("ticket_id", "UNKNOWN"))
     )
+    started = publish_progress("Code Analysis Agent", f"Investigating '{ticket_id}'.")
     try:
         report = build_report(state, llm)
         code_change = bool(report["code_change_required"])
@@ -597,10 +599,12 @@ def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # 
             "route": route,
             "decision_reason": report["decision_reason"],
             "logs": [
-                f"[{stamp}] [Code Analysis Agent] Investigated '{ticket_id}' with a verified tool-calling loop.",
-                f"[{stamp}] [Code Analysis Agent] status={report['investigation_status']} confidence={report['confidence']}",
-                f"[{stamp}] [Code Analysis Agent] code_change_required={code_change} evidence_items={len(report['evidence'])}"
-                + (f" errors={len(errors)}" if errors else ""),
+                started,
+                publish_progress(
+                    "Code Analysis Agent",
+                    f"Finished: status={report['investigation_status']} confidence={report['confidence']} "
+                    f"code_change_required={code_change} evidence_items={len(report['evidence'])}"
+                    + (f" errors={len(errors)}" if errors else "")),
             ],
             "current_step": "code_analysis",
             "completed_steps": [] if failed else ["code_analysis"],
@@ -618,7 +622,7 @@ def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # 
             "needs_code_change": False,
             "route": None,
             "decision_reason": message,
-            "logs": [f"[{stamp}] [Code Analysis Agent] Error: {message}"],
+            "logs": [started, publish_progress("Code Analysis Agent", f"Error: {message}")],
             "current_step": "code_analysis",
             "completed_steps": [],
             "step_outputs": {"code_analysis": report},

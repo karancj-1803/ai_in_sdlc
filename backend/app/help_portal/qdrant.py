@@ -6,7 +6,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from app.env_config import PROJECT_ROOT, env_path
+from app.core.env_config import PROJECT_ROOT, env_path
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (

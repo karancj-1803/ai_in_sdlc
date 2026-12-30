@@ -8,9 +8,9 @@ import sys
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from app.graph.workflow import build_sdlc_graph
-from app.run_store import RunStore
-from app.utils import configure_terminal_logging
+from app.workflow.pipeline import build_sdlc_graph
+from app.runs.store import RunStore
+from app.core.terminal_logging import configure_terminal_logging
 
 
 logger = logging.getLogger(__name__)

@@ -1,5 +1,6 @@
 import requests
 import os
+from functools import partial
 import shutil
 
 from dotenv import load_dotenv
@@ -9,8 +10,9 @@ from pathlib import Path
 from datetime import datetime
 from urllib.parse import urlparse
 
-from app.graph.state import AgentState
-from app.utils import normalize_llm_usage
+from app.runs.events import publish_progress
+from app.workflow.state import AgentState
+from app.llm.usage import normalize_llm_usage
 
 load_dotenv()
 
@@ -95,7 +97,7 @@ def _sanitize_filename(filename: str) -> str:
 
 def cleanup_ticket_attachments(root_dir: str | Path | None = None) -> int:
     """Remove all temporary attachment files before loading a new ticket."""
-    attachments_root = Path(root_dir) if root_dir is not None else (Path(__file__).resolve().parents[1] / "attachments")
+    attachments_root = Path(root_dir) if root_dir is not None else (Path(__file__).resolve().parents[2] / "attachments")
     attachments_root.mkdir(exist_ok=True, parents=True)
 
     removed = 0
@@ -120,7 +122,7 @@ def get_attachment_details(
     auth_mode: str | None = None,
 ) -> List[Dict[str, Any]]:
     new_attachments = []
-    BASE_DIR = Path(__file__).resolve().parents[1]
+    BASE_DIR = Path(__file__).resolve().parents[2]
     ROOT_ATTACHMENTS_DIR = BASE_DIR / "attachments"
     ROOT_ATTACHMENTS_DIR.mkdir(exist_ok=True)
 
@@ -255,15 +257,15 @@ def get_ticket_details(
 
 def run_jira_ingestion(state: AgentState):
     ticket_id = state.get("ticket_id")
-    timestamp = datetime.now().strftime('%H:%M:%S')
+    note = partial(publish_progress, "Jira Ingestion Agent")
     JIRA_EMAIL = os.getenv("JIRA_EMAIL")
     JIRA_TOKEN = os.getenv("JIRA_TOKEN")
     JIRA_DOMAIN = os.getenv("JIRA_DOMAIN")
     auth_mode = get_jira_auth_mode()
     new_logs: List[str] = [
-        f"[{timestamp}] [Jira Ingestion Agent] Initiating Jira ticket retrieval for '{ticket_id}' using {auth_mode} auth.",
-        f"[{timestamp}] [Jira Ingestion Agent] Environment check: JIRA_DOMAIN={'set' if JIRA_DOMAIN else 'missing'}, JIRA_EMAIL={'set' if JIRA_EMAIL else 'missing'}, JIRA_TOKEN={'set' if JIRA_TOKEN else 'missing'}.",
-        f"[{timestamp}] [Jira Ingestion Agent] Preparing request for ticket '{ticket_id}' with auth mode '{auth_mode}'.",
+        note(f"Initiating Jira ticket retrieval for '{ticket_id}' using {auth_mode} auth."),
+        note(f"Environment check: JIRA_DOMAIN={'set' if JIRA_DOMAIN else 'missing'}, JIRA_EMAIL={'set' if JIRA_EMAIL else 'missing'}, JIRA_TOKEN={'set' if JIRA_TOKEN else 'missing'}."),
+        note(f"Preparing request for ticket '{ticket_id}' with auth mode '{auth_mode}'."),
     ]
 
     jira_data = None
@@ -271,18 +273,18 @@ def run_jira_ingestion(state: AgentState):
     try:
         cleaned_count = cleanup_ticket_attachments()
         new_logs.append(
-            f"[{timestamp}] [Jira Ingestion Agent] Cleared stale attachment storage before loading ticket '{ticket_id}' ({cleaned_count} item(s) removed)."
+            note(f"Cleared stale attachment storage before loading ticket '{ticket_id}' ({cleaned_count} item(s) removed).")
         )
-        new_logs.append(f"[{timestamp}] [Jira Ingestion Agent] Calling Jira REST API for issue '{ticket_id}'.")
+        new_logs.append(note(f"Calling Jira REST API for issue '{ticket_id}'."))
         jira_data = get_ticket_details(ticket_id, JIRA_DOMAIN, JIRA_EMAIL, JIRA_TOKEN, auth_mode)
         new_logs.append(
-            f"[{timestamp}] [Jira Ingestion Agent] Jira REST call returned successfully for '{ticket_id}'. "
+            note(f"Jira REST call returned successfully for '{ticket_id}'. "
             f"Project={jira_data.get('Project', 'Unknown')}; Status={jira_data.get('Status', 'Unknown')}; "
-            f"Type={jira_data.get('Type', 'Unknown')}; Priority={jira_data.get('Priority', 'Unknown')}."
+            f"Type={jira_data.get('Type', 'Unknown')}; Priority={jira_data.get('Priority', 'Unknown')}.")
         )
         new_logs.append(
-            f"[{timestamp}] [Jira Ingestion Agent] Ticket payload summary: attachments={len(jira_data.get('Attachment', []))}, "
-            f"comments={len(jira_data.get('Comments', []))}, summary='{str(jira_data.get('Summary', '')[:120])}'."
+            note(f"Ticket payload summary: attachments={len(jira_data.get('Attachment', []))}, "
+            f"comments={len(jira_data.get('Comments', []))}, summary='{str(jira_data.get('Summary', '')[:120])}'.")
         )
         ingestion_usage = normalize_llm_usage()
         jira_data["llm_usage"] = ingestion_usage
@@ -299,10 +301,10 @@ def run_jira_ingestion(state: AgentState):
         }
     except Exception as e:
         friendly_error = "Ticket could not be found or is not accessible. Please check the Jira ticket ID and try again."
-        new_logs.append(f"[{timestamp}] [Jira Ingestion Agent] Remote Jira API request failed ({str(e)}).")
+        new_logs.append(note(f"Remote Jira API request failed ({str(e)})."))
         new_logs.append(
-            f"[{timestamp}] [Jira Ingestion Agent] Request context: ticket_id='{ticket_id}', "
-            f"domain={'set' if JIRA_DOMAIN else 'missing'}, email={'set' if JIRA_EMAIL else 'missing'}, token={'set' if JIRA_TOKEN else 'missing'}, mode='{auth_mode}'."
+            note(f"Request context: ticket_id='{ticket_id}', "
+            f"domain={'set' if JIRA_DOMAIN else 'missing'}, email={'set' if JIRA_EMAIL else 'missing'}, token={'set' if JIRA_TOKEN else 'missing'}, mode='{auth_mode}'.")
         )
         return {
             "jira_raw_data": None,

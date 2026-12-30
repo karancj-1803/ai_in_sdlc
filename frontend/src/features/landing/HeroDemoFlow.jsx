@@ -3,7 +3,7 @@ import {
   Inbox, FileSearch, Code, GitPullRequest, ShieldCheck, ListChecks,
   PlayCircle, CheckCircle, Check, Loader2
 } from 'lucide-react';
-import PauseBars from './PauseBars';
+import PauseBars from '../pipeline/PauseBars';
 
 // A looping, silent sample run of the eight agents for the landing hero.
 // Each agent runs for one second, then waits one second for approval, so the loop is 16 seconds.

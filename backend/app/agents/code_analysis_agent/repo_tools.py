@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .indexer import read_text_file
 from .language_registry import SKIP_DIRS
-from app.env_config import env_int
+from app.core.env_config import env_int
 
 MAX_READ_LINES = env_int("CODE_ANALYSIS_MAX_READ_LINES", 200, 1)
 MAX_READ_CHARS = env_int("CODE_ANALYSIS_MAX_READ_CHARS", 30000, 100)

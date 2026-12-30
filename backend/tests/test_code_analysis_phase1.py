@@ -7,7 +7,7 @@ from app.agents.code_analysis_agent.agent import investigate
 from app.agents.code_analysis_agent.artifact_manager import ensure_artifacts
 from app.agents.code_analysis_agent.repo_index import RepoIndex
 from app.agents.code_analysis_agent.repo_tools import RepoTools
-from app.graph.workflow import route_after_code_analysis
+from app.workflow.pipeline import route_after_code_analysis
 from fake_llm import Scripted, location, read, submit as final
 
 

@@ -5,7 +5,7 @@ from urllib.parse import quote
 
 import requests
 
-from app.agents.jira_ingestion import build_jira_auth, get_jira_auth_mode
+from app.agents.jira_ingestion.agent import build_jira_auth, get_jira_auth_mode
 
 TIMEOUT = 30
 RUN_REF_PROPERTY = "ai-in-sdlc.run-ref"

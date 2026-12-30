@@ -8,7 +8,7 @@ from typing import Any
 from sentence_transformers import SentenceTransformer
 from tqdm import tqdm
 
-from app.env_config import env_model_reference
+from app.core.env_config import env_model_reference
 
 HELP_PORTAL_DIR = Path(__file__).resolve().parent
 MODEL_PATH = env_model_reference(

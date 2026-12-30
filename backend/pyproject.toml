@@ -1,7 +1,7 @@
 [tool.pytest.ini_options]
 addopts = "-q"
 pythonpath = ["."]
-testpaths = ["tests", "app/agents/code_analysis_agent/tests"]
+testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 120

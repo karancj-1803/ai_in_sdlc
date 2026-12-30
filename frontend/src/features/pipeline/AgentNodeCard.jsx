@@ -1,7 +1,7 @@
 import PauseBars from './PauseBars';
 import React, { memo } from 'react';
 import { Handle, Position } from '@xyflow/react';
-import ElapsedTimer from './ElapsedTimer';
+import ElapsedTimer from '../../components/ElapsedTimer';
 import {
   Inbox, FileSearch, Code, GitPullRequest,
   ShieldCheck, ListChecks, PlayCircle, CheckCircle,

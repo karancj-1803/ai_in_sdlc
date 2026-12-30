@@ -1,34 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Card, Sub } from './PanelKit';
-import ThemedSelect from './ThemedSelect';
-
-const formatText = (value) => {
-  if (value === null || value === undefined || value === '') return '—';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
-  if (typeof value === 'object') return JSON.stringify(value, null, 2);
-  return String(value);
-};
-
-const pick = (source, ...keys) => {
-  if (!source || typeof source !== 'object') return undefined;
-  for (const key of keys) {
-    if (source[key] !== undefined && source[key] !== null && source[key] !== '') return source[key];
-  }
-  return undefined;
-};
-
-const normalizeList = (value) => {
-  if (Array.isArray(value)) return value.filter((item) => item !== null && item !== undefined && item !== '');
-  if (typeof value === 'string' && value.trim()) return [value.trim()];
-  return [];
-};
+import { Card, Sub } from '../../../components/PanelKit';
+import ThemedSelect from '../../../components/ThemedSelect';
+import { formatText, normalizeList } from '../../../utils/format';
 
 const listToText = (value) => normalizeList(value).map(formatText).join('\n');
 const textToList = (value) => value.split('\n').map((item) => item.trim()).filter(Boolean);
-
-const DetailRow = ({ label, value }) => <Sub label={label} value={value} />;
 
 // A main section is a Card (titled header row). Inside it, each subsection has a small muted
 // heading and its content below in body text, so heading and content never look alike.
@@ -138,13 +114,6 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact, onEditing
   const regressionChecks = normalizeList(verificationPlan.regression_checks);
   const relevantPages = normalizeList(documentationInsights.relevant_pages);
   const keyFindings = normalizeList(documentationInsights.key_findings);
-  const llmUsage = payload.llm_usage || {};
-  const llmUsageEntries = [
-    ['Input Tokens', llmUsage.input_tokens ?? llmUsage.prompt_tokens],
-    ['Output Tokens', llmUsage.output_tokens ?? llmUsage.completion_tokens],
-    ['Total Tokens', llmUsage.total_tokens],
-    ['Model', llmUsage.model],
-  ].filter(([, value]) => value !== undefined && value !== null && value !== '');
 
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState({});
@@ -192,7 +161,7 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact, onEditing
     const nextPayload = {
       ...payload,
       issue_summary: {
-        ...(payload.issue_summary || {}),
+        ...payload.issue_summary,
         reported_problem: draft.reportedProblem.trim() || reportedProblem,
         affected_area: draft.affectedArea.trim() || affectedArea,
         business_impact: draft.businessImpact.trim() || businessImpact,
@@ -200,16 +169,16 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact, onEditing
         expected_output: draft.expectedOutput.trim() || expectedOutput,
       },
       evidence_analysis: {
-        ...(payload.evidence_analysis || {}),
+        ...payload.evidence_analysis,
         symptoms: textToList(draft.observedSymptoms),
         observations: textToList(draft.observations),
         missing_information: textToList(draft.missingInformation),
       },
       root_cause_analysis: {
-        ...(payload.root_cause_analysis || {}),
+        ...payload.root_cause_analysis,
         likely_root_cause: draft.likelyRootCause.trim() || likelyRootCause,
         confidence: {
-          ...(payload.root_cause_analysis?.confidence || {}),
+          ...payload.root_cause_analysis?.confidence,
           confidence_level: draft.rootConfidence.trim() || rootConfidence,
           explanation: draft.rootConfidenceExplanation.trim() || rootConfidenceExplanation,
         },
@@ -217,19 +186,19 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact, onEditing
         alternative_hypotheses: textToList(draft.alternativeHypotheses),
       },
       recommended_action: {
-        ...(payload.recommended_action || {}),
+        ...payload.recommended_action,
         primary_recommendation: draft.primaryRecommendation.trim() || primaryRecommendation,
         alternative_actions: textToList(draft.alternativeActions),
         risks: textToList(draft.risks),
       },
       verification_plan: {
-        ...(payload.verification_plan || {}),
+        ...payload.verification_plan,
         validation_steps: textToList(draft.validationSteps),
         expected_results: textToList(draft.expectedResults),
         regression_checks: textToList(draft.regressionChecks),
       },
       jira_decision: {
-        ...(payload.jira_decision || {}),
+        ...payload.jira_decision,
         issue_scope: draft.issueScope,
         route: draft.route,
         decision_reason: draft.decisionReason.trim() || decisionReason,
@@ -248,24 +217,26 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact, onEditing
 
   return (
     <div className="space-y-3 text-fg">
-      <div className={`-mx-1 flex min-h-9 items-center justify-between gap-2 px-1 py-1 `}>
-        <span className="text-xs font-medium text-warn" role="status">{isEditing ? 'Unsaved edits. Save or cancel before approving.' : ''}</span>
-        {!isEditing ? (
-          <button type="button" onClick={() => { syncDraft(); setIsEditing(true); }} className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2">
-            Edit analysis 
-          </button>
-        ) : (
-          <div className="flex gap-2">
-            <button type="button" onClick={handleSave} className="rounded-full bg-fg px-3 py-1 text-xs font-medium text-bg hover:opacity-90">Save</button>
-            <button type="button" onClick={() => { syncDraft(); setIsEditing(false); }} className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2">Cancel</button>
-          </div>
-        )}
-      </div>
+      {onUpdateArtifact && (
+        <div className={`-mx-1 flex min-h-9 items-center justify-between gap-2 px-1 py-1 `}>
+          <span className="text-xs font-medium text-warn" role="status">{isEditing ? 'Unsaved edits. Save or cancel before approving.' : ''}</span>
+          {!isEditing ? (
+            <button type="button" onClick={() => { syncDraft(); setIsEditing(true); }} className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2">
+              Edit analysis 
+            </button>
+          ) : (
+            <div className="flex gap-2">
+              <button type="button" onClick={handleSave} className="rounded-full bg-fg px-3 py-1 text-xs font-medium text-bg hover:opacity-90">Save</button>
+              <button type="button" onClick={() => { syncDraft(); setIsEditing(false); }} className="rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-fg hover:bg-surface-2">Cancel</button>
+            </div>
+          )}
+        </div>
+      )}
 
       {isEditing && (
       <Card title="Overview">
       <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-        <DetailRow label="Ticket ID" value={ticketId} />
+        <Sub label="Ticket ID" value={ticketId} />
         {isEditing ? (
           <ThemedSelect
             label="Issue scope"
@@ -273,7 +244,7 @@ export default function JiraAnalysisMetadata({ data, onUpdateArtifact, onEditing
             onChange={(next) => updateDraft('issueScope', next)}
             options={[{ value: 'application', label: 'Application' }, { value: 'external', label: 'External' }]}
           />
-        ) : <DetailRow label="Issue scope" value={toTitleCase(issueScope)} />}
+        ) : <Sub label="Issue scope" value={toTitleCase(issueScope)} />}
       </div>
       </Card>
       )}

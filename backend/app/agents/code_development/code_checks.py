@@ -23,7 +23,7 @@ from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Dict, List, Tuple
-from app.env_config import env_int
+from app.core.env_config import env_int
 
 TOOL_TIMEOUT_SECONDS = env_int("TOOL_TIMEOUT_SECONDS", 20, 1)
 PAIRS = {"{": "}", "[": "]", "(": ")"}
@@ -316,7 +316,7 @@ def _last_error(stderr: str) -> str:
     return (errors or lines or ["syntax error"])[-1][:200]
 
 
-TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
+TOOLS_DIR = Path(__file__).resolve().parents[3] / "tools"
 OXC_LANGUAGES = {".jsx": "jsx", ".tsx": "tsx", ".ts": "ts", ".mts": "ts", ".cts": "ts",
                  ".js": "jsx", ".mjs": "jsx", ".cjs": "jsx"}  # a .js file may hold JSX, which is a superset
 CSS_LANGUAGES = {".css": "css", ".scss": "scss", ".less": "less"}

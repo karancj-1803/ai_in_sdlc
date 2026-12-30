@@ -1,4 +1,5 @@
 import datetime
+from functools import partial
 import importlib
 import os
 import sys
@@ -7,18 +8,19 @@ from typing import Any, Dict, List
 
 from dotenv import load_dotenv
 
-from app.graph.state import AgentState
+from app.runs.events import publish_progress
+from app.workflow.state import AgentState
 from app.agents.rerun_context import rerun_prompt_context
 from app.llm.provider import resolve_api_key, resolve_model
-from app.utils import normalize_llm_usage
+from app.llm.usage import normalize_llm_usage
 
 
-_CODE_REVIEW_PACKAGE_DIR = Path(__file__).resolve().parent / "code_review" / "src"
+_CODE_REVIEW_PACKAGE_DIR = Path(__file__).resolve().parent / "src"
 if str(_CODE_REVIEW_PACKAGE_DIR) not in sys.path:
     sys.path.insert(0, str(_CODE_REVIEW_PACKAGE_DIR))
 
-_CODE_REVIEW_ROOT = Path(__file__).resolve().parent / "code_review"
-_REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+_CODE_REVIEW_ROOT = Path(__file__).resolve().parent
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 load_dotenv(_REPOSITORY_ROOT / ".env")
 load_dotenv(_CODE_REVIEW_ROOT / ".env")
 
@@ -263,7 +265,8 @@ def _build_review_input(state: AgentState) -> Any:
 
 def run_code_review(state: AgentState) -> Dict[str, Any]:
     ticket_id = _first_text(state.get("ticket_id"), "UNKNOWN")
-    timestamp = datetime.datetime.now().strftime("%H:%M:%S")
+    note = partial(publish_progress, "Code Review Agent")
+    logs = [note(f"Loading the patch and ticket context for '{ticket_id}'.")]
 
     try:
         review_input = _build_review_input(state)
@@ -279,6 +282,9 @@ def run_code_review(state: AgentState) -> Dict[str, Any]:
         model = resolve_model("gemini")
         review_root = _CODE_REVIEW_ROOT
 
+        regions = review_input.changed_regions or [review_input.changed_region]
+        files = ", ".join(dict.fromkeys(str(region.file) for region in regions if region))
+        logs.append(note(f"Running static checks and model review on {files or 'the patch'}."))
         orchestrator_module = importlib.import_module("code_review_agent.orchestrator")
         report = orchestrator_module.CodeReviewOrchestrator(
             gemini_api_key=api_key,
@@ -298,10 +304,7 @@ def run_code_review(state: AgentState) -> Dict[str, Any]:
         review_feedback["recommendation"] = report.final_decision_reason
 
         status = "PASSED" if report.ready_for_merge else "NOT_PASSED"
-        new_logs = [
-            f"[{timestamp}] [Code Review Agent] Running deterministic and semantic review for ticket '{ticket_id}'.",
-            f"[{timestamp}] [Code Review Agent] Code review completed. Status: {status}. Result: {report.overall_result}.",
-        ]
+        new_logs = [*logs, note(f"Code review completed. Status: {status}. Result: {report.overall_result}.")]
 
         return {
             "review_feedback": review_feedback,
@@ -318,7 +321,7 @@ def run_code_review(state: AgentState) -> Dict[str, Any]:
         error_message = f"Code review failed: {exc}"
         return {
             "review_feedback": None,
-            "logs": [f"[{timestamp}] [Code Review Agent] Error: {error_message}"],
+            "logs": [*logs, note(f"Error: {error_message}")],
             "current_step": "code_review",
             "completed_steps": [],
             "step_outputs": {"code_review": None},

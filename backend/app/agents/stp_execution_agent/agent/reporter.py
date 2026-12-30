@@ -1,6 +1,5 @@
 """Builds the Word (.docx) execution report with screenshots."""
 import os
-from datetime import datetime
 
 from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT

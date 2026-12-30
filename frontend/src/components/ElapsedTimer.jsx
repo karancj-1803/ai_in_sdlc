@@ -1,5 +1,5 @@
 import React, { useContext, useEffect, useState } from 'react';
-import { AgentTimingContext, timerSeconds } from './agentTiming';
+import { AgentTimingContext, timerSeconds } from '../utils/agentTiming';
 
 // Counts from the agent's real start, and holds the saved time once it finishes. Mount it only while a step is running.
 // aria-hidden: a ticking value would be re-announced every second; the status text

@@ -37,7 +37,7 @@ export default function RunHistorySidebar({
     <div
       aria-hidden={!isOpen}
       inert={!isOpen}
-      className={`fixed inset-0 z-50 bg-black/40 transition-opacity duration-200 motion-reduce:transition-none ${
+      className={`fixed inset-0 z-50 bg-black/40 transition-opacity duration-200 ease-out motion-reduce:transition-none ${
         isOpen ? 'opacity-100' : 'pointer-events-none opacity-0'
       }`}
       onMouseDown={(event) => {
@@ -48,7 +48,7 @@ export default function RunHistorySidebar({
         role={isOpen ? 'dialog' : undefined}
         aria-modal={isOpen ? 'true' : undefined}
         aria-labelledby="run-history-title"
-        className={`absolute inset-y-0 right-0 flex w-full max-w-md flex-col border-l border-line bg-surface text-fg shadow-overlay transition-transform duration-300 ease-out motion-reduce:transition-none ${
+        className={`absolute inset-y-0 right-0 flex w-full max-w-md flex-col border-l border-line bg-surface text-fg shadow-overlay transition-[translate] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
           isOpen ? 'translate-x-0' : 'translate-x-full'
         }`}
       >

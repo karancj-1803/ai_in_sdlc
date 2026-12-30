@@ -3,9 +3,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app.agents.jira_analysis import run_jira_analysis, extract_llm_usage
+from app.agents.jira_analysis.agent import run_jira_analysis, extract_llm_usage
 from app.agents.code_analysis_agent.code_analysis import run_code_analysis
-from app.agents.jira_ingestion import cleanup_ticket_attachments
+from app.agents.jira_ingestion.agent import cleanup_ticket_attachments
 
 
 class JiraAnalysisAgentTests(unittest.TestCase):
@@ -82,8 +82,8 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             }
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
-            "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
+        with patch("app.agents.jira_analysis.agent._validate_llm_configuration", return_value="gemini"), patch(
+            "app.agents.jira_analysis.agent._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
 
@@ -158,8 +158,8 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             }
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
-            "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
+        with patch("app.agents.jira_analysis.agent._validate_llm_configuration", return_value="gemini"), patch(
+            "app.agents.jira_analysis.agent._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
 
@@ -216,8 +216,8 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             }
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
-            "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
+        with patch("app.agents.jira_analysis.agent._validate_llm_configuration", return_value="gemini"), patch(
+            "app.agents.jira_analysis.agent._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
 
@@ -258,8 +258,8 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             },
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
-            "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
+        with patch("app.agents.jira_analysis.agent._validate_llm_configuration", return_value="gemini"), patch(
+            "app.agents.jira_analysis.agent._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
 
@@ -300,8 +300,8 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             },
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
-            "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
+        with patch("app.agents.jira_analysis.agent._validate_llm_configuration", return_value="gemini"), patch(
+            "app.agents.jira_analysis.agent._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
 
@@ -345,8 +345,8 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             },
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
-            "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
+        with patch("app.agents.jira_analysis.agent._validate_llm_configuration", return_value="gemini"), patch(
+            "app.agents.jira_analysis.agent._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
 
@@ -426,8 +426,8 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             },
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
-            "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
+        with patch("app.agents.jira_analysis.agent._validate_llm_configuration", return_value="gemini"), patch(
+            "app.agents.jira_analysis.agent._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
 
@@ -495,10 +495,10 @@ class JiraAnalysisAgentTests(unittest.TestCase):
         }]
 
         with patch.dict("os.environ", {"RAG": "1"}), patch(
-            "app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"
+            "app.agents.jira_analysis.agent._validate_llm_configuration", return_value="gemini"
         ), patch(
-            "app.agents.jira_analysis.retrieve_help_context", return_value=retrieved_docs
-        ), patch("app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response) as mock_llm:
+            "app.agents.jira_analysis.agent.retrieve_help_context", return_value=retrieved_docs
+        ), patch("app.agents.jira_analysis.agent._invoke_llm_analysis", return_value=llm_response) as mock_llm:
             result = run_jira_analysis(state)
 
         self.assertIsNone(result["error"])
@@ -534,11 +534,11 @@ class JiraAnalysisAgentTests(unittest.TestCase):
         }
 
         with patch.dict("os.environ", {"RAG": "0"}), patch(
-            "app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"
+            "app.agents.jira_analysis.agent._validate_llm_configuration", return_value="gemini"
         ), patch(
-            "app.agents.jira_analysis.retrieve_help_context"
+            "app.agents.jira_analysis.agent.retrieve_help_context"
         ) as mock_retrieve, patch(
-            "app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response
+            "app.agents.jira_analysis.agent._invoke_llm_analysis", return_value=llm_response
         ):
             result = run_jira_analysis(state)
 
@@ -558,9 +558,9 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             }
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
-            "app.agents.jira_analysis.retrieve_help_context", return_value=[]
-        ), patch("app.agents.jira_analysis._invoke_llm_analysis", side_effect=RuntimeError("LLM unavailable")):
+        with patch("app.agents.jira_analysis.agent._validate_llm_configuration", return_value="gemini"), patch(
+            "app.agents.jira_analysis.agent.retrieve_help_context", return_value=[]
+        ), patch("app.agents.jira_analysis.agent._invoke_llm_analysis", side_effect=RuntimeError("LLM unavailable")):
             result = run_jira_analysis(state)
 
         self.assertIsNotNone(result["error"])
@@ -634,9 +634,9 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             },
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
-            "app.agents.jira_analysis.retrieve_help_context", return_value=[]
-        ), patch("app.agents.jira_analysis._invoke_llm_analysis", return_value=None):
+        with patch("app.agents.jira_analysis.agent._validate_llm_configuration", return_value="gemini"), patch(
+            "app.agents.jira_analysis.agent.retrieve_help_context", return_value=[]
+        ), patch("app.agents.jira_analysis.agent._invoke_llm_analysis", return_value=None):
             result = run_jira_analysis(state)
 
         self.assertIsNotNone(result["error"])
@@ -664,9 +664,9 @@ class JiraAnalysisAgentTests(unittest.TestCase):
             "jira_decision": None,
         }
 
-        with patch("app.agents.jira_analysis._validate_llm_configuration", return_value="gemini"), patch(
-            "app.agents.jira_analysis.retrieve_help_context", return_value=[]
-        ), patch("app.agents.jira_analysis._invoke_llm_analysis", return_value=llm_response):
+        with patch("app.agents.jira_analysis.agent._validate_llm_configuration", return_value="gemini"), patch(
+            "app.agents.jira_analysis.agent.retrieve_help_context", return_value=[]
+        ), patch("app.agents.jira_analysis.agent._invoke_llm_analysis", return_value=llm_response):
             result = run_jira_analysis(state)
 
         self.assertIsNone(result["error"])

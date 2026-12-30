@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from functools import partial
 import datetime
 import json
-import os
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Iterable
@@ -12,8 +12,9 @@ from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-from app.agents.stp_placeholders import expand_run_id
+from app.agents.stp_preparation.placeholders import expand_run_id
 
+from app.runs.events import publish_progress
 from .agent.config import Settings
 from .agent.executor import TestExecutor
 from .agent.llm import create_llm
@@ -172,10 +173,13 @@ def execute_stp_suite(
         for test in testcases
         for step in test.steps
     )
+    note = partial(publish_progress, "STP Execution Agent")
+    note(f"Checking that {base_url} is reachable.")
     check_application_reachable(base_url)
     llm = LazyLLM(settings.provider, settings.model, settings.min_interval_sec)
 
     if needs_llm:
+        note("Checking the model connection.")
         llm.generate_json(
             "Reply with the JSON object {\"ok\": true}",
             "ping",
@@ -183,7 +187,9 @@ def execute_stp_suite(
         )
 
     executor = TestExecutor(Planner(llm), settings, str(run_dir))
+    note(f"Running {len(testcases)} test case(s) in the browser.")
     results = executor.run_all(testcases)
+    note("Writing the execution report.")
 
     report_path = run_dir / "Test_Execution_Report.docx"
     gate = exit_criteria(results, getattr(settings, "min_pass_rate", 100.0))

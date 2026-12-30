@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 from dotenv import set_key
 
-from app.env_config import PROJECT_ROOT
+from app.core.env_config import PROJECT_ROOT
 
 
 @dataclass(frozen=True)

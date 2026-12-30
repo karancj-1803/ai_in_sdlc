@@ -70,6 +70,8 @@ class AgentState(TypedDict, total=False):
     rerun_agent: str
     rerun_feedback: str
     rerun_previous_output: Optional[Any]
+    # Every output a rerun or rework replaced, per agent, oldest first.
+    output_history: Dict[str, List[Dict[str, Any]]]
     error: Optional[str]
 
     # Code Review input selection fields (state is the upstream workflow default)

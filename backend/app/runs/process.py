@@ -195,10 +195,10 @@ def start_worker(
         if not can_start():
             return None
 
-        backend_root = Path(__file__).resolve().parents[1]
+        backend_root = Path(__file__).resolve().parents[2]
         creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
         process = subprocess.Popen(
-            [sys.executable, "-u", "-m", "app.run_worker"],
+            [sys.executable, "-u", "-m", "app.runs.worker"],
             cwd=str(backend_root),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

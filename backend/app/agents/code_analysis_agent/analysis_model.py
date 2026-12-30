@@ -7,7 +7,7 @@ source location and kind information that the investigation agent can verify.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterable, List, Tuple
+from typing import Any, Dict, Iterable, List
 
 from .language_registry import TEXT_EXTENSIONS, detect_language
 

@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, ArrowDown, Workflow, Loader2, Settings, History, Trash2 } from 'lucide-react';
-import ThemeToggle from './ThemeToggle';
+import ThemeToggle from '../../components/ThemeToggle';
 import LandingStory from './LandingStory';
 import HeroDemoFlow from './HeroDemoFlow';
-import SettingsDialog from './SettingsDialog';
-import RunHistorySidebar from './RunHistorySidebar';
+import SettingsDialog from '../settings/SettingsDialog';
+import RunHistorySidebar from '../runs/RunHistorySidebar';
 
 const TICKET_KEY =/^[A-Za-z][A-Za-z0-9_]*-\d+$/;
 const MAX_TICKET_LENGTH = 40;

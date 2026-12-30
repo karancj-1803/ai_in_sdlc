@@ -1,6 +1,6 @@
 import unittest
 
-from app.agents.code_review import _build_review_input, run_code_review
+from app.agents.code_review.agent import _build_review_input, run_code_review
 
 
 class CodeReviewIntegrationTests(unittest.TestCase):

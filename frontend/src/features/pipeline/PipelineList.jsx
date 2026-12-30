@@ -1,5 +1,5 @@
 import PauseBars from './PauseBars';
-import ElapsedTimer from './ElapsedTimer';
+import ElapsedTimer from '../../components/ElapsedTimer';
 import React, { useEffect, useRef } from 'react';
 import {
   Inbox, FileSearch, Code, GitPullRequest,

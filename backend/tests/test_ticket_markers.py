@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.agents.code_development import CodingAgent, PatchChange, PatchProposal
+from app.agents.code_development.agent import CodingAgent, PatchChange, PatchProposal
 
 TICKET = "DUM-9"
 

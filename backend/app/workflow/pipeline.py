@@ -4,17 +4,14 @@ from langgraph.types import interrupt, Command
 from langgraph.errors import GraphInterrupt
 from time import perf_counter
 from datetime import datetime, timezone
+from pathlib import Path
+import shutil
 
-from app.graph.state import AgentState
-from app.run_events import publish_current_run_event, run_event_context
-from app.run_store import RunStore
-from app.utils import (
-    agent_terminal_context,
-    log_agent_file,
-    log_agent_terminal,
-    merge_llm_usage,
-    normalize_llm_usage,
-)
+from app.workflow.state import AgentState
+from app.runs.events import publish_current_run_event, run_event_context
+from app.runs.store import RunStore
+from app.core.terminal_logging import agent_terminal_context, log_agent_file, log_agent_terminal
+from app.llm.usage import merge_llm_usage, normalize_llm_usage
 
 MAX_REWORK_ATTEMPTS = 3
 
@@ -82,14 +79,14 @@ def _snapshot_agent_input(agent_name: str, state: AgentState):
     return {"ticket_id": ticket_id}
 
 
-from app.agents.jira_ingestion import run_jira_ingestion
-from app.agents.jira_analysis import run_jira_analysis
+from app.agents.jira_ingestion.agent import run_jira_ingestion
+from app.agents.jira_analysis.agent import run_jira_analysis
 from app.agents.code_analysis_agent.code_analysis import run_code_analysis
-from app.agents.code_development import run_code_development
-from app.agents.code_review import run_code_review
-from app.agents.stp_preparation import run_stp_preparation
+from app.agents.code_development.agent import run_code_development
+from app.agents.code_review.agent import run_code_review
+from app.agents.stp_preparation.agent import run_stp_preparation
 from app.agents.stp_execution_agent.stp_execution import run_stp_execution
-from app.agents.jira_closure import run_jira_closure
+from app.agents.jira_closure.agent import run_jira_closure
 
 
 def _human_approval_decision(result):
@@ -103,6 +100,38 @@ def _human_approval_decision(result):
     return None
 
 
+def _keep_workbook(output: dict) -> dict:
+    """The next STP preparation overwrites the workbook, so the replaced one gets its own copy."""
+    source = Path(str(output.get("output_path") or ""))
+    if not source.is_file():
+        return output
+    version = 1
+    while (copy := source.with_name(f"{source.stem}_v{version}{source.suffix}")).exists():
+        version += 1
+    try:
+        shutil.copy2(source, copy)
+    except OSError as exc:
+        log_agent_terminal("stp_preparation", "warning", error=f"Could not keep the earlier workbook: {exc}")
+        return output
+    return {**output, "output_path": str(copy), "artifact_path": str(copy)}
+
+
+def _replaced_output(agent_name: str, state: AgentState):
+    """The history entry for the output this run of the agent is about to replace, if there is one."""
+    output = (state.get("step_outputs") or {}).get(agent_name)
+    if output is None:
+        return None
+    if agent_name == "stp_preparation" and isinstance(output, dict):
+        output = _keep_workbook(output)
+    rerun = state.get("rerun_agent") == agent_name
+    return {
+        "output": output,
+        "kind": "rerun" if rerun else "rework" if state.get("rework_count") else "retry",
+        "reason": (state.get("rerun_feedback") or "") if rerun else "",
+        "replaced_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 def wrap_agent_node(agent_name: str, node_fn, event_store: RunStore | None = None):
     def invoke(state: AgentState):
         ticket_id = state.get("ticket_id")
@@ -111,11 +140,6 @@ def wrap_agent_node(agent_name: str, node_fn, event_store: RunStore | None = Non
         if agent_name == "human_approval":
             log_agent_terminal(agent_name, "requested", ticket_id)
             log_agent_file(agent_name, "requested", ticket_id)
-            pending_agent = state.get("pending_approval") or state.get("pending_retry")
-            publish_current_run_event(
-                "log",
-                {"message": f"[{pending_agent or 'Workflow'}] Waiting for approval"},
-            )
         else:
             log_agent_terminal(agent_name, "start", ticket_id)
             log_agent_file(agent_name, "start", ticket_id, input_data=agent_input)
@@ -128,6 +152,8 @@ def wrap_agent_node(agent_name: str, node_fn, event_store: RunStore | None = Non
                     "message": f"[{agent_name.replace('_', ' ').title()}] started",
                 },
             )
+        # Taken before the agent runs, while the files it points to are still the old ones.
+        replaced = None if agent_name == "human_approval" else _replaced_output(agent_name, state)
         try:
             started_at = perf_counter()
             result = node_fn(state)
@@ -167,6 +193,9 @@ def wrap_agent_node(agent_name: str, node_fn, event_store: RunStore | None = Non
                     **(state.get("agent_durations") or {}),
                     agent_name: total_ms,
                 }
+                if replaced and agent_name in (result.get("step_outputs") or {}):
+                    history = state.get("output_history") or {}
+                    result["output_history"] = {**history, agent_name: [*history.get(agent_name, []), replaced]}
             elif agent_name == "human_approval" and isinstance(result, Command):
                 update = dict(getattr(result, "update", None) or {})
                 update["agent_durations"] = {
@@ -178,13 +207,16 @@ def wrap_agent_node(agent_name: str, node_fn, event_store: RunStore | None = Non
                 result = Command(goto=result.goto, update=update)
             if agent_name == "human_approval":
                 decision = _human_approval_decision(result)
+                # The node runs again on resume, so it reports the decision, never the wait.
+                subject = str(state.get("pending_retry") or state.get("pending_approval") or "the step")
+                subject = subject.replace("_", " ").title().replace("Stp", "STP")
+                reply = {"approved": "Approved", "rejected": "Rejected", "rerun": "Rerun requested for",
+                         "rework": "Rework requested after"}.get(decision)
+                if reply:
+                    publish_current_run_event("log", {"message": f"[Human Approval] {reply} {subject}"})
                 if decision in {"approved", "rejected"}:
                     log_agent_terminal(agent_name, decision, ticket_id)
                     log_agent_file(agent_name, decision, ticket_id)
-                    publish_current_run_event(
-                        "log",
-                        {"message": f"[Human Approval] {decision.title()}"},
-                    )
                 else:
                     log_agent_terminal(agent_name, "complete", ticket_id)
                     log_agent_file(agent_name, "end", ticket_id)

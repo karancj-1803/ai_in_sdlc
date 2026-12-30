@@ -1,20 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import {
   X, CheckCircle, FileText, RotateCcw,
-  PauseCircle, Clock, Loader2, XCircle, Lock
+  PauseCircle, Clock, Loader2, XCircle, Lock, History
 } from 'lucide-react';
-import JiraIngestionMetadata from './JiraIngestionMetadata';
-import JiraAnalysisMetadata from './JiraAnalysisMetadata';
-import CodeAnalysisMetadata from './CodeAnalysisMetadata';
-import CodeDevelopmentMetadata from './CodeDevelopmentMetadata';
-import CodeReviewMetadata from './CodeReviewMetadata';
-import STPPreparationMetadata from './STPPreparationMetadata';
-import STPExecutionMetadata from './STPExecutionMetadata';
+import JiraIngestionMetadata from './panels/JiraIngestionMetadata';
+import JiraAnalysisMetadata from './panels/JiraAnalysisMetadata';
+import CodeAnalysisMetadata from './panels/CodeAnalysisMetadata';
+import CodeDevelopmentMetadata from './panels/CodeDevelopmentMetadata';
+import CodeReviewMetadata from './panels/CodeReviewMetadata.jsx';
+import STPPreparationMetadata from './panels/STPPreparationMetadata';
+import STPExecutionMetadata from './panels/STPExecutionMetadata';
 import LlmUsageSummary from './LlmUsageSummary';
-import ElapsedTimer from './ElapsedTimer';
-import ConfirmDialog from './ConfirmDialog';
+import ElapsedTimer from '../../components/ElapsedTimer';
+import ConfirmDialog from '../../components/ConfirmDialog';
 import RerunDialog from './RerunDialog';
-import { Card, Field, FieldGrid } from './PanelKit';
+import { Card, Field, FieldGrid } from '../../components/PanelKit';
 
 const STATUS_CHIP = {
   PAUSED: { label: 'Needs your approval', Icon: PauseCircle, cls: 'bg-accent-soft text-accent' },
@@ -32,18 +32,124 @@ const MAX_REWORK_ATTEMPTS = 3;
 // The words the backend accepts as closure confirmation.
 const CLOSURE_WORDS = ['finished', 'done', 'complete', 'completed', 'ok', 'okay'];
 
-// Same layout the backend puts on the ticket (add_developer_notes).
-const withNotes = (comment, notes) => {
-  const points = notes.split('\n').map((line) => line.trim().replace(/^[-*• ]+/, '')).filter(Boolean);
-  return points.length ? [comment, 'Developer notes:', ...points.map((point) => `- ${point}`)].join('\n') : comment;
+const COMMENT_LIMIT = 2000;
+// In these states whatever is stored belongs to an earlier attempt, not to the one on screen.
+const STALE_STATUSES = new Set(['RUNNING', 'PAUSED_RUN', 'PENDING']);
+
+const JiraClosureSummary = ({ data, draft, onDraftChange }) => (
+  <Card title={data.posted ? 'Posted to Jira' : 'Summary to post'}>
+    <FieldGrid cols={1}>
+      <Field label="Jira status">
+        {data.posted
+          ? String(data.new_status)
+          : data.target_status
+            ? `${data.current_status} → ${data.target_status}`
+            : `${data.current_status} (unchanged)`}
+      </Field>
+      <Field label={data.posted ? 'Comment posted' : 'Comment'}>
+        {onDraftChange ? (
+          <textarea
+            aria-label="Jira comment"
+            value={draft ?? String(data.comment || '')}
+            onChange={(event) => onDraftChange(event.target.value)}
+            maxLength={COMMENT_LIMIT}
+            rows={9}
+            className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm leading-relaxed text-fg outline-none focus:border-accent"
+          />
+        ) : (
+          <span className="block whitespace-pre-wrap break-words">
+            {data.posted ? String(data.comment_posted) : draft ?? String(data.comment || '')}
+          </span>
+        )}
+      </Field>
+    </FieldGrid>
+  </Card>
+);
+
+// One step's output. Without the edit props it renders read-only, which is how earlier attempts show.
+const StepOutput = ({ nodeId, data, edit = {} }) => {
+  let panel;
+  if (nodeId === 'jira_ingestion') {
+    panel = <JiraIngestionMetadata data={data} onUpdateArtifact={edit.onUpdateIngestion} onEditingChange={edit.onEditingChange} />;
+  } else if (nodeId === 'jira_analysis') {
+    panel = <JiraAnalysisMetadata data={data} onUpdateArtifact={edit.onUpdateAnalysis} onEditingChange={edit.onEditingChange} />;
+  } else if (nodeId === 'code_analysis') {
+    panel = <CodeAnalysisMetadata data={data} canEdit={edit.canEdit} guidance={edit.guidance ?? ''} onGuidanceChange={edit.onGuidanceChange} />;
+  } else if (nodeId === 'code_development') {
+    panel = <CodeDevelopmentMetadata data={data} canEdit={edit.canEdit} edits={edit.patchEdits ?? null} onEditsChange={edit.onEditsChange} onEditingChange={edit.onEditingChange} />;
+  } else if (nodeId === 'code_review') {
+    panel = <CodeReviewMetadata data={data} />;
+  } else if (nodeId === 'stp_preparation') {
+    panel = <STPPreparationMetadata data={data} canEdit={edit.canEdit} newCases={edit.newCases ?? []} onNewCasesChange={edit.onNewCasesChange} onEditingChange={edit.onEditingChange} />;
+  } else if (nodeId === 'stp_execution') {
+    panel = <STPExecutionMetadata data={data} />;
+  } else if (nodeId === 'jira_closure') {
+    panel = <JiraClosureSummary data={data} draft={edit.closureDraft} onDraftChange={edit.onClosureDraftChange} />;
+  } else {
+    panel = (
+      <pre className="max-h-80 select-text overflow-auto whitespace-pre-wrap rounded-xl border border-line bg-surface p-4 font-mono text-xs text-fg-muted shadow-card">
+        {JSON.stringify(data, null, 2)}
+      </pre>
+    );
+  }
+  return <div className={ARTIFACT_BOX}>{panel}</div>;
 };
 
-const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveStep, onRerunStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, nextStepLabel, theme, isSubmitting }) => {
+// Outputs that reruns and reworks replaced, hidden until the reviewer asks for them.
+const EarlierOutputs = ({ nodeId, entries }) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [index, setIndex] = useState(null);
+  if (!entries.length) return null;
+  const selected = Math.min(index ?? entries.length - 1, entries.length - 1);
+  const entry = entries[selected];
+
+  return (
+    <section aria-label="Earlier outputs" className="space-y-3">
+      <button
+        type="button"
+        onClick={() => setIsOpen((open) => !open)}
+        aria-expanded={isOpen}
+        className="flex w-full items-center justify-between gap-2 rounded-xl border border-line bg-surface px-4 py-2.5 text-sm font-medium text-fg shadow-card transition-colors hover:bg-surface-2"
+      >
+        <span className="flex items-center gap-2">
+          <History size={15} className="text-fg-subtle" aria-hidden="true" />
+          {isOpen ? 'Hide old output' : 'Show old output'}
+        </span>
+        <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xs tabular-nums text-fg-muted">{entries.length}</span>
+      </button>
+      {isOpen && (
+        <div className="space-y-3 rounded-xl border border-dashed border-line-strong p-2">
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Choose an earlier attempt">
+            {entries.map((item, position) => (
+              <button
+                key={position}
+                type="button"
+                onClick={() => setIndex(position)}
+                aria-pressed={position === selected}
+                className={`rounded-full border px-3 py-1 text-xs font-medium ${position === selected ? 'border-accent bg-accent-soft text-accent' : 'border-line-strong bg-surface text-fg-muted hover:bg-surface-2'}`}
+              >
+                Attempt {position + 1}
+              </button>
+            ))}
+          </div>
+          {(entry.kind || entry.reason) && (
+            <p className="px-1 text-xs leading-5 text-fg-muted">
+              Replaced by a {entry.kind}{entry.reason ? `: ${entry.reason}` : '.'}
+            </p>
+          )}
+          <StepOutput key={`${nodeId}-${selected}`} nodeId={nodeId} data={entry.output} />
+        </div>
+      )}
+    </section>
+  );
+};
+
+const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveStep, onRerunStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, nextStepLabel, isSubmitting }) => {
   const isVisible = !!selectedNode;
-  const isDark = theme === 'dark';
   const [closureConfirmation, setClosureConfirmation] = useState('');
   // Closing takes two steps: approve the summary (with any notes), then type "finished".
-  const [closureNotes, setClosureNotes] = useState('');
+  // null until the reviewer edits the drafted comment.
+  const [closureDraft, setClosureDraft] = useState(null);
   const [summaryApproved, setSummaryApproved] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [showRerunDialog, setShowRerunDialog] = useState(false);
@@ -63,18 +169,8 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
     : 'workflow step';
   const completedSteps = graphState?.completed_steps || [];
   const isRerunning = graphState?.rerunning_step === nodeId;
-  const artifactData = isRerunning ? null : graphState?.step_outputs?.[nodeId] || graphState?.[nodeId] || null;
-  const nestedReview = artifactData?.code_review || artifactData?.review_feedback || artifactData?.review_report;
-  const reviewReport = nestedReview || artifactData || graphState?.review_feedback || graphState?.step_outputs?.code_review || {};
-  const reviewResult = String(reviewReport?.overallResult || reviewReport?.overall_result || '').trim().toUpperCase();
+  const storedOutput = graphState?.step_outputs?.[nodeId] || graphState?.[nodeId] || null;
   const isPaused = nodeStatus === 'PAUSED' || graphState?.pending_approval === nodeId;
-  const isFailedCodeReview = nodeId === 'code_review' && isPaused && reviewResult === 'FAIL';
-  const reworkCount = Math.max(0, Number(graphState?.rework_count) || 0);
-  const reworkLimitReached = isFailedCodeReview && reworkCount >= MAX_REWORK_ATTEMPTS;
-  const canApproveCodeReview = nodeId !== 'code_review' || ['PASS', 'PASS_WITH_COMMENTS'].includes(reviewResult);
-  const llmUsage = isRerunning
-    ? null
-    : artifactData?.llm_usage || artifactData?.llmUsage || nestedReview?.llmUsage || nestedReview?.llm_usage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
   const isPausedAtCurrentStep = nodeStatus === 'PAUSED_RUN' || (
     graphState?.run_status === 'paused'
     && graphState?.current_step === nodeId
@@ -87,7 +183,7 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
   const isCompleted = (completedSteps.includes(nodeId) && !isPaused && graphState?.current_step !== nodeId) || isClosureTerminal;
   // A step that stops with an error ends the workflow; the error text lives in the state.
   const stepError = !isCompleted && !isPausedStatus && graphState?.current_step === nodeId
-    && (nodeId !== 'code_development' || !artifactData)
+    && (nodeId !== 'code_development' || !storedOutput)
     ? graphState?.error || null
     : null;
   const isRunning = graphState?.current_step === nodeId && !isPausedStatus && !stepError;
@@ -120,6 +216,34 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
   const effectiveStatus = nodeStatus || derivedStatus;
   const status = effectiveStatus;
 
+  const isStale = isRerunning || STALE_STATUSES.has(status);
+  const artifactData = isStale ? null : storedOutput;
+  const earlierOutputs = [
+    ...(graphState?.output_history?.[nodeId] || []),
+    // While the step runs again, its last output has not been moved into the history yet.
+    ...(isStale && storedOutput ? [{ output: storedOutput }] : [])
+  ];
+  const nestedReview = artifactData?.code_review || artifactData?.review_feedback || artifactData?.review_report;
+  const reviewReport = nestedReview || artifactData || graphState?.review_feedback || graphState?.step_outputs?.code_review || {};
+  const reviewResult = String(reviewReport?.overallResult || reviewReport?.overall_result || '').trim().toUpperCase();
+  const isFailedCodeReview = nodeId === 'code_review' && isPaused && reviewResult === 'FAIL';
+  const reworkCount = Math.max(0, Number(graphState?.rework_count) || 0);
+  const reworkLimitReached = isFailedCodeReview && reworkCount >= MAX_REWORK_ATTEMPTS;
+  const canApproveCodeReview = nodeId !== 'code_review' || ['PASS', 'PASS_WITH_COMMENTS'].includes(reviewResult);
+  const llmUsage = artifactData?.llm_usage || artifactData?.llmUsage || nestedReview?.llmUsage || nestedReview?.llm_usage || artifactData?.analysis_report?.llm_usage || null;
+  const closureComment = closureDraft ?? String(artifactData?.comment || '');
+  useEffect(() => {
+    if (artifactData?.user_guidance) setGuidance('');
+    if (artifactData?.edited_by_user) setPatchEdits(null);
+    const cases = artifactData?.test_cases || artifactData?.stp_plan?.test_cases;
+    if (Array.isArray(cases) && cases.some((item) => item?.source === 'user')) setNewTestCases([]);
+  }, [artifactData]);
+
+  useEffect(() => {
+    setClosureDraft(null);
+  }, [artifactData?.comment]);
+
+
   useEffect(() => {
     setClosureConfirmation('');
     setSummaryApproved(false);
@@ -133,16 +257,9 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
     setGuidance('');
     setPatchEdits(null);
     setNewTestCases([]);
-    setClosureNotes('');
+    setClosureDraft(null);
     setSummaryApproved(false);
   }, [graphState?.ticket_id]);
-
-  useEffect(() => {
-    if (artifactData?.user_guidance) setGuidance('');
-    if (artifactData?.edited_by_user) setPatchEdits(null);
-    const cases = artifactData?.test_cases || artifactData?.stp_plan?.test_cases;
-    if (Array.isArray(cases) && cases.some((item) => item?.source === 'user')) setNewTestCases([]);
-  }, [artifactData]);
 
   const normalizeClosureConfirmation = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : '');
 
@@ -179,7 +296,7 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
     onApproveStep(
       nodeId,
       nodeId === 'jira_closure'
-        ? { confirmation: closureConfirmation.trim(), jira_closure_notes: closureNotes.trim() || null }
+        ? { confirmation: closureConfirmation.trim(), jira_closure_comment: closureDraft?.trim() || null }
         : stepEdits
           ? stepEdits
           : jiraIngestionEdits || jiraAnalysisEdits
@@ -270,64 +387,28 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
               </div>
             )}
             {artifactData ? (
-              nodeId === 'jira_ingestion' ? (
-                <div className={ARTIFACT_BOX}>
-                  <JiraIngestionMetadata data={artifactData} onUpdateArtifact={onUpdateJiraIngestionData} onEditingChange={setIsEditingArtifact} />
-                </div>
-              ) : nodeId === 'jira_analysis' ? (
-                <div className={ARTIFACT_BOX}>
-                  <JiraAnalysisMetadata data={artifactData} onUpdateArtifact={onUpdateJiraAnalysisData} onEditingChange={setIsEditingArtifact} />
-                </div>
-              ) : nodeId === 'code_analysis' ? (
-                <div className={ARTIFACT_BOX}>
-                  <CodeAnalysisMetadata data={artifactData} canEdit={isPaused} guidance={guidance} onGuidanceChange={setGuidance} />
-                </div>
-              ) : nodeId === 'code_development' ? (
-                <div className={ARTIFACT_BOX}>
-                  <CodeDevelopmentMetadata data={artifactData} canEdit={isPaused} edits={patchEdits} onEditsChange={setPatchEdits} onEditingChange={setIsEditingArtifact} />
-                </div>
-              ) : nodeId === 'code_review' ? (
-                <div className={ARTIFACT_BOX}>
-                  <CodeReviewMetadata data={artifactData} />
-                </div>
-              ) : nodeId === 'stp_preparation' ? (
-                <div className={ARTIFACT_BOX}>
-                  <STPPreparationMetadata data={artifactData} canEdit={isPaused} newCases={newTestCases} onNewCasesChange={setNewTestCases} onEditingChange={setIsEditingArtifact} />
-                </div>
-              ) : nodeId === 'stp_execution' ? (
-                <div className={ARTIFACT_BOX}>
-                  <STPExecutionMetadata data={artifactData} />
-                </div>
-              ) : nodeId === 'jira_closure' ? (
-                <div className={ARTIFACT_BOX}>
-                  <Card title={artifactData.posted ? 'Posted to Jira' : 'Summary to post'}>
-                    <FieldGrid cols={1}>
-                      <Field label="Jira status">
-                        {artifactData.posted
-                          ? String(artifactData.new_status)
-                          : artifactData.target_status
-                            ? `${artifactData.current_status} → ${artifactData.target_status}`
-                            : `${artifactData.current_status} (unchanged)`}
-                      </Field>
-                      <Field label={artifactData.posted ? 'Comment posted' : 'Comment'}>
-                        <span className="block whitespace-pre-wrap break-words">
-                          {artifactData.posted
-                            ? String(artifactData.comment_posted)
-                            : withNotes(String(artifactData.comment || ''), closureNotes)}
-                        </span>
-                      </Field>
-                    </FieldGrid>
-                  </Card>
-                </div>
-              ) : (
-                <pre className="max-h-80 select-text overflow-auto whitespace-pre-wrap rounded-xl border border-line bg-surface p-4 font-mono text-xs text-fg-muted shadow-card">
-                  {JSON.stringify(artifactData, null, 2)}
-                </pre>
-              )
+              <StepOutput
+                nodeId={nodeId}
+                data={artifactData}
+                edit={{
+                  canEdit: isPaused,
+                  onEditingChange: setIsEditingArtifact,
+                  onUpdateIngestion: onUpdateJiraIngestionData,
+                  onUpdateAnalysis: onUpdateJiraAnalysisData,
+                  guidance,
+                  onGuidanceChange: setGuidance,
+                  patchEdits,
+                  onEditsChange: setPatchEdits,
+                  newCases: newTestCases,
+                  onNewCasesChange: setNewTestCases,
+                  closureDraft,
+                  onClosureDraftChange: status === 'PAUSED' && !summaryApproved ? setClosureDraft : null
+                }}
+              />
             ) : (
               <div className="rounded-xl border border-dashed border-line-strong bg-surface p-6 text-center text-sm text-fg-subtle">
-                {isRerunning
-                  ? 'Rerunning this step. Previous output is hidden until the new result is ready.'
+                {status === 'RUNNING'
+                  ? 'Running this step. The new output appears here when it is ready.'
                   : stepError
                     ? 'This step produced no output.'
                     : 'Nothing to review yet. Output appears here when this step has run.'}
@@ -335,7 +416,9 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
             )}
           </div>
 
-          {!isRerunning && nodeId === 'code_analysis' && graphState?.needs_code_change !== undefined && (
+          <EarlierOutputs key={`earlier-${nodeId}`} nodeId={nodeId} entries={earlierOutputs} />
+
+          {artifactData && nodeId === 'code_analysis' && graphState?.needs_code_change !== undefined && (
             <div className="rounded-xl border border-line bg-surface p-4 shadow-card space-y-1 text-xs">
               <div className="text-fg-muted font-medium">Branching Decision:</div>
               <div className="flex items-center justify-between">
@@ -348,7 +431,7 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
           )}
 
           {/* Jira ingestion only reads the ticket; it makes no model call, so it has no usage to show. */}
-          {nodeId !== 'jira_ingestion' && (llmUsage || (nodeId === 'jira_closure' && graphState?.run_llm_usage)) && (
+          {artifactData && nodeId !== 'jira_ingestion' && (llmUsage || (nodeId === 'jira_closure' && graphState?.run_llm_usage)) && (
             <LlmUsageSummary
               usage={
                 nodeId === 'jira_closure'
@@ -364,22 +447,16 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
         <div className="space-y-2 border-t border-line bg-surface p-4">
           {status === 'PAUSED' && nodeId === 'jira_closure' && !summaryApproved && (
             <>
-              <label htmlFor="closure-notes" className="block text-sm font-medium text-fg">Add your own points (optional)</label>
-              <textarea
-                id="closure-notes"
-                value={closureNotes}
-                onChange={(event) => setClosureNotes(event.target.value)}
-                placeholder="One point per line"
-                maxLength={1000}
-                rows={3}
-                className="w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none placeholder:text-fg-subtle focus:border-accent"
-              />
-              <p className="text-xs leading-5 text-fg-muted">Nothing is sent to Jira yet. Next you type finished to post it.</p>
+              <p className="text-xs leading-5 text-fg-muted">
+                {closureComment.trim()
+                  ? 'Edit the comment above if needed. Nothing is sent to Jira yet: next you type finished to post it.'
+                  : 'The comment is empty. Write one to continue.'}
+              </p>
               <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => setSummaryApproved(true)}
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || !closureComment.trim()}
                   className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-accent-solid text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">
                   <CheckCircle size={16} aria-hidden="true" />
                   Approve
@@ -437,7 +514,7 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
                     className="mt-2 h-10 w-full rounded-lg border border-line-strong bg-surface px-3 text-sm text-fg outline-none placeholder:text-fg-subtle focus:border-accent"
                   />
                   <button type="button" onClick={() => setSummaryApproved(false)} disabled={isSubmitting} className="text-xs font-medium text-accent hover:underline disabled:opacity-60">
-                    Back to notes
+                    Back to editing
                   </button>
                 </div>
               )}

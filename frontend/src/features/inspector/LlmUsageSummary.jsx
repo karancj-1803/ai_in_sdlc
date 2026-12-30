@@ -1,5 +1,5 @@
 import React from 'react';
-import { Card, Field, FieldGrid } from './PanelKit';
+import { Card, Field, FieldGrid } from '../../components/PanelKit';
 
 const number = (value) => {
   const parsed = Number(value);

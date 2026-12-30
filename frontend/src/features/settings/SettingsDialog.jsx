@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import Modal from '../../components/Modal';
+import ThemedSelect from '../../components/ThemedSelect';
 import { Loader2, Save, X } from 'lucide-react';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
@@ -109,7 +111,7 @@ const SettingsDialog = ({ onClose }) => {
 
     return (
       <div key={setting.key} className="min-w-0">
-        <label htmlFor={`setting-${setting.key}`} className="block text-sm font-medium text-fg">
+        <label id={`setting-${setting.key}-label`} htmlFor={`setting-${setting.key}`} className="block text-sm font-medium text-fg">
           {setting.label}
         </label>
         {setting.description && <p className="mt-0.5 text-xs text-fg-muted">{setting.description}</p>}
@@ -126,9 +128,14 @@ const SettingsDialog = ({ onClose }) => {
             <span className={`h-5 w-5 rounded-full bg-surface shadow transition-transform ${value ? 'translate-x-5' : 'translate-x-0'}`} />
           </button>
         ) : setting.kind === 'select' ? (
-          <select {...commonProps}>
-            {(setting.choices || []).map((choice) => <option key={choice} value={choice}>{choice}</option>)}
-          </select>
+          <div className="mt-1">
+            <ThemedSelect
+              labelledBy={`setting-${setting.key}-label`}
+              value={value}
+              options={(setting.choices || []).map((choice) => ({ value: choice, label: choice }))}
+              onChange={updateValue}
+            />
+          </div>
         ) : (
           <input
             {...commonProps}
@@ -161,8 +168,8 @@ const SettingsDialog = ({ onClose }) => {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-6"
+    <Modal
+      className="items-center justify-center bg-black/55 p-3 sm:p-6"
       role="presentation"
       onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}
     >
@@ -170,7 +177,7 @@ const SettingsDialog = ({ onClose }) => {
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-dialog-title"
-        className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl"
+        className="modal-panel flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl"
       >
         <header className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
           <div>
@@ -185,7 +192,7 @@ const SettingsDialog = ({ onClose }) => {
         </header>
 
         <form onSubmit={saveSettings} className="flex min-h-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 py-5">
+          <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 py-5 [scrollbar-gutter:stable]">
             {loading ? (
               <p className="flex items-center gap-2 text-sm text-fg-muted" role="status">
                 <Loader2 size={16} className="animate-spin" aria-hidden="true" /> Loading settings…
@@ -210,7 +217,7 @@ const SettingsDialog = ({ onClose }) => {
           </footer>
         </form>
       </section>
-    </div>
+    </Modal>
   );
 };
 

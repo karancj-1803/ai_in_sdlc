@@ -1,15 +1,15 @@
 import json
 import unittest
 
-from app.graph.workflow import (
+from app.workflow.pipeline import (
     build_sdlc_graph,
     resolve_approval_target,
     route_after_jira_analysis,
     route_after_code_analysis,
     normalize_human_decision,
 )
-from app.utils import merge_llm_usage, normalize_llm_usage
-from app.agents.jira_closure import run_jira_closure
+from app.llm.usage import merge_llm_usage, normalize_llm_usage
+from app.agents.jira_closure.agent import run_jira_closure
 
 
 class WorkflowContractTests(unittest.TestCase):
@@ -34,7 +34,7 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_failed_review_rework_routes_back_to_code_development(self):
         from unittest.mock import patch
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
 
         with patch.object(workflow, "interrupt", return_value="rework"):
             result = workflow.human_approval({
@@ -49,7 +49,7 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_failed_review_rework_is_blocked_at_attempt_limit(self):
         from unittest.mock import patch
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
 
         with patch.object(workflow, "interrupt", return_value="rework"):
             result = workflow.human_approval({
@@ -63,7 +63,7 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_failed_review_can_be_rerun_without_becoming_rework(self):
         from unittest.mock import patch
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
 
         with patch.object(workflow, "interrupt", return_value="rerun"):
             result = workflow.human_approval({
@@ -77,7 +77,7 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_rework_then_development_approval_routes_back_to_review(self):
         from unittest.mock import patch
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
 
         with patch.object(workflow, "interrupt", return_value="rework"):
             rework = workflow.human_approval({
@@ -103,7 +103,7 @@ class WorkflowContractTests(unittest.TestCase):
     def test_rework_and_review_rerun_coexist_in_one_graph_run(self):
         from unittest.mock import patch
         from langgraph.types import Command
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
 
         original_patch = {"status": "WAITING_APPROVAL", "patch": {"summary": "original"}}
         reworked_patch = {"status": "WAITING_APPROVAL", "patch": {"summary": "reworked"}}
@@ -177,7 +177,7 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_failed_review_cannot_be_approved_to_next_step(self):
         from unittest.mock import patch
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
 
         with patch.object(workflow, "interrupt", return_value="approved"):
             result = workflow.human_approval({
@@ -205,7 +205,7 @@ class WorkflowContractTests(unittest.TestCase):
     def _graph_ready_for_development(self, thread_id):
         """A graph paused at the first approval, whose approval leads on to code development."""
         from unittest.mock import patch
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
 
         step = {"pending_approval": "jira_ingestion", "approval_next": "code_development",
                 "current_step": "jira_ingestion", "completed_steps": ["jira_ingestion"]}
@@ -218,7 +218,7 @@ class WorkflowContractTests(unittest.TestCase):
     def test_failed_development_ends_the_run_instead_of_waiting_for_approval(self):
         from unittest.mock import patch
         from langgraph.types import Command
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
 
         self.assertEqual(workflow.route_after_code_development({"code_patch": None}), workflow.END)
         self.assertEqual(workflow.route_after_code_development({"code_patch": {"status": "WAITING_APPROVAL"}}),
@@ -237,7 +237,7 @@ class WorkflowContractTests(unittest.TestCase):
     def test_successful_development_still_waits_for_approval(self):
         from unittest.mock import patch
         from langgraph.types import Command
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
 
         ok = {"code_patch": {"status": "WAITING_APPROVAL", "patched_files": [], "patch": {}},
               "step_outputs": {"code_development": {"status": "WAITING_APPROVAL"}},
@@ -253,7 +253,7 @@ class WorkflowContractTests(unittest.TestCase):
     def test_rerun_replaces_draft_and_holds_downstream_until_approval(self):
         from langgraph.types import Command
         from unittest.mock import patch
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
 
         old_output = {"Summary": "old draft"}
         new_output = {"Summary": "corrected draft"}
@@ -322,7 +322,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertTrue(all(call.kwargs.get("output_data") is None for call in draft_logs))
 
     def test_terminal_approval_records_run_finished_at(self):
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
         from unittest.mock import patch
 
         with patch.object(workflow, "interrupt", return_value="approved"):
@@ -337,7 +337,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIsNotNone(result.update["run_finished_at"])
 
     def test_retry_gate_routes_back_to_failed_agent_without_approving(self):
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
         from unittest.mock import patch
 
         with patch.object(workflow, "interrupt", return_value="rerun"), \
@@ -355,7 +355,7 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_execution_retry_clears_previous_approval_and_error_state(self):
         from langgraph.types import Command
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
         from unittest.mock import patch
 
         ingestion = {
@@ -482,7 +482,7 @@ class WorkflowContractTests(unittest.TestCase):
     def test_closure_result_is_json_serializable(self):
         from unittest.mock import patch
 
-        with patch("app.agents.jira_closure.build_llm", side_effect=RuntimeError("no model in tests")):
+        with patch("app.agents.jira_closure.agent.build_llm", side_effect=RuntimeError("no model in tests")):
             result = run_jira_closure({
                 "ticket_id": "TEST-1",
                 "l3_approval_status": "APPROVED",

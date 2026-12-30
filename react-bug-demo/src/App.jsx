@@ -15,7 +15,7 @@ export default function App() {
       setTasks([...tasks, {
         id: Date.now(),
         title: title.trim(),
-        deadLine: dueDate || null,
+        deadLine: dueDate || null, 
         completed: false,
       }])
     }

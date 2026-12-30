@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import Modal from '../../components/Modal';
 
 export default function RerunDialog({ agentLabel, isSubmitting, onSubmit, onCancel }) {
   const [reason, setReason] = useState('');
@@ -14,13 +15,13 @@ export default function RerunDialog({ agentLabel, isSubmitting, onSubmit, onCanc
   }, [isSubmitting, onCancel]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
+    <Modal>
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="rerun-title"
         aria-describedby="rerun-description"
-        className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-overlay"
+        className="modal-panel w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-overlay"
       >
         <h2 id="rerun-title" className="text-lg font-semibold text-fg">Rerun {agentLabel}?</h2>
         <p id="rerun-description" className="mt-2 text-sm leading-6 text-fg-muted">
@@ -59,6 +60,6 @@ export default function RerunDialog({ agentLabel, isSubmitting, onSubmit, onCanc
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

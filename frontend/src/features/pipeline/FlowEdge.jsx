@@ -35,7 +35,7 @@ export default function FlowEdge({
     targetY,
     sourcePosition,
     targetPosition,
-    borderRadius: 18,
+    borderRadius: 8,
     offset: data?.offset ?? 20,
     centerY: data?.centerY
   });

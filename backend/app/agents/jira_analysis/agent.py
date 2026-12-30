@@ -1,4 +1,5 @@
 import datetime
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -7,9 +8,10 @@ from typing import Any, Dict, Optional
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
-from app.graph.state import AgentState
+from app.runs.events import publish_progress
+from app.workflow.state import AgentState
 from app.agents.rerun_context import rerun_prompt_context
-from app.agents.llm_retry import call_with_retry, is_transient_llm_error
+from app.llm.retry import call_with_retry, is_transient_llm_error
 from app.llm.provider import (
     LLMConfigError,
     build_chat_model,
@@ -17,10 +19,10 @@ from app.llm.provider import (
     resolve_api_key,
     required_api_key_env_names,
 )
-from app.utils import log_agent_file, log_agent_terminal
+from app.core.terminal_logging import log_agent_file, log_agent_terminal
 
 
-_BACKEND_ROOT = Path(__file__).resolve().parents[2]
+_BACKEND_ROOT = Path(__file__).resolve().parents[3]
 _PROJECT_ROOT = _BACKEND_ROOT.parent
 load_dotenv(_BACKEND_ROOT / ".env")
 load_dotenv(_PROJECT_ROOT / ".env")
@@ -659,7 +661,11 @@ def run_jira_analysis(state: AgentState) -> Dict[str, Any]:
             or "No ticket description was provided."
         )
 
+        note = partial(publish_progress, "Jira Analysis Agent")
+        new_logs = [note(f"Starting analysis for ticket '{ticket_id}': {summary}")]
         rag_enabled = _is_rag_enabled()
+        if rag_enabled:
+            new_logs.append(note("Searching the help portal for related documentation."))
         if rag_enabled:
             retrieved_context = retrieve_help_context(summary, description, limit=5)
             rag_status = "RAG retrieval enabled."
@@ -675,13 +681,8 @@ def run_jira_analysis(state: AgentState) -> Dict[str, Any]:
 
         urls = [url for url in urls if url]
 
-        new_logs = [
-            f"[{timestamp}] [Jira Analysis Agent] Starting analysis for ticket '{ticket_id}'.",
-            f"[{timestamp}] [Jira Analysis Agent] Summary: {summary}",
-            f"[{timestamp}] [Jira Analysis Agent] LLM provider configured: {provider}.",
-            f"[{timestamp}] [Jira Analysis Agent] {rag_status}",
-            f"[{timestamp}] [Jira Analysis Agent] Raw Jira payload keys: {', '.join(sorted(jira_raw_data.keys())) if isinstance(jira_raw_data, dict) and jira_raw_data else 'none'}.",
-        ]
+        new_logs.append(note(rag_status))
+        new_logs.append(note(f"Asking {provider} to analyse the ticket."))
 
         rerun_context = rerun_prompt_context(state, "jira_analysis")
         raw_llm_analysis = (
@@ -702,9 +703,7 @@ def run_jira_analysis(state: AgentState) -> Dict[str, Any]:
             input_data={"jira_raw_data": jira_raw_data},
         )
         llm_analysis = _normalize_analysis_payload(raw_llm_analysis, retrieved_context)
-        new_logs.append(
-            f"[{timestamp}] [Jira Analysis Agent] LLM analysis returned successfully for ticket '{ticket_id}'. "
-        )
+        new_logs.append(note("The model answered. Working out the scope and route."))
 
         llm_usage = llm_analysis.pop("llm_usage", {})
         if isinstance(llm_usage, dict):
@@ -762,9 +761,7 @@ def run_jira_analysis(state: AgentState) -> Dict[str, Any]:
                 jira_raw_data, analysis_report
             )
 
-        new_logs.append(
-            f"[{timestamp}] [Jira Analysis Agent] Final analysis report created: issue_scope={issue_scope}, route={route}"
-        )
+        new_logs.append(note(f"Analysis ready: issue_scope={issue_scope}, route={route}"))
         log_agent_file(
             "jira_analysis",
             "final_result",

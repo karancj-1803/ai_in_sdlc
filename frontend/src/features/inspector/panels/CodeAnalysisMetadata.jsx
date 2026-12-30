@@ -1,24 +1,6 @@
 import React from 'react';
-import { Card, Pill, Sub } from './PanelKit';
-
-const formatText = (value) => {
-  if (value === null || value === undefined || value === '') return '—';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
-  if (typeof value === 'object') return JSON.stringify(value, null, 2);
-  return String(value);
-};
-
-const normalizeList = (value) => {
-  if (Array.isArray(value)) return value.filter((item) => item !== null && item !== undefined && item !== '');
-  if (typeof value === 'string' && value.trim()) return [value.trim()];
-  return [];
-};
-
-const Section = Card;
-
-const Detail = ({ label, value }) => <Sub label={label} value={value} />;
+import { Card, Pill, Sub } from '../../../components/PanelKit';
+import { formatText, normalizeList } from '../../../utils/format';
 
 const GUIDANCE_LIMIT = 4000;
 
@@ -36,7 +18,6 @@ export default function CodeAnalysisMetadata({ data, canEdit = false, guidance =
   const candidateFunctions = normalizeList(payload.candidate_functions);
   const risks = normalizeList(payload.potential_risks);
   const alternativeFixes = normalizeList(payload.alternative_fix_strategies);
-  const fixes = Array.isArray(payload.fixes) ? payload.fixes.filter((f) => f && typeof f === 'object') : [];
   const rejected = Array.isArray(payload.rejected_fixes) ? payload.rejected_fixes.filter((f) => f && typeof f === 'object') : [];
   const disputed = payload.review?.verdict === 'refuted' && payload.code_change_required === true;
   const confidence = typeof payload.confidence === 'number' ? `${Math.round(payload.confidence * 100)}%` : '—';
@@ -60,7 +41,7 @@ export default function CodeAnalysisMetadata({ data, canEdit = false, guidance =
       )}
 
       {rejected.length > 0 && (
-        <Section title={`Edits that still need attention (${rejected.length})`}>
+        <Card title={`Edits that still need attention (${rejected.length})`}>
           <p className="text-xs leading-5 text-fg-muted">These places also have to change, but analysis has no accepted edit for them. Code Development writes it.</p>
           <div className="mt-2 space-y-2">
             {rejected.map((item, index) => (
@@ -71,11 +52,11 @@ export default function CodeAnalysisMetadata({ data, canEdit = false, guidance =
               </div>
             ))}
           </div>
-        </Section>
+        </Card>
       )}
 
       {canEdit && payload.investigation_status !== 'analysis_failed' && onGuidanceChange ? (
-        <Section title="Extra input for code development">
+        <Card title="Extra input for code development">
           <label htmlFor="analysis-guidance" className="block text-xs leading-5 text-fg-muted">
             Add notes the Code Development agent should follow, such as another file to check or a constraint to respect. They are sent when you approve.
           </label>
@@ -88,44 +69,44 @@ export default function CodeAnalysisMetadata({ data, canEdit = false, guidance =
             className="mt-2 w-full resize-y rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg outline-none placeholder:text-fg-subtle focus:border-accent"
           />
           <div className="mt-1 text-right text-xs tabular-nums text-fg-subtle">{guidance.length}/{GUIDANCE_LIMIT}</div>
-        </Section>
+        </Card>
       ) : payload.user_guidance ? (
-        <Section title="Extra input for code development">
+        <Card title="Extra input for code development">
           <div className="whitespace-pre-wrap break-words text-sm text-fg">{payload.user_guidance}</div>
-        </Section>
+        </Card>
       ) : null}
 
-      <Section title="Investigation summary">
+      <Card title="Investigation summary">
         <div className="grid grid-cols-2 gap-2">
-          <Detail label="Ticket" value={payload.ticket_id || 'N/A'} />
-          <Detail label="Status" value={payload.investigation_status} />
-          <Detail label="Confidence" value={confidence} />
-          <Detail label="Code change" value={needsChange === true ? 'Required' : needsChange === false ? 'Not Required' : 'Unknown'} />
-          <Detail label="Independent review" value={String(payload.review?.verdict || 'not_reviewed').replace('_', ' ')} />
+          <Sub label="Ticket" value={payload.ticket_id || 'N/A'} />
+          <Sub label="Status" value={payload.investigation_status} />
+          <Sub label="Confidence" value={confidence} />
+          <Sub label="Code change" value={needsChange === true ? 'Required' : needsChange === false ? 'Not Required' : 'Unknown'} />
+          <Sub label="Independent review" value={String(payload.review?.verdict || 'not_reviewed').replace('_', ' ')} />
         </div>
         {normalizeList(payload.review?.reasons).length > 0 && (
           <div className="mt-2">
-            <Detail label="Reviewer notes" value={normalizeList(payload.review.reasons)} />
+            <Sub label="Reviewer notes" value={normalizeList(payload.review.reasons)} />
           </div>
         )}
         {payload.problem_summary && (
           <div className="mt-2">
-            <Detail label="Problem summary" value={payload.problem_summary} />
+            <Sub label="Problem summary" value={payload.problem_summary} />
           </div>
         )}
-      </Section>
+      </Card>
 
-      <Section title="Routing decision">
+      <Card title="Routing decision">
         <div className="space-y-3 text-sm">
           <div className="flex items-center justify-between gap-3">
             <span className="font-medium text-fg-subtle">Recommended Route</span>
             <span className="font-mono font-semibold text-accent">{payload.recommended_route || payload.route || '—'}</span>
           </div>
-          <Detail label="Decision reason" value={payload.decision_reason} />
+          <Sub label="Decision reason" value={payload.decision_reason} />
         </div>
-      </Section>
+      </Card>
 
-      <Section title="Likely files">
+      <Card title="Likely files">
         {likelyFiles.length ? (
           <div className="space-y-2">
             {likelyFiles.map((item, index) => {
@@ -146,20 +127,20 @@ export default function CodeAnalysisMetadata({ data, canEdit = false, guidance =
             })}
           </div>
         ) : <div className="text-xs text-fg-subtle">No likely files identified.</div>}
-      </Section>
+      </Card>
 
-      <Section title="Root cause">
+      <Card title="Root cause">
         <div className="space-y-2">
-          <Detail label="Cause" value={rootCause.reason || payload.root_cause?.reason} />
-          <Detail label="Primary location" value={rootCause.file ? `${rootCause.file}${rootCause.line_range ? ` (${rootCause.line_range})` : ''}` : 'Not identified'} />
+          <Sub label="Cause" value={rootCause.reason || payload.root_cause?.reason} />
+          <Sub label="Primary location" value={rootCause.file ? `${rootCause.file}${rootCause.line_range ? ` (${rootCause.line_range})` : ''}` : 'Not identified'} />
           {normalizeList(rootCause.alternative_causes).length > 0 && (
-            <Detail label="Alternative causes" value={normalizeList(rootCause.alternative_causes)} />
+            <Sub label="Alternative causes" value={normalizeList(rootCause.alternative_causes)} />
           )}
         </div>
-      </Section>
+      </Card>
 
       {evidence.length > 0 && (
-        <Section title="Evidence">
+        <Card title="Evidence">
           <div className="space-y-2">
             {evidence.slice(0, 8).map((item, index) => (
               <div key={`${item?.file || 'evidence'}-${index}`} className="border-t border-line pt-2.5 first:border-t-0 first:pt-0">
@@ -172,41 +153,41 @@ export default function CodeAnalysisMetadata({ data, canEdit = false, guidance =
               </div>
             ))}
           </div>
-        </Section>
+        </Card>
       )}
 
-      <Section title="Impact assessment">
+      <Card title="Impact assessment">
         <div className="grid grid-cols-1 gap-2">
-          <Detail label="Impact level" value={impact.impact_level} />
-          <Detail label="Affected files" value={normalizeList(impact.affected_files)} />
-          <Detail label="Affected functions" value={normalizeList(impact.affected_functions)} />
-          <Detail label="Affected screens" value={normalizeList(impact.affected_screens)} />
-          <Detail label="Impact summary" value={payload.impact_assessment} />
+          <Sub label="Impact level" value={impact.impact_level} />
+          <Sub label="Affected files" value={normalizeList(impact.affected_files)} />
+          <Sub label="Affected functions" value={normalizeList(impact.affected_functions)} />
+          <Sub label="Affected screens" value={normalizeList(impact.affected_screens)} />
+          <Sub label="Impact summary" value={payload.impact_assessment} />
         </div>
-      </Section>
+      </Card>
 
-      <Section title="Fix recommendation">
+      <Card title="Fix recommendation">
         <div className="space-y-2">
-          <Detail label="Recommended strategy" value={payload.recommended_fix_strategy} />
-          <Detail label="Minimum safe change" value={payload.minimum_safe_change} />
-          <Detail label="Code fix" value={singleProblem.code_fix_suggestion} />
-          {alternativeFixes.length > 0 && <Detail label="Alternatives" value={alternativeFixes} />}
-          {risks.length > 0 && <Detail label="Potential risks" value={risks} />}
+          <Sub label="Recommended strategy" value={payload.recommended_fix_strategy} />
+          <Sub label="Minimum safe change" value={payload.minimum_safe_change} />
+          <Sub label="Code fix" value={singleProblem.code_fix_suggestion} />
+          {alternativeFixes.length > 0 && <Sub label="Alternatives" value={alternativeFixes} />}
+          {risks.length > 0 && <Sub label="Potential risks" value={risks} />}
         </div>
-      </Section>
+      </Card>
 
       {candidateFunctions.length > 0 && (
-        <Section title="Candidate functions">
+        <Card title="Candidate functions">
           <div className="space-y-2">
             {candidateFunctions.map((item, index) => (
               <div key={index} className="border-t border-line pt-2.5 first:border-t-0 first:pt-0 text-xs break-words whitespace-pre-wrap text-fg">{formatText(item)}</div>
             ))}
           </div>
-        </Section>
+        </Card>
       )}
 
       {dependencyPath.length > 0 && (
-        <Section title="Dependency path">
+        <Card title="Dependency path">
           <div className="space-y-1.5">
             {dependencyPath.map((item, index) => (
               <div key={index} className="border-t border-line pt-2.5 first:border-t-0 first:pt-0 font-mono text-xs break-words text-fg">
@@ -214,7 +195,7 @@ export default function CodeAnalysisMetadata({ data, canEdit = false, guidance =
               </div>
             ))}
           </div>
-        </Section>
+        </Card>
       )}
     </div>
   );

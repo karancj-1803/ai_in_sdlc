@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { RotateCw, ArrowLeft, Pause, Play, AlertTriangle, Activity } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
 import CopyButton from './CopyButton';
-import RunMetricsDialog from './RunMetricsDialog';
+import RunMetricsDialog from '../features/runs/RunMetricsDialog';
 
 const HeaderBar = ({
   ticketId,
