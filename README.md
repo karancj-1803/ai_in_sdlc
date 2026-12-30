@@ -170,8 +170,7 @@ GEMINI_API_KEY=your-gemini-api-key
 
 Agents use centralized primary-model selection: `LLM_MODEL` overrides the model for the
 selected provider. If blank, they use that provider's shared `*_MODEL` setting or provider
-default. Code Review and STP Preparation remain Gemini-only; they use `LLM_MODEL` when Gemini
-is selected and otherwise use `GEMINI_MODEL`.
+default. Code Review now uses the selected provider. STP Preparation remains Gemini-only.
 
 Supported provider environment variables include:
 
@@ -190,10 +189,8 @@ The former `CODE_REVIEW_GEMINI_API_KEY` and `STP_PREPARATION_AGENT_API_KEY` sett
 longer used; move those credentials to the shared Gemini key if needed.
 
 The shared provider utility handles provider, credential, and primary-model resolution for LLM-backed agents.
-Jira Analysis, Code Analysis, Code Development, Jira Closure, and STP Execution use the selected
-provider (STP Execution supports Gemini, OpenAI, Azure OpenAI, Anthropic, and Groq). Code Review,
-and STP Preparation currently remain Gemini-specific and use the shared Gemini model when
-Gemini is selected.
+Jira Analysis, Code Analysis, Code Development, Jira Closure, STP Execution, and Code Review use the selected
+provider (Gemini, OpenAI, Azure OpenAI, Anthropic, or Groq). STP Preparation remains Gemini-specific.
 
 Azure OpenAI also requires:
 
@@ -203,7 +200,7 @@ AZURE_OPENAI_DEPLOYMENT=your-deployment-name
 AZURE_OPENAI_API_VERSION=2024-02-01
 ```
 
-Code Review and STP Preparation currently use Gemini and the shared Gemini key above.
+Code Review uses the provider selected above. STP Preparation currently uses Gemini and the shared Gemini key.
 
 ### 4. Configure repository and code-analysis access
 
@@ -442,7 +439,7 @@ Verify:
 - The matching API key variable is populated.
 - `LLM_MODEL` is valid for the provider.
 - Code Analysis has `CODE_ANALYSIS_API_KEY` set; other agents use the matching shared provider key.
-- Code Review and STP Preparation have the shared Gemini key configured.
+- Code Review has the matching provider key configured; STP Preparation has the shared Gemini key configured.
 
 ### Code analysis cannot find the repository
 

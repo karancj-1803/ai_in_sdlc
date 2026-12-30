@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 from code_review_agent.analyzers.static_analyzer import StaticAnalyzer
-from code_review_agent.config import get_gemini_config
+from code_review_agent.config import get_llm_config
 from code_review_agent.models import (
     ChangedRegionResult,
     Confidence,
@@ -20,7 +20,11 @@ from code_review_agent.models import (
     TicketAlignment,
 )
 from code_review_agent.prompt_builder import SYSTEM_PROMPT, build_multi_file_user_prompt, build_user_prompt
-from code_review_agent.providers.gemini_provider import GeminiProvider, GeminiProviderError
+from code_review_agent.providers.gemini_provider import (
+    GeminiProvider,
+    GeminiProviderError,
+    LLMProviderError,
+)
 from pydantic import ValidationError
 
 
@@ -35,14 +39,26 @@ class CodeReviewOrchestrator:
         project_root: Path | None = None,
         *,
         api_key: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
     ) -> None:
-        resolved_api_key, resolved_model = get_gemini_config(
+        resolved_provider, resolved_api_key, resolved_model = get_llm_config(
             api_key if api_key is not None else gemini_api_key,
-            gemini_model,
+            model if model is not None else gemini_model,
+            provider,
         )
+        if provider:
+            resolved_provider = provider.strip().lower()
+            resolved_provider = "azure" if resolved_provider in {"azure_openai", "azure-openai"} else resolved_provider
         self.project_root = project_root or Path(__file__).resolve().parents[2]
+        self.provider_name = resolved_provider
         self.provider = (
-            GeminiProvider(resolved_api_key, resolved_model, response_schema=LLMReviewResult)
+            GeminiProvider(
+                resolved_api_key,
+                resolved_model,
+                response_schema=LLMReviewResult,
+                provider=resolved_provider,
+            )
             if resolved_api_key
             else None
         )
@@ -90,7 +106,7 @@ class CodeReviewOrchestrator:
 
         llm_findings = [finding for report in reports for finding in report.llm_analysis.findings]
         llm_usage = LLMUsage(
-            provider="gemini",
+            provider=reports[0].llm_usage.provider or self.provider_name,
             model=reports[0].llm_usage.model,
             prompt_tokens=sum(report.llm_usage.prompt_tokens for report in reports),
             completion_tokens=sum(report.llm_usage.completion_tokens for report in reports),
@@ -142,7 +158,7 @@ class CodeReviewOrchestrator:
             review_findings=all_llm,
             llm_usage=llm_usage,
             llm_analysis=LLMAnalysis(
-                provider="gemini",
+                provider=first.llm_usage.provider or self.provider_name,
                 model=first.llm_usage.model,
                 executed=any(report.llm_analysis.executed for report in reports),
                 summary="\n".join(llm_summaries),
@@ -168,7 +184,10 @@ class CodeReviewOrchestrator:
 
         llm_result: LLMReviewResult | None = None
         llm_findings: list[Finding] = []
-        llm_usage = LLMUsage(provider="gemini", model=self.provider.model if self.provider else "")
+        llm_usage = LLMUsage(
+            provider=self.provider_name,
+            model=self.provider.model if self.provider else "",
+        )
         provider_error = ""
 
         missing_input: list[str] = []
@@ -184,7 +203,7 @@ class CodeReviewOrchestrator:
         elif critical_static:
             provider_error = "LLM skipped because critical deterministic findings require FAIL"
         elif not self.provider:
-            provider_error = "GEMINI_API_KEY is not configured"
+            provider_error = f"{self.provider_name.upper()} API key is not configured"
         else:
             prompt = build_user_prompt(review_input, static_findings, profile)
             estimated_prompt_tokens = max(1, (len(SYSTEM_PROMPT) + len(prompt)) // 4)
@@ -196,7 +215,7 @@ class CodeReviewOrchestrator:
 
                 if usage_data and any(usage_data.values()):
                     llm_usage = LLMUsage(
-                        provider="gemini",
+                        provider=self.provider_name,
                         model=self.provider.model,
                         prompt_tokens=int(usage_data.get("promptTokens", 0)),
                         completion_tokens=int(usage_data.get("completionTokens", 0)),
@@ -206,17 +225,17 @@ class CodeReviewOrchestrator:
                     )
                 else:
                     llm_usage = LLMUsage(
-                        provider="gemini",
+                        provider=self.provider_name,
                         model=self.provider.model,
                         prompt_tokens=estimated_prompt_tokens,
                         usage_available=False,
                         source="estimated",
                     )
                     provider_error = usage_message
-            except GeminiProviderError as exc:
+            except (GeminiProviderError, LLMProviderError) as exc:
                 provider_error = str(exc)
                 llm_usage = LLMUsage(
-                    provider="gemini",
+                    provider=self.provider_name,
                     model=self.provider.model,
                     prompt_tokens=estimated_prompt_tokens,
                     usage_available=False,
@@ -243,7 +262,7 @@ class CodeReviewOrchestrator:
 
         if llm_result:
             confidence_score = llm_result.confidence
-            llm_reasoning = [llm_result.summary] if llm_result.summary else ["The Gemini semantic review completed."]
+            llm_reasoning = [llm_result.summary] if llm_result.summary else ["The semantic review completed."]
         else:
             confidence_score = 60 if blocking_static else 30
             llm_reasoning = [reason]
@@ -252,7 +271,7 @@ class CodeReviewOrchestrator:
             llm_reasoning.insert(0, f"{len(static_findings)} deterministic standards finding(s) were analyzed.")
 
         llm_analysis = LLMAnalysis(
-            provider="gemini",
+            provider=self.provider_name,
             model=self.provider.model if self.provider else "",
             executed=llm_result is not None,
             summary=llm_result.summary if llm_result else "",
@@ -304,7 +323,10 @@ class CodeReviewOrchestrator:
 
         llm_result: LLMReviewResult | None = None
         llm_findings: list[Finding] = []
-        llm_usage = LLMUsage(provider="gemini", model=self.provider.model if self.provider else "")
+        llm_usage = LLMUsage(
+            provider=self.provider_name,
+            model=self.provider.model if self.provider else "",
+        )
         provider_error = ""
 
         missing_input: list[str] = []
@@ -320,7 +342,7 @@ class CodeReviewOrchestrator:
         elif critical_static:
             provider_error = "LLM skipped because critical deterministic findings require FAIL"
         elif not self.provider:
-            provider_error = "GEMINI_API_KEY is not configured"
+            provider_error = f"{self.provider_name.upper()} API key is not configured"
         else:
             prompt = build_multi_file_user_prompt(review_input, static_findings, profile)
             estimated_prompt_tokens = max(1, (len(SYSTEM_PROMPT) + len(prompt)) // 4)
@@ -336,7 +358,7 @@ class CodeReviewOrchestrator:
 
                 if usage_data and any(usage_data.values()):
                     llm_usage = LLMUsage(
-                        provider="gemini",
+                        provider=self.provider_name,
                         model=self.provider.model,
                         prompt_tokens=int(usage_data.get("promptTokens", 0)),
                         completion_tokens=int(usage_data.get("completionTokens", 0)),
@@ -346,17 +368,17 @@ class CodeReviewOrchestrator:
                     )
                 else:
                     llm_usage = LLMUsage(
-                        provider="gemini",
+                        provider=self.provider_name,
                         model=self.provider.model,
                         prompt_tokens=estimated_prompt_tokens,
                         usage_available=False,
                         source="estimated",
                     )
                     provider_error = usage_message
-            except GeminiProviderError as exc:
+            except (GeminiProviderError, LLMProviderError) as exc:
                 provider_error = str(exc)
                 llm_usage = LLMUsage(
-                    provider="gemini",
+                    provider=self.provider_name,
                     model=self.provider.model,
                     prompt_tokens=estimated_prompt_tokens,
                     usage_available=False,
@@ -381,7 +403,7 @@ class CodeReviewOrchestrator:
 
         if llm_result:
             confidence_score = llm_result.confidence
-            llm_reasoning = [llm_result.summary] if llm_result.summary else ["The Gemini multi-file review completed."]
+            llm_reasoning = [llm_result.summary] if llm_result.summary else ["The multi-file semantic review completed."]
         else:
             confidence_score = 60 if blocking_static else 30
             llm_reasoning = [reason]
@@ -465,7 +487,7 @@ class CodeReviewOrchestrator:
         elif any(item.overall_result == "REVIEW_INCOMPLETE" for item in file_results):
             overall = "REVIEW_INCOMPLETE"
             change_status = "UNASSESSABLE"
-            reason = provider_error or "Review incomplete: Gemini did not return a usable review."
+            reason = provider_error or "Review incomplete: the LLM did not return a usable review."
         elif any(item.overall_result == "INSUFFICIENT_INPUT" for item in file_results):
             overall = "INSUFFICIENT_INPUT"
             change_status = "UNASSESSABLE"
@@ -497,7 +519,7 @@ class CodeReviewOrchestrator:
             review_findings=llm_findings,
             llm_usage=llm_usage,
             llm_analysis=LLMAnalysis(
-                provider="gemini",
+                provider=self.provider_name,
                 model=self.provider.model if self.provider else "",
                 executed=llm_result is not None,
                 summary=llm_result.summary if llm_result else "",
@@ -608,7 +630,7 @@ class CodeReviewOrchestrator:
         if llm_result is None:
             if provider_error.startswith("Insufficient input:"):
                 return "INSUFFICIENT_INPUT", False, False, "UNASSESSABLE", provider_error
-            return "REVIEW_INCOMPLETE", False, False, "UNASSESSABLE", "Review incomplete: Gemini did not return a result."
+            return "REVIEW_INCOMPLETE", False, False, "UNASSESSABLE", "Review incomplete: the LLM did not return a result."
 
         if llm_result.change_status == "INCORRECT" or not llm_result.issue_addressed:
             return "FAIL", llm_result.issue_addressed, llm_result.root_cause_resolved, llm_result.change_status, "Fail: the modified code does not address the ticket issue."

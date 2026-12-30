@@ -1,9 +1,80 @@
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from app.agents.code_review import _build_review_input, run_code_review
+from code_review_agent.git_integration import GitFileChange, GitReviewContext
 
 
 class CodeReviewIntegrationTests(unittest.TestCase):
+    def test_git_mode_uses_state_context_and_git_changed_regions(self):
+        state_payload = {
+            "ticket": {
+                "id": "STATE-12",
+                "summary": "State ticket summary",
+                "description": "State ticket description",
+                "expected_output": "Expected from state",
+                "actual_output": "Actual from state",
+                "affected_area": "State affected area",
+            },
+            "root_cause": {"reason": "State root cause"},
+            "evidence": [{"file": "src/main.py", "snippet": "state evidence"}],
+            "recommended_fix_strategy": "State recommendation",
+            "verification_plan": {"steps": ["state verification"]},
+            "changedRegion": {},
+            "changedRegions": [],
+        }
+        git_context = GitReviewContext(
+            repository_path=Path("C:/repo"),
+            base_branch="main",
+            source_branch="feature",
+            merge_base="base-sha",
+            complete_diff="git diff",
+            changed_files=[
+                GitFileChange(
+                    path="src/main.py",
+                    status="M",
+                    before_code="before from git",
+                    after_code="after from git",
+                    patch="patch from git",
+                    line_start=4,
+                    line_end=5,
+                )
+            ],
+        )
+        state = {
+            "ticket_id": "STATE-12",
+            "code_review_input_mode": "git",
+            "code_review_repository_path": "C:/repo",
+            "code_review_ticket_json": {
+                "ticket_id": "JSON-OVERRIDE",
+                "summary": "JSON summary must not replace state",
+            },
+        }
+
+        with patch(
+            "code_review_agent.state_input.build_multi_file_state_review_payload",
+            return_value=state_payload,
+        ), patch(
+            "code_review_agent.git_integration.resolve_ticket_branches",
+            return_value=("main", "feature"),
+        ), patch(
+            "code_review_agent.git_integration.collect_git_review",
+            return_value=git_context,
+        ):
+            review_input = _build_review_input(state)
+
+        self.assertEqual(review_input.ticket.id, "STATE-12")
+        self.assertEqual(review_input.ticket.summary, "State ticket summary")
+        self.assertEqual(review_input.root_cause.reason, "State root cause")
+        self.assertEqual(review_input.evidence[0].snippet, "state evidence")
+        self.assertEqual(review_input.recommended_fix_strategy, "State recommendation")
+        self.assertEqual(review_input.verification_plan["steps"], ["state verification"])
+        self.assertEqual(review_input.changed_region.before_code, "before from git")
+        self.assertEqual(review_input.changed_region.after_code, "after from git")
+        self.assertEqual(review_input.changed_region.patch, "patch from git")
+        self.assertEqual(review_input.changed_region.line_start, 4)
+
     def test_adapter_converts_workflow_patch_and_analysis_context(self):
         state = {
             "ticket_id": "BUG-42",

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from code_review_agent.config import get_gemini_config, get_code_review_input_config, load_code_review_env
+from code_review_agent.config import get_llm_config, get_code_review_input_config, load_code_review_env
 from code_review_agent.git_integration import (
     GitIntegrationError,
     GitReviewConfig,
@@ -31,11 +31,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-branch", default=None, help="Main/base branch name")
     parser.add_argument("--source-branch", default=None, help="Local/source branch name")
     parser.add_argument("--ticket-json", default=None, help="Optional ticket metadata JSON file")
-    parser.add_argument("--api-key", default=None, help="Gemini API key (or set GEMINI_API_KEY)")
+    parser.add_argument("--api-key", default=None, help="Provider API key (or set its matching environment variable)")
     parser.add_argument(
         "--model",
         default=None,
-        help="Gemini model override (otherwise use shared LLM_MODEL or GEMINI_MODEL)",
+        help="Model override (otherwise use shared LLM_MODEL or the provider model setting)",
     )
     parser.add_argument("--reports-dir", default="reports", help="Folder for generated reports")
     parser.add_argument("--debug-input", action="store_true", help="Print the complete normalized review input before LLM analysis")
@@ -107,7 +107,7 @@ def main() -> int:
     env_config = get_code_review_input_config()
 
     mode = (args.mode or env_config["mode"]).strip().lower()
-    api_key, model = get_gemini_config(args.api_key, args.model)
+    provider, api_key, model = get_llm_config(args.api_key, args.model)
     project_root = Path(__file__).resolve().parents[2]
 
     try:
@@ -172,7 +172,13 @@ def main() -> int:
     if mode == "git" or args.debug_input:
         _print_debug_input(payload)
 
-    orchestrator = CodeReviewOrchestrator(api_key, model, project_root)
+    orchestrator = CodeReviewOrchestrator(
+        api_key,
+        model,
+        project_root,
+        provider=provider,
+        model=model,
+    )
     report = orchestrator.review(review_input)
 
     reports_dir = Path(args.reports_dir)
@@ -184,7 +190,8 @@ def main() -> int:
     print(f"Report saved to: {report_path}", file=sys.stderr)
 
     provider = getattr(orchestrator, "provider", None)
-    print("\n--- Gemini raw response ---", file=sys.stderr)
+    provider_name = getattr(orchestrator, "provider_name", "LLM")
+    print(f"\n--- {provider_name} raw response ---", file=sys.stderr)
     if provider:
         raw_response = getattr(provider, "raw_response", "")
         raw_error = getattr(provider, "raw_error", "")
@@ -193,9 +200,9 @@ def main() -> int:
         elif raw_error:
             print(raw_error, file=sys.stderr)
         else:
-            print("No raw Gemini response was returned.", file=sys.stderr)
+            print("No raw provider response was returned.", file=sys.stderr)
     else:
-        print("Gemini provider was not initialized; no raw response is available.", file=sys.stderr)
+        print(f"{provider_name} provider was not initialized; no raw response is available.", file=sys.stderr)
     return 0
 
 

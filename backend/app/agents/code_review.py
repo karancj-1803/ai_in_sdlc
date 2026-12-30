@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 
 from app.graph.state import AgentState
 from app.agents.rerun_context import rerun_prompt_context
-from app.llm.provider import resolve_api_key, resolve_model
+from app.llm.provider import get_provider, resolve_api_key, resolve_model
 from app.utils import normalize_llm_usage
 
 
@@ -201,17 +201,12 @@ def _build_review_input(state: AgentState) -> Any:
             source_branch=source_branch,
         ))
 
-        ticket = _ticket_context(state)
-        ticket_metadata = dict(ticket_metadata)
-        ticket_metadata.setdefault("ticket_id", ticket["ticket_id"])
-        ticket_metadata.setdefault("summary", ticket["summary"])
-        ticket_metadata.setdefault("description", ticket["description"])
-        ticket_metadata.setdefault("expected_output", ticket["expected_output"])
-        ticket_metadata.setdefault("actual_output", ticket["actual_output"])
-        ticket_metadata.setdefault("affected_area", ticket["affected_area"])
-        ticket_metadata.setdefault("root_cause", ticket["root_cause"])
-
-        payload = git_module.build_git_review_payload(context, ticket_metadata)
+        state_module = importlib.import_module("code_review_agent.state_input")
+        payload = state_module.build_multi_file_state_review_payload(dict(state))
+        git_payload = git_module.build_git_review_payload(context)
+        payload["changedRegion"] = git_payload["changedRegion"]
+        payload["changedRegions"] = git_payload["changedRegions"]
+        payload["gitContext"] = git_payload["gitContext"]
         models_module = importlib.import_module("code_review_agent.models")
         return models_module.ReviewInput.model_validate(payload)
 
@@ -275,8 +270,9 @@ def run_code_review(state: AgentState) -> Dict[str, Any]:
                 )
             })
             review_input = review_input.model_copy(update={"ticket": ticket})
-        api_key = resolve_api_key("gemini")
-        model = resolve_model("gemini")
+        provider = get_provider()
+        api_key = resolve_api_key(provider)
+        model = resolve_model(provider)
         review_root = _CODE_REVIEW_ROOT
 
         orchestrator_module = importlib.import_module("code_review_agent.orchestrator")
@@ -284,13 +280,15 @@ def run_code_review(state: AgentState) -> Dict[str, Any]:
             gemini_api_key=api_key,
             gemini_model=model,
             project_root=review_root,
+            provider=provider,
+            model=model,
         ).review(review_input)
 
         review_feedback = report.model_dump(by_alias=True)
         aliased_usage = review_feedback.get("llmUsage") or review_feedback.get("llm_usage") or {}
         canonical_usage = normalize_llm_usage(
             aliased_usage,
-            provider="gemini",
+            provider=provider,
             model=model,
         )
         review_feedback["llm_usage"] = canonical_usage

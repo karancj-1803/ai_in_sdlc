@@ -4,6 +4,12 @@ import os
 from pathlib import Path
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_MODELS = {
+    "openai": "gpt-4o-mini",
+    "gemini": DEFAULT_GEMINI_MODEL,
+    "anthropic": "claude-3-haiku-20240307",
+    "groq": "llama-3.1-8b-instant",
+}
 
 
 def load_code_review_env(project_root: Path | None = None) -> None:
@@ -56,6 +62,73 @@ def get_gemini_config(api_key: str | None = None, model: str | None = None) -> t
     )
 
     return resolved_api_key.strip(), resolved_model.strip()
+
+
+def get_llm_config(
+    api_key: str | None = None,
+    model: str | None = None,
+    provider: str | None = None,
+) -> tuple[str, str, str]:
+    """Resolve provider, API key, and model from the shared environment settings."""
+    load_code_review_env()
+
+    try:
+        from app.llm.provider import get_provider, resolve_api_key, resolve_model
+
+        provider = provider.strip().lower() if provider and provider.strip() else get_provider()
+        provider = "azure" if provider in {"azure_openai", "azure-openai"} else provider
+        resolved_api_key = (
+            api_key.strip()
+            if api_key and api_key.strip()
+            else resolve_api_key(provider)
+        )
+        resolved_model = resolve_model(provider, model)
+        return provider, resolved_api_key, resolved_model
+    except (ImportError, RuntimeError):
+        provider = (
+            os.getenv("API_PROVIDER")
+            or os.getenv("LLM_PROVIDER")
+            or "gemini"
+        ).strip().lower()
+        provider = "azure" if provider in {"azure_openai", "azure-openai"} else provider
+
+        key_names = {
+            "openai": ("OPENAI_API_KEY",),
+            "azure": ("AZURE_OPENAI_API_KEY",),
+            "gemini": ("GEMINI_API_KEY",),
+            "anthropic": ("ANTHROPIC_API_KEY",),
+            "groq": ("GROQ_API_KEY",),
+        }
+        if provider not in key_names:
+            raise RuntimeError(
+                f"Unsupported LLM provider '{provider}'. Choose openai, azure, gemini, anthropic, or groq."
+            )
+
+        resolved_api_key = api_key.strip() if api_key and api_key.strip() else ""
+        if not resolved_api_key:
+            for key_name in (*key_names[provider], "API_KEY"):
+                resolved_api_key = os.getenv(key_name, "").strip()
+                if resolved_api_key:
+                    break
+
+        if model and model.strip():
+            resolved_model = model.strip()
+        elif provider == "azure":
+            resolved_model = (
+                os.getenv("LLM_MODEL", "").strip()
+                or os.getenv("AZURE_OPENAI_DEPLOYMENT", "").strip()
+                or os.getenv("AZURE_MODEL", "").strip()
+            )
+        else:
+            resolved_model = (
+                os.getenv("LLM_MODEL", "").strip()
+                or os.getenv(f"{provider.upper()}_MODEL", "").strip()
+                or DEFAULT_MODELS.get(provider, "")
+            )
+
+        if not resolved_model:
+            raise RuntimeError(f"No model configured for provider '{provider}'.")
+        return provider, resolved_api_key, resolved_model
 
 
 def get_code_review_input_config() -> dict[str, str]:

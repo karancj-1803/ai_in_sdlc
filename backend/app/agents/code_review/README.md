@@ -6,8 +6,8 @@ A structured Python code-review agent that compares ticket details with before/a
 
 1. Load a JSON input containing ticket details and one changed code region.
 2. Run deterministic ASP, VBScript, JavaScript, XML, XSLT, TypeScript, and Java checks.
-3. Skip Gemini when critical static findings already require failure.
-4. Send the ticket and before/after code to Gemini for semantic correctness review.
+3. Skip the LLM when critical static findings already require failure.
+4. Send the ticket and before/after code to the configured LLM provider for semantic correctness review.
 5. Aggregate the results and save a compact JSON report.
 
 ## Installation
@@ -22,8 +22,8 @@ Set credentials:
 
 ```powershell
 Copy-Item .env.example .env
-# Edit .env and set the shared Gemini key and model
-# GEMINI_MODEL defaults to gemini-3.5-flash-lite; LLM_MODEL overrides it when Gemini is selected
+# Edit .env and set API_PROVIDER/LLM_PROVIDER plus the matching provider key.
+# Example: API_PROVIDER=gemini, GEMINI_API_KEY=..., GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
 ## Run
@@ -42,7 +42,7 @@ The agent supports three selectable input sources:
 2. **JSON mode**: use an existing review/report JSON containing ticket details and before/after code.
 3. **Git mode**: read an existing local repository and derive before/after code from the merge base of a base branch and source branch.
 
-State mode is used automatically by `run_code_review(state)` in the LangGraph workflow. JSON and Git mode remain available for standalone CLI runs.
+State mode is used automatically by `run_code_review(state)` in the LangGraph workflow. JSON and Git mode remain available for standalone CLI runs. If Git mode is selected in the LangGraph workflow, ticket and analysis context come from workflow state, while changed files and before/after code come from the Git diff. Standalone Git CLI mode continues to accept ticket metadata from `--ticket-json`.
 
 ### State mode
 

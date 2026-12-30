@@ -48,6 +48,33 @@ class CodeReviewRetryTests(unittest.TestCase):
         self.assertIn("busy", str(result))
         self.assertEqual(call.call_count, 3)
 
+    def test_openai_provider_uses_matching_chat_completion_api(self):
+        usage = SimpleNamespace(prompt_tokens=12, completion_tokens=5, total_tokens=17)
+        message = SimpleNamespace(content='{"ok": true}')
+        response = SimpleNamespace(
+            choices=[SimpleNamespace(message=message)],
+            usage=usage,
+        )
+        completions = SimpleNamespace(create=Mock(return_value=response))
+        openai = SimpleNamespace(
+            OpenAI=Mock(return_value=SimpleNamespace(chat=SimpleNamespace(completions=completions))),
+        )
+        with patch.dict(
+            os.environ,
+            {
+                "API_PROVIDER": "openai",
+                "OPENAI_API_KEY": "test-key",
+                "OPENAI_MODEL": "test-model",
+            },
+            clear=True,
+        ), patch.object(gp.importlib, "import_module", return_value=openai):
+            provider = gp.LLMProvider("test-key", "test-model")
+            result = provider.generate("system", "user")
+
+        self.assertEqual(result[0], {"ok": True})
+        self.assertEqual(result[1]["totalTokens"], 17)
+        self.assertEqual(provider.name, "openai")
+
     def test_permanent_errors_are_not_retried(self):
         result, call, sleep = self._run(RuntimeError("401 api key invalid"), {"CODE_REVIEW_LLM_MAX_RETRIES": "3"})
         self.assertIsInstance(result, gp.GeminiProviderError)
