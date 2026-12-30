@@ -14,6 +14,7 @@ from typing import Optional
 
 from app.agents.llm_retry import call_with_retry, is_transient_llm_error
 from app.llm.provider import build_provider_client
+from app.run_events import publish_current_run_event
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,15 @@ class LLMClient(ABC):
                 logger.warning(
                     "LLM call %d failed | %s | %s; retrying in %ds",
                     call_number, context, str(e)[:150], delay,
+                )
+                publish_current_run_event(
+                    "log",
+                    {
+                        "message": (
+                            "[STP Execution Agent] Response wasn't valid JSON; "
+                            f"retrying in {delay}s"
+                        )
+                    },
                 )
                 time.sleep(delay)
         if last_err is not None and is_transient_llm_error(last_err):

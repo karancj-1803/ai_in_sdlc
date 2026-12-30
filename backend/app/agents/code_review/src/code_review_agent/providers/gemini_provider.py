@@ -6,6 +6,7 @@ import os
 import re
 import time
 from typing import Any, Type
+from app.run_events import publish_current_run_event
 
 from code_review_agent.config import get_llm_config
 from pydantic import BaseModel
@@ -65,7 +66,17 @@ class LLMProvider:
                         except Exception as exc:
                             if attempt >= max_retries or not self._is_transient(exc):
                                 raise
-                            time.sleep(min(backoff * (2 ** attempt), max_backoff))
+                            delay = min(backoff * (2 ** attempt), max_backoff)
+                            publish_current_run_event(
+                                "log",
+                                {
+                                    "message": (
+                                        "[Code Review Agent] Model busy; "
+                                        f"retrying in {delay}s"
+                                    )
+                                },
+                            )
+                            time.sleep(delay)
                     break
                 except Exception as exc:
                     if model_index == len(models) - 1 or not self._is_transient(exc):

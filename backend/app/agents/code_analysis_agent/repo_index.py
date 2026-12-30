@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import math
 import posixpath
@@ -20,6 +21,7 @@ from .indexer import read_text_file, tokenize
 from .language_registry import SKIP_DIRS, TEXT_EXTENSIONS
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 REQUIRED_ARTIFACTS = (
     "function_index", "file_index", "symbol_index", "dependency_index",
@@ -78,8 +80,7 @@ class RepoIndex:
     def load(cls, folder, repo_root) -> "RepoIndex":
         folder = Path(folder)
         missing = [n for n in REQUIRED_ARTIFACTS if not (folder / f"{n}.json").exists()]
-        print(folder)
-        print(missing)
+        logger.debug("Loading repository index from %s; missing artifacts: %s", folder, missing)
         if missing:
             raise FileNotFoundError(
                 f"Index artifacts missing in {folder}: {', '.join(missing)}. "

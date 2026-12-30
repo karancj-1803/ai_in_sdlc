@@ -35,6 +35,7 @@ from .analysis_model import extract_analysis_symbols
 from .language_registry import SKIP_DIRS, TEXT_EXTENSIONS, detect_language
 from .treesitter_functions import find_functions
 from app.env_config import env_int
+from app.utils import log_agent_message
 
 load_dotenv()
 
@@ -485,7 +486,6 @@ class RepositoryIndexer:
             self._by_basename[Path(rel).name.lower()].append(rel)
 
         for path in files:
-            print(path)
             rel = path.relative_to(self.repo_root).as_posix()
             content = read_text_file(path)
             ext = path.suffix.lower()
@@ -613,7 +613,7 @@ class RepositoryIndexer:
         out = Path(out_folder).expanduser().resolve()
         out.parent.mkdir(parents=True, exist_ok=True)
 
-        print("[INDEXER] Building artifacts...", flush=True)
+        log_agent_message("Building repository index artifacts")
         artifacts = self.build()
 
         required = {
@@ -632,7 +632,9 @@ class RepositoryIndexer:
         try:
             artifact_items = list(artifacts.items())
             for index, (name, data) in enumerate(artifact_items, start=1):
-                print(f"[INDEXER] Saving artifact {index}/{len(artifact_items)}: {name}", flush=True)
+                log_agent_message(
+                    f"Saving repository index artifact {index}/{len(artifact_items)}: {name}"
+                )
                 (temp_out / f"{name}.json").write_text(
                     json.dumps(data, indent=1), encoding="utf-8"
                 )
@@ -659,7 +661,10 @@ class RepositoryIndexer:
             if temp_out.exists():
                 shutil.rmtree(temp_out)
 
-        print(f"[INDEXER] Index complete: {len(self.file_index)} files, {len(self.function_index)} functions", flush=True)
+        log_agent_message(
+            "Repository index complete: "
+            f"{len(self.file_index)} files, {len(self.function_index)} functions"
+        )
         return artifacts
 
     def load(self, in_folder: Path) -> None:

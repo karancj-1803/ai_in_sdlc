@@ -88,6 +88,7 @@ backend/caa_result_*.txt
 *.db
 *.sqlite
 *.sqlite3
+*.sqlite3-*
 
 # Backups and temporary patch files
 **/*.bak

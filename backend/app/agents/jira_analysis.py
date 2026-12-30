@@ -792,10 +792,7 @@ def run_jira_analysis(state: AgentState) -> Dict[str, Any]:
             f"[{timestamp}] [Jira Analysis Agent] Summary: {summary if 'summary' in locals() else 'No ticket summary was provided.'}",
             f"[{timestamp}] [Jira Analysis Agent] Error: {error_message}",
         ]
-        log_agent_terminal("jira_analysis", "error", ticket_id, error=error_message)
         log_agent_file("jira_analysis", "error", ticket_id, error=error_message)
-        print(error_message)
-        print(new_logs)
         return {
             "analysis_report": None,
             "issue_scope": "application",

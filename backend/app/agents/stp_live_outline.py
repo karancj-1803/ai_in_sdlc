@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import os
+import logging
 from concurrent.futures import ThreadPoolExecutor
+
+from app.utils import log_agent_message
 
 
 def _capture(url: str) -> str:
@@ -35,7 +38,10 @@ def live_outline_section() -> str:
         with ThreadPoolExecutor(max_workers=1) as pool:  # own thread: Playwright's sync API cannot run inside an event loop
             outline = pool.submit(_capture, url).result(timeout=40)
     except Exception as exc:  # noqa: BLE001
-        print(f"[STP Preparation Agent] Live application outline skipped: {exc}")
+        log_agent_message(
+            f"Live application outline skipped: {exc}",
+            level=logging.WARNING,
+        )
         return ""
     return (
         "LIVE APPLICATION (the running build; these are the REAL ids, names, placeholders and visible texts you may "

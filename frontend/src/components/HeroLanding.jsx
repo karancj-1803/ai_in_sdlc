@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, ArrowDown, Workflow, Loader2 } from 'lucide-react';
+import { ArrowRight, ArrowDown, Workflow, Loader2, Settings, History, Trash2 } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
 import LandingStory from './LandingStory';
 import HeroDemoFlow from './HeroDemoFlow';
+import SettingsDialog from './SettingsDialog';
+import RunHistorySidebar from './RunHistorySidebar';
 
 const TICKET_KEY =/^[A-Za-z][A-Za-z0-9_]*-\d+$/;
 const MAX_TICKET_LENGTH = 40;
@@ -18,10 +20,42 @@ const toTicketKey = (raw) => {
   return candidate.length <= MAX_TICKET_LENGTH && TICKET_KEY.test(candidate) ? candidate.toUpperCase() : null;
 };
 
-const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
+const runStatusLabels = {
+  running: 'Running',
+  pause_requested: 'Pausing',
+  paused: 'Paused',
+  awaiting_approval: 'Needs approval',
+  paused_for_retry: 'Needs retry',
+  failed: 'Failed'
+};
+
+const HeroLanding = ({
+  onStartWorkflow,
+  theme,
+  setTheme,
+  incompleteRuns = [],
+  incompleteRunCount = 0,
+  showAllRuns = false,
+  isLoadingRuns = false,
+  runsError = '',
+  openingRunId = null,
+  deletingRunId = null,
+  onRequestDeleteRun,
+  onToggleAllRuns,
+  onRetryRunList,
+  onOpenRun,
+  isRunHistoryOpen = false,
+  runHistory = [],
+  isLoadingRunHistory = false,
+  runHistoryError = '',
+  onOpenRunHistory,
+  onCloseRunHistory,
+  onRetryRunHistory
+}) => {
   const [ticketId, setTicketId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const inputRef = useRef(null);
   const warningTimer = useRef(null);
   useEffect(() => () => clearTimeout(warningTimer.current), []);
@@ -80,6 +114,23 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
           <span className="uppercase text-xs font-semibold">AI SDLC Orchestrator</span>
         </div>
         <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onOpenRunHistory}
+            className="inline-flex h-9 items-center gap-2 rounded-full border border-line-strong bg-surface px-3 text-sm font-semibold text-fg shadow-card transition-colors hover:bg-surface-2"
+          >
+            <History size={15} aria-hidden="true" />
+            View all runs
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Open application settings"
+            title="Application settings"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-line-strong bg-surface text-fg-muted shadow-card transition-colors hover:bg-surface-2 hover:text-fg"
+          >
+            <Settings size={16} aria-hidden="true" />
+          </button>
           <ThemeToggle theme={theme} setTheme={setTheme} />
         </div>
       </header>
@@ -140,6 +191,72 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
               </p>
             )}
           </form>
+          {(incompleteRuns.length > 0 || isLoadingRuns || runsError) && (
+            <section aria-labelledby="incomplete-runs-title" className="mx-auto mt-5 max-w-xl text-left md:mx-0 min-[1600px]:max-w-2xl">
+              <div className="flex items-center justify-between gap-3">
+                <h2 id="incomplete-runs-title" className="text-sm font-semibold text-fg">
+                  Recent incomplete runs
+                </h2>
+                {incompleteRunCount > 3 && (
+                  <button
+                    type="button"
+                    onClick={onToggleAllRuns}
+                    className="shrink-0 text-sm font-medium text-accent transition-colors hover:text-accent-hover"
+                  >
+                    {showAllRuns ? 'Show recent' : `See all runs (${incompleteRunCount})`}
+                  </button>
+                )}
+              </div>
+              {isLoadingRuns ? (
+                <p className="mt-2 text-sm text-fg-muted" role="status">Loading incomplete runs…</p>
+              ) : runsError ? (
+                <div className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger" role="alert">
+                  <span>{runsError}</span>
+                  <button type="button" onClick={onRetryRunList} className="shrink-0 font-semibold underline">
+                    Retry
+                  </button>
+                </div>
+              ) : (
+                <ul className="mt-2 space-y-2">
+                  {incompleteRuns.map((run) => (
+                    <li key={run.run_id} className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface/90 px-3 py-2.5 shadow-sm">
+                      <div className="min-w-0">
+                        <p className="truncate font-mono text-sm font-semibold text-fg">{run.ticket_id}</p>
+                        <p className="mt-0.5 text-xs text-fg-muted">
+                          {runStatusLabels[run.status] || run.status}
+                          {run.current_step ? ` · ${run.current_step.replaceAll('_', ' ')}` : ''}
+                          {' · '}
+                          {new Date(run.updated_at).toLocaleString()}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onOpenRun(run)}
+                          disabled={openingRunId === run.run_id || deletingRunId === run.run_id}
+                          className="rounded-full bg-surface-2 px-3 py-1.5 text-sm font-semibold text-fg transition-colors hover:bg-accent-soft disabled:cursor-wait disabled:opacity-60"
+                        >
+                          {openingRunId === run.run_id ? 'Opening…' : run.status === 'paused' ? 'Resume' : 'Open run'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRequestDeleteRun(run)}
+                          disabled={openingRunId === run.run_id || deletingRunId === run.run_id}
+                          aria-label={`Delete run for ${run.ticket_id}`}
+                          title="Delete run"
+                          className="inline-flex h-9 w-9 items-center justify-center rounded-full text-fg-muted transition-colors hover:bg-danger-soft hover:text-danger disabled:cursor-wait disabled:opacity-50"
+                        >
+                          {deletingRunId === run.run_id
+                            ? <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                            : <Trash2 size={15} aria-hidden="true" />}
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
           </div>
           <div style={{ "--i": 3 }} className="anim-rise">
             <HeroDemoFlow />
@@ -156,6 +273,19 @@ const HeroLanding = ({ onStartWorkflow, theme, setTheme }) => {
 
         <LandingStory onStart={focusField} />
       </main>
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+      <RunHistorySidebar
+        isOpen={isRunHistoryOpen}
+        runs={runHistory}
+        isLoading={isLoadingRunHistory}
+        error={runHistoryError}
+        openingRunId={openingRunId}
+        deletingRunId={deletingRunId}
+        onRequestDeleteRun={onRequestDeleteRun}
+        onClose={onCloseRunHistory}
+        onRetry={onRetryRunHistory}
+        onOpenRun={onOpenRun}
+      />
     </div>
   );
 };

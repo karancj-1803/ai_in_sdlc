@@ -32,11 +32,21 @@ const NODE_STATUS_WORDS = {
   PENDING: 'pending',
   DISABLED: 'locked',
   PAUSED: 'needs your approval',
+  PAUSED_RUN: 'paused',
   RUNNING: 'running',
   COMPLETED: 'done',
   FAILED: 'failed',
   SKIPPED: 'skipped'
 };
+
+const INCOMPLETE_RUN_STATUSES = new Set([
+  'running',
+  'pause_requested',
+  'paused',
+  'awaiting_approval',
+  'paused_for_retry',
+  'failed'
+]);
 
 // Vertical top-to-bottom layout node positions
 const INITIAL_NODES = [
@@ -198,6 +208,12 @@ const pickNextNode = (state) => {
   )) || null;
 };
 
+const getCurrentStepNodeId = (state) => (
+  INITIAL_NODES.some((node) => node.id === state?.current_step)
+    ? state.current_step
+    : null
+);
+
 const getWorkflowNodeStatus = (nodeId, state = {}) => {
   const completed = new Set(state?.completed_steps || []);
   const currentStep = state?.current_step;
@@ -205,10 +221,15 @@ const getWorkflowNodeStatus = (nodeId, state = {}) => {
   const issueScope = state?.issue_scope ?? null;
   const needsCodeChange = state?.needs_code_change;
 
+  if (pendingApproval === nodeId) return 'PAUSED';
+  if (
+    state?.run_status === 'paused'
+    && currentStep === nodeId
+    && !state?.pending_retry
+  ) return 'PAUSED_RUN';
   // A step that stops with an error in the state (and no result to approve) has failed;
   // code development additionally counts as failed only while it has produced no patch.
   if (currentStep === nodeId && state?.error && (nodeId !== 'code_development' || !state?.code_patch)) return 'FAILED';
-  if (pendingApproval === nodeId) return 'PAUSED';
   if (currentStep === nodeId) {
     // A rerun can leave the step in completed_steps from its earlier execution.
     return 'RUNNING';
@@ -252,6 +273,8 @@ const getWorkflowNodeStatus = (nodeId, state = {}) => {
   return 'DISABLED';
 };
 
+const isBackendRunActive = (status) => status === 'running' || status === 'pause_requested';
+
 export default function App() {
   const [hasStarted, setHasStarted] = useState(false);
   // Follow the saved choice, else the system setting, so a refresh never flips the theme.
@@ -292,6 +315,9 @@ export default function App() {
   const hitlMode = 'STEP_BY_STEP';
   const [threadId, setThreadId] = useState(null);
   const [graphState, setGraphState] = useState(null);
+  const [liveLogs, setLiveLogs] = useState([]);
+  const seenRunEventIds = useRef(new Set());
+  const eventCursor = useRef(0);
 
   useEffect(() => {
     setEdges(getRouteAwareEdges(graphState));
@@ -312,8 +338,27 @@ export default function App() {
     };
   }, [hasStarted, inspectorOpen]);
   const [isWorkflowRunning, setIsWorkflowRunning] = useState(false);
+  const [isStreamingRun, setIsStreamingRun] = useState(false);
+  const [runTransition, setRunTransition] = useState(null);
   const [currentRunningNode, setCurrentRunningNode] = useState(null);
+  const [currentAgentStartedAt, setCurrentAgentStartedAt] = useState(null);
   const [uiError, setUiError] = useState(null);
+  const [incompleteRuns, setIncompleteRuns] = useState([]);
+  const [incompleteRunCount, setIncompleteRunCount] = useState(0);
+  const [showAllRuns, setShowAllRuns] = useState(false);
+  const [isLoadingRuns, setIsLoadingRuns] = useState(false);
+  const [runsError, setRunsError] = useState('');
+  const [runListReload, setRunListReload] = useState(0);
+  const [openingRunId, setOpeningRunId] = useState(null);
+  const hasLoadedRunList = useRef(false);
+  const [isRunHistoryOpen, setIsRunHistoryOpen] = useState(false);
+  const [runHistory, setRunHistory] = useState([]);
+  const [isLoadingRunHistory, setIsLoadingRunHistory] = useState(false);
+  const [runHistoryError, setRunHistoryError] = useState('');
+  const [runHistoryReload, setRunHistoryReload] = useState(0);
+  const [runToDelete, setRunToDelete] = useState(null);
+  const [deletingRunId, setDeletingRunId] = useState(null);
+  const [deleteRunError, setDeleteRunError] = useState('');
 
   // const getNodeStatus = (nodeId , graphState) => {
   //   const pendingApproval = graphState?.pending_approval
@@ -361,7 +406,7 @@ export default function App() {
   }, [setNodes]);
 
   const clearWorkflowState = useCallback(() => {
-    // The run lives in the URL (?run=<thread>) so a refresh can resume it; leaving drops it.
+    // Drop the run from the URL; persisted incomplete runs remain available from the landing page.
     window.history.replaceState(null, '', window.location.pathname);
     setHasStarted(false);
     setTicketId('');
@@ -369,19 +414,30 @@ export default function App() {
     setGraphState(null);
     setSelectedNode(null);
     setIsWorkflowRunning(false);
+    setIsStreamingRun(false);
+    setLiveLogs([]);
+    seenRunEventIds.current = new Set();
+    eventCursor.current = 0;
+    setRunTransition(null);
     setCurrentRunningNode(null);
+    setCurrentAgentStartedAt(null);
     setUiError(null);
+    setShowAllRuns(false);
+    setIsRunHistoryOpen(false);
     setNodes(INITIAL_NODES);
     setEdges(INITIAL_EDGES);
   }, [setEdges, setNodes]);
 
-  // 'reset' (New ticket) or 'restart'. Either throws away the run shown on screen, so a
-  // run with approved steps or a pending approval asks first. A finished run only asks for restart.
+  // 'reset' (Back to home) or 'restart'. Keep active progress explicit before leaving or restarting.
   const [pendingLeave, setPendingLeave] = useState(null);
 
   const requestLeave = (kind) => {
     const runFinished = graphState?.current_step === 'completed';
     const hasProgress = (graphState?.completed_steps || []).length > 0 || !!graphState?.pending_approval;
+    if (kind === 'reset' && graphState?.run_status === 'paused') {
+      clearWorkflowState();
+      return;
+    }
     if (kind === 'reset' && (runFinished || !hasProgress)) {
       clearWorkflowState();
       return;
@@ -431,6 +487,11 @@ export default function App() {
         message: 'The agent could not be rerun. The screen has been re-synced with the backend, so you can review the current output again.',
         dismissible: true
       },
+      pause: {
+        title: 'Could not pause workflow',
+        message: 'The run state changed before the pause was recorded. Refresh the run and try again.',
+        dismissible: true
+      },
       resume: {
         title: 'Could not reopen this run',
         message: 'The run could not be loaded.'
@@ -443,6 +504,15 @@ export default function App() {
 
     const entry = errorMap[context] || errorMap.default;
     setUiError({ ...entry, detail });
+  };
+
+  const seedRunEvents = (data) => {
+    eventCursor.current = Number(data.event_cursor) || 0;
+    if (!Array.isArray(data.live_logs)) return;
+    setLiveLogs(data.live_logs);
+    seenRunEventIds.current = new Set(
+      data.live_logs.map((entry) => Number(entry.event_id))
+    );
   };
 
   // Show a run the backend already holds: used on reload and to re-sync after a failed approve.
@@ -460,12 +530,18 @@ export default function App() {
       pending_retry: closureDone ? null : (data.pending_retry || null),
       approval_next: closureDone ? null : (data.approval_next || null)
     };
+    seedRunEvents(finalized);
     setTicketId(finalized.ticket_id || '');
     setThreadId(finalized.thread_id || null);
     setGraphState(finalized);
     syncNodesWithState(finalized, finalized.next_nodes || []);
     const activeId = finalized.pending_approval
-      || (closureDone ? 'jira_closure' : (pickNextNode(finalized) || finalized.current_step));
+      || (closureDone ? 'jira_closure' : null)
+      || (['running', 'pause_requested', 'paused', 'paused_for_retry'].includes(finalized.run_status)
+        ? getCurrentStepNodeId(finalized)
+        : null)
+      || pickNextNode(finalized)
+      || getCurrentStepNodeId(finalized);
     setSelectedNode(INITIAL_NODES.find((n) => n.id === activeId) || null);
   };
 
@@ -474,6 +550,149 @@ export default function App() {
     const data = await res.json();
     if (!res.ok) throw new Error(data?.detail || 'Failed to load the run');
     return data;
+  };
+
+  useEffect(() => {
+    if (hasStarted) return undefined;
+    let cancelled = false;
+    let timer;
+    if (!hasLoadedRunList.current) setIsLoadingRuns(true);
+    setRunsError('');
+    const query = showAllRuns ? '?all_runs=true' : '';
+    fetch(`${API_BASE_URL}/api/v1/runs${query}`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.detail || 'Could not load incomplete runs.');
+        return data;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        hasLoadedRunList.current = true;
+        setIncompleteRuns(data.runs || []);
+        setIncompleteRunCount(data.total || 0);
+        if ((data.runs || []).some((run) => ['running', 'pause_requested'].includes(run.status))) {
+          timer = setTimeout(() => setRunListReload((value) => value + 1), 1500);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('Failed to load incomplete runs:', err);
+        setRunsError(err.message || 'Could not load incomplete runs.');
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingRuns(false);
+      });
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [hasStarted, showAllRuns, runListReload]);
+
+  const retryRunList = () => setRunListReload((value) => value + 1);
+  const retryRunHistory = () => {
+    setIsLoadingRunHistory(true);
+    setRunHistoryReload((value) => value + 1);
+  };
+  const handleOpenRunHistory = () => {
+    setIsRunHistoryOpen(true);
+    setRunHistoryError('');
+    if (!runHistory.length) setIsLoadingRunHistory(true);
+  };
+
+  useEffect(() => {
+    if (!isRunHistoryOpen || hasStarted) return undefined;
+    let cancelled = false;
+    let timer;
+    setRunHistoryError('');
+    fetch(`${API_BASE_URL}/api/v1/runs/history`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.detail || 'Could not load run history.');
+        return data;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        setRunHistory(data.runs || []);
+        if ((data.runs || []).some((run) => ['running', 'pause_requested'].includes(run.status))) {
+          timer = setTimeout(() => setRunHistoryReload((value) => value + 1), 1500);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('Failed to load run history:', err);
+        setRunHistoryError(err.message || 'Could not load run history.');
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingRunHistory(false);
+      });
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [hasStarted, isRunHistoryOpen, runHistoryReload]);
+
+  const handleOpenRun = async (run) => {
+    setOpeningRunId(run.run_id);
+    setRunsError('');
+    try {
+      let data;
+      if (run.status === 'paused') {
+        const res = await fetch(`${API_BASE_URL}/api/v1/runs/${encodeURIComponent(run.run_id)}/resume`, {
+          method: 'POST'
+        });
+        data = await res.json();
+        if (!res.ok) throw new Error(data?.detail || 'Failed to resume workflow');
+      } else {
+        data = await fetchRun(run.run_id);
+      }
+      const active = isBackendRunActive(data.run_status);
+      setShowAllRuns(false);
+      setIsRunHistoryOpen(false);
+      setHasStarted(true);
+      applyRunState(data);
+      setIsWorkflowRunning(active);
+      setIsStreamingRun(active);
+      setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
+      setCurrentAgentStartedAt(active ? (data.current_agent_started_at || null) : null);
+    } catch (err) {
+      console.error('Failed to open incomplete run:', err);
+      setRunsError(err.message || 'The run could not be opened.');
+      setRunHistoryError(err.message || 'The run could not be opened.');
+    } finally {
+      setOpeningRunId(null);
+    }
+  };
+
+  const handleRequestDeleteRun = (run) => {
+    setRunToDelete(run);
+    setDeleteRunError('');
+  };
+
+  const handleDeleteRun = async () => {
+    if (!runToDelete || deletingRunId) return;
+    const run = runToDelete;
+    setDeletingRunId(run.run_id);
+    setDeleteRunError('');
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/runs/${encodeURIComponent(run.run_id)}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.detail || 'Could not delete the run.');
+      setIncompleteRuns((previous) => previous.filter((item) => item.run_id !== run.run_id));
+      setRunHistory((previous) => previous.filter((item) => item.run_id !== run.run_id));
+      setRunListReload((value) => value + 1);
+      setRunHistoryReload((value) => value + 1);
+      if (INCOMPLETE_RUN_STATUSES.has(run.status)) {
+        setIncompleteRunCount((count) => Math.max(0, count - 1));
+      }
+      setRunToDelete(null);
+    } catch (err) {
+      console.error('Failed to delete run:', err);
+      setDeleteRunError(err.message || 'Could not delete the run.');
+    } finally {
+      setDeletingRunId(null);
+    }
   };
 
   // Reload: the URL carries the run id, so resume it instead of losing the reviewer's place.
@@ -485,13 +704,22 @@ export default function App() {
     setHasStarted(true);
     setIsWorkflowRunning(true);
     fetchRun(resumeId)
-      .then((data) => { if (!cancelled) applyRunState(data); })
+      .then((data) => {
+        if (cancelled) return;
+        applyRunState(data);
+        const active = isBackendRunActive(data.run_status);
+        setIsWorkflowRunning(active);
+        setIsStreamingRun(active);
+        setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
+        setCurrentAgentStartedAt(active ? (data.current_agent_started_at || null) : null);
+      })
       .catch((err) => {
         if (cancelled) return;
         console.error('Failed to resume run:', err);
         showFriendlyError('resume', describeError(err));
-      })
-      .finally(() => { if (!cancelled) setIsWorkflowRunning(false); });
+        setIsWorkflowRunning(false);
+        setIsStreamingRun(false);
+      });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resumeId]);
@@ -513,6 +741,164 @@ export default function App() {
     return false;
   }, []);
 
+  useEffect(() => {
+    if (!isStreamingRun || !threadId) return undefined;
+    let closed = false;
+    const source = new EventSource(
+      `${API_BASE_URL}/api/v1/runs/${encodeURIComponent(threadId)}/events?after_id=${eventCursor.current}`
+    );
+
+    const parseEvent = (event) => {
+      try {
+        return JSON.parse(event.data);
+      } catch (err) {
+        console.error('Received an invalid workflow event:', err);
+        return null;
+      }
+    };
+
+    const appendEventLog = (event, payload) => {
+      const eventId = Number(event.lastEventId);
+      if (!Number.isFinite(eventId) || seenRunEventIds.current.has(eventId)) return;
+      seenRunEventIds.current.add(eventId);
+      if (payload?.message) {
+        setLiveLogs((previous) => [
+          ...previous,
+          { event_id: eventId, message: payload.message }
+        ]);
+      }
+    };
+
+    const handleRunState = (event) => {
+      const data = parseEvent(event);
+      if (!data) return;
+      applyRunState(data);
+      const failed = hasWorkflowFailure(data) || data.run_status === 'failed';
+      if (hasWorkflowFailure(data)) {
+        showFriendlyError(data.error ? 'default' : 'ticket_not_found', data.error || '');
+      } else if (data.run_status === 'failed') {
+        showFriendlyError('start', data.error || 'The workflow stopped unexpectedly.');
+      }
+      const active = !failed && isBackendRunActive(data.run_status);
+      setIsWorkflowRunning(active);
+      setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
+      setCurrentAgentStartedAt(active ? (data.current_agent_started_at || null) : null);
+      if (!active) setIsStreamingRun(false);
+    };
+
+    source.addEventListener('state', handleRunState);
+    source.addEventListener('log', (event) => {
+      const payload = parseEvent(event);
+      if (payload) appendEventLog(event, payload);
+    });
+    source.addEventListener('agent_started', (event) => {
+      const payload = parseEvent(event);
+      if (!payload) return;
+      if (payload.state) {
+        applyRunState(payload.state);
+        setIsWorkflowRunning(true);
+        setCurrentRunningNode(payload.agent);
+        setCurrentAgentStartedAt(payload.started_at || new Date().toISOString());
+      }
+      appendEventLog(event, payload);
+    });
+    source.onerror = () => {
+      if (closed || source.readyState !== EventSource.CLOSED) return;
+      fetchRun(threadId)
+        .then((data) => {
+          if (closed) return;
+          applyRunState(data);
+          const active = isBackendRunActive(data.run_status);
+          setIsWorkflowRunning(active);
+          setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
+          setCurrentAgentStartedAt(active ? (data.current_agent_started_at || null) : null);
+          setIsStreamingRun(false);
+        })
+        .catch((err) => {
+          if (closed) return;
+          console.error('Could not resync after the event stream closed:', err);
+          showFriendlyError('resume', describeError(err));
+          setIsStreamingRun(false);
+          setIsWorkflowRunning(false);
+          setCurrentRunningNode(null);
+          setCurrentAgentStartedAt(null);
+        });
+    };
+
+    return () => {
+      closed = true;
+      source.close();
+    };
+    // State handlers are tied to the current run ID; EventSource owns reconnection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isStreamingRun, threadId]);
+
+  const [showPauseConfirmation, setShowPauseConfirmation] = useState(false);
+
+  const handlePauseRun = () => {
+    if (!threadId || !['running', 'awaiting_approval', 'paused_for_retry'].includes(graphState?.run_status)) return;
+    setShowPauseConfirmation(true);
+  };
+
+  const handleResumeRun = async () => {
+    if (!threadId || graphState?.run_status !== 'paused') return;
+    setRunTransition('resuming');
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/runs/${encodeURIComponent(threadId)}/resume`, {
+        method: 'POST'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.detail || 'Failed to resume workflow');
+      applyRunState(data);
+      const active = isBackendRunActive(data.run_status);
+      setIsWorkflowRunning(active);
+      setIsStreamingRun(active);
+      setCurrentRunningNode(active ? (getCurrentStepNodeId(data) || pickNextNode(data)) : null);
+      setCurrentAgentStartedAt(active ? (data.current_agent_started_at || null) : null);
+    } catch (err) {
+      console.error('Failed to resume workflow:', err);
+      showFriendlyError('resume', describeError(err));
+    } finally {
+      setRunTransition(null);
+    }
+  };
+
+  const confirmPauseRun = async () => {
+    setShowPauseConfirmation(false);
+    if (!threadId) return;
+    const previousStatus = graphState?.run_status;
+    setRunTransition('pausing');
+    setGraphState((previous) => previous
+      ? { ...previous, run_status: 'pause_requested', pause_requested: true }
+      : previous);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/runs/${encodeURIComponent(threadId)}/pause`, {
+        method: 'POST'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.detail || 'Failed to pause workflow');
+      applyRunState({ ...data, run_status: data.run_status || data.status });
+      if (data.status === 'paused') {
+        setIsStreamingRun(false);
+        setIsWorkflowRunning(false);
+        setCurrentRunningNode(null);
+        setCurrentAgentStartedAt(null);
+      }
+    } catch (err) {
+      setGraphState((previous) => previous
+        ? {
+          ...previous,
+          run_status: previousStatus,
+          pause_requested: previousStatus === 'pause_requested'
+        }
+        : previous);
+      console.error('Failed to pause workflow:', err);
+      showFriendlyError('pause', describeError(err));
+    } finally {
+      setRunTransition(null);
+    }
+  };
+
   // Start new SDLC workflow run
   const handleStartWorkflow = async (selectedTicketId = ticketId, selectedHitlMode = hitlMode) => {
     const cleanTicketId = (selectedTicketId || '').trim();
@@ -531,14 +917,12 @@ export default function App() {
 
     const startMatch = INITIAL_NODES.find((n) => n.id === startNode);
 
-    // From the landing page the screen only changes once the backend answers, so a failure
-    // can be shown beside the field the reviewer typed in, with their input still there.
-    // A restart from the canvas keeps the immediate "running" state.
     const fromLanding = !hasStarted;
     const enterRun = () => {
       setTicketId(cleanTicketId);
       setHasStarted(true);
       setCurrentRunningNode(startNode);
+      setCurrentAgentStartedAt(startState.run_started_at);
       setNodes(INITIAL_NODES);
       setSelectedNode(startMatch || null);
       setGraphState(startState);
@@ -546,12 +930,15 @@ export default function App() {
     };
     if (!fromLanding) {
       enterRun();
+      setThreadId(null);
+      window.history.replaceState(null, '', window.location.pathname);
       setIsWorkflowRunning(true);
+      setIsStreamingRun(false);
     }
 
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/${encodeURIComponent(cleanTicketId)}`, {
-        method: 'GET'
+      const res = await fetch(`${API_BASE_URL}/api/v1/start/${encodeURIComponent(cleanTicketId)}`, {
+        method: 'POST'
       });
       const data = await res.json();
 
@@ -569,6 +956,7 @@ export default function App() {
         current_step: data.current_step || startNode,
         next_nodes: data.next_nodes || []
       };
+      seedRunEvents(finalizedData);
 
       if (hasWorkflowFailure(data)) {
         console.error('Workflow returned a Jira failure state:', data?.error || data);
@@ -584,6 +972,9 @@ export default function App() {
       if (fromLanding) enterRun();
       setGraphState(finalizedData);
       syncNodesWithState(finalizedData, finalizedData.next_nodes || []);
+      const runIsActive = isBackendRunActive(data.run_status);
+      setIsWorkflowRunning(runIsActive);
+      setIsStreamingRun(runIsActive);
 
       if (finalizedData?.current_step) {
         const match = INITIAL_NODES.find((n) => n.id === finalizedData.current_step);
@@ -592,17 +983,22 @@ export default function App() {
           setCurrentRunningNode(finalizedData.current_step);
         }
       }
+      if (!runIsActive) {
+        setCurrentRunningNode(null);
+        setCurrentAgentStartedAt(null);
+      }
       return { ok: true };
     } catch (err) {
       console.error('Failed to trigger workflow:', err);
+      setIsWorkflowRunning(false);
+      setIsStreamingRun(false);
+      setCurrentRunningNode(null);
+      setCurrentAgentStartedAt(null);
       if (fromLanding) {
         return { ok: false, message: describeError(err) || 'The workflow could not be started. Check the ticket ID and try again.' };
       }
       showFriendlyError('start', describeError(err));
       return undefined;
-    } finally {
-      setCurrentRunningNode(null);
-      setIsWorkflowRunning(false);
     }
   };
 
@@ -682,6 +1078,7 @@ export default function App() {
     const optimisticState = graphState && !isFinalClosureApproval
       ? {
         ...graphState,
+        run_status: 'running',
         current_step: nextNodeId || nodeId,
         pending_approval: null,
         completed_steps: Array.from(new Set([...(graphState.completed_steps || []), nodeId])),
@@ -699,6 +1096,7 @@ export default function App() {
         const nextNodeMatch = INITIAL_NODES.find((node) => node.id === nextNodeId);
         setSelectedNode(nextNodeMatch || null);
         setCurrentRunningNode(nextNodeId);
+        setCurrentAgentStartedAt(new Date().toISOString());
       } else {
         const currentNodeMatch = INITIAL_NODES.find((node) => node.id === nodeId);
         setSelectedNode(currentNodeMatch || null);
@@ -706,6 +1104,7 @@ export default function App() {
     }
 
     setIsWorkflowRunning(true);
+    setIsStreamingRun(false);
 
     try {
       const currentThreadId = threadId || ticketId;
@@ -764,6 +1163,11 @@ export default function App() {
         const match = INITIAL_NODES.find((node) => node.id === activeNodeId);
         setSelectedNode(match || null);
         setCurrentRunningNode(finalizedData.pending_approval ? null : (closureCompleted ? null : activeNodeId));
+        setCurrentAgentStartedAt(
+          !finalizedData.pending_approval && !closureCompleted
+            ? (finalizedData.current_agent_started_at || new Date().toISOString())
+            : null
+        );
       } else if (nodeId === 'jira_closure') {
         const closureNode = INITIAL_NODES.find((node) => node.id === 'jira_closure');
         setSelectedNode(closureNode || null);
@@ -782,6 +1186,7 @@ export default function App() {
       }
     } finally {
       setCurrentRunningNode(null);
+      setCurrentAgentStartedAt(null);
       setIsWorkflowRunning(false);
     }
   };
@@ -792,6 +1197,7 @@ export default function App() {
 
     const runningState = {
       ...graphState,
+      run_status: 'running',
       current_step: nodeId,
       rerunning_step: nodeId,
       pending_approval: null,
@@ -803,7 +1209,9 @@ export default function App() {
     syncNodesWithState(runningState, [nodeId]);
     setSelectedNode(INITIAL_NODES.find((node) => node.id === nodeId) || null);
     setCurrentRunningNode(nodeId);
+    setCurrentAgentStartedAt(new Date().toISOString());
     setIsWorkflowRunning(true);
+    setIsStreamingRun(false);
 
     try {
       const currentThreadId = threadId || ticketId;
@@ -841,6 +1249,7 @@ export default function App() {
           : prevState
       ));
       setCurrentRunningNode(null);
+      setCurrentAgentStartedAt(null);
       setIsWorkflowRunning(false);
     }
   };
@@ -870,13 +1279,53 @@ export default function App() {
           onStartWorkflow={handleStartWorkflow}
           theme={theme}
           setTheme={setTheme}
+          incompleteRuns={incompleteRuns}
+          incompleteRunCount={incompleteRunCount}
+          showAllRuns={showAllRuns}
+          isLoadingRuns={isLoadingRuns}
+          runsError={runsError}
+          openingRunId={openingRunId}
+          onToggleAllRuns={() => setShowAllRuns((current) => !current)}
+          onRetryRunList={retryRunList}
+          onOpenRun={handleOpenRun}
+          deletingRunId={deletingRunId}
+          onRequestDeleteRun={handleRequestDeleteRun}
+          isRunHistoryOpen={isRunHistoryOpen}
+          runHistory={runHistory}
+          isLoadingRunHistory={isLoadingRunHistory}
+          runHistoryError={runHistoryError}
+          onOpenRunHistory={handleOpenRunHistory}
+          onCloseRunHistory={() => setIsRunHistoryOpen(false)}
+          onRetryRunHistory={retryRunHistory}
         />
+        {runToDelete && (
+          <ConfirmDialog
+            title={`Delete run for ${runToDelete.ticket_id}?`}
+            message={`This permanently deletes the run, its saved agent outputs, and its history.${['running', 'pause_requested'].includes(runToDelete.status) ? ' Its active agent will be stopped.' : ''}${deleteRunError ? ` Deletion failed: ${deleteRunError}` : ''}`}
+            confirmLabel={deletingRunId === runToDelete.run_id ? 'Deleting…' : 'Delete run'}
+            cancelLabel="Cancel"
+            onConfirm={handleDeleteRun}
+            onCancel={() => {
+              setRunToDelete(null);
+              setDeleteRunError('');
+            }}
+            isSubmitting={deletingRunId === runToDelete.run_id}
+          />
+        )}
       </div>
     );
   }
 
   // Run progress for the header
   const completedSteps = graphState?.completed_steps || [];
+  const stateLogs = graphState?.logs || [];
+  const stateLogSet = new Set(stateLogs);
+  const displayedRunLogs = [
+    ...stateLogs,
+    ...liveLogs
+      .map((entry) => entry.message)
+      .filter((message) => !stateLogSet.has(message))
+  ];
   // Skipped steps are resolved too: a finished run reads 8/8, not 6/8.
   const completedCount = nodes.filter((n) => n.data.status === 'COMPLETED' || n.data.status === 'SKIPPED').length;
   const awaitingNode = INITIAL_NODES.find((n) => n.id === graphState?.pending_approval) || null;
@@ -892,9 +1341,19 @@ export default function App() {
         <HeaderBar
           ticketId={ticketId}
           onRestart={() => requestLeave('restart')}
+          onPauseRun={handlePauseRun}
+          onResumeRun={handleResumeRun}
+          canPauseRun={Boolean(
+            threadId
+            && ['running', 'awaiting_approval', 'paused_for_retry'].includes(graphState?.run_status)
+          )}
+          canResumeRun={Boolean(threadId && graphState?.run_status === 'paused')}
+          runTransition={runTransition}
+          runStatus={graphState?.run_status}
           onResetToLanding={() => requestLeave('reset')}
           isWorkflowRunning={isWorkflowRunning}
           currentRunningNode={currentRunningNode}
+          currentAgentStartedAt={currentAgentStartedAt}
           runMetrics={graphState}
           currentStep={graphState?.current_step}
           completedCount={completedCount}
@@ -949,37 +1408,55 @@ export default function App() {
 
           {!isMobile && <Legend />}
 
-          <NodeInspectorSidebar
-            selectedNode={selectedNode}
-            graphState={graphState}
-            onApproveStep={handleApproveStep}
-            onRerunStep={handleRerunStep}
-            isSubmitting={isWorkflowRunning}
-            onGoHome={clearWorkflowState}
-            onClose={() => {
-              // Hand focus back to the node that opened the panel so keyboard users keep their place.
-              const closedId = selectedNode?.id;
-              setSelectedNode(null);
-              setTimeout(() => document.querySelector(`.react-flow__node[data-id="${closedId}"]`)?.focus(), 0);
-            }}
-            onUpdateJiraIngestionData={handleUpdateJiraIngestionData}
-            onUpdateJiraAnalysisData={handleUpdateJiraAnalysisData}
-            nextStepLabel={nextStepLabel}
-            theme={theme}
-          />
+          {selectedNode && (
+            <NodeInspectorSidebar
+              selectedNode={selectedNode}
+              nodeStatus={nodes.find((node) => node.id === selectedNode.id)?.data.status}
+              graphState={graphState}
+              onApproveStep={handleApproveStep}
+              onRerunStep={handleRerunStep}
+              isSubmitting={isWorkflowRunning || graphState?.run_status === 'paused' || graphState?.run_status === 'pause_requested'}
+              onGoHome={clearWorkflowState}
+              onClose={() => {
+                // Hand focus back to the node that opened the panel so keyboard users keep their place.
+                const closedId = selectedNode.id;
+                setSelectedNode(null);
+                setTimeout(() => document.querySelector(`.react-flow__node[data-id="${closedId}"]`)?.focus(), 0);
+              }}
+              onUpdateJiraIngestionData={handleUpdateJiraIngestionData}
+              onUpdateJiraAnalysisData={handleUpdateJiraAnalysisData}
+              nextStepLabel={nextStepLabel}
+              theme={theme}
+            />
+          )}
         </main>
 
-        <LiveLogFooter logs={graphState?.logs || []} inspectorOpen={inspectorOpen} theme={theme} />
+        <LiveLogFooter logs={displayedRunLogs} inspectorOpen={inspectorOpen} theme={theme} />
 
         {pendingLeave && (
           <ConfirmDialog
             title={pendingLeave === 'restart' ? 'Restart from the first step?' : 'Leave this run?'}
             message={pendingLeave === 'restart'
               ? `Ticket ${ticketId} will start again at Jira Ingestion. Steps you have approved so far will not be carried over on this screen.`
-              : `Closing ${ticketId} returns you to ticket entry. This screen cannot reopen the run or its approved steps afterwards.`}
+              : `Returning home leaves ${ticketId} saved in incomplete runs. Any active agent will continue in the background.`}
             confirmLabel={pendingLeave === 'restart' ? 'Restart pipeline' : 'Leave run'}
             onConfirm={confirmLeave}
             onCancel={() => setPendingLeave(null)}
+          />
+        )}
+
+        {showPauseConfirmation && (
+          <ConfirmDialog
+            title="Pause this workflow?"
+            message={graphState?.run_status === 'awaiting_approval' || graphState?.run_status === 'paused_for_retry'
+               ? 'This workflow is waiting for your input. Pausing will keep the current step and its approval or retry pending. Resume it later from recent incomplete runs.'
+               : 'The current agent will stop immediately. When you resume this run, that agent will start again from the beginning. Resume it later from recent incomplete runs.'}
+            confirmLabel="Pause run"
+            cancelLabel={graphState?.run_status === 'awaiting_approval' || graphState?.run_status === 'paused_for_retry'
+              ? 'Cancel'
+              : 'Keep running'}
+            onConfirm={confirmPauseRun}
+            onCancel={() => setShowPauseConfirmation(false)}
           />
         )}
 
