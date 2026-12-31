@@ -83,7 +83,10 @@ def run_stp_execution(
         suite_name, testcases = convert_stp_plan(stp_plan)
         git_enabled = bool(state.get("git_integration_enabled"))
         if git_enabled:
-            base_url = os.getenv("STP_PREVIEW_READY_URL", "").strip()
+            base_url = (
+                os.getenv("STP_PREVIEW_READY_URL", "").strip()
+                or os.getenv("STP_APPLICATION_URL", "").strip()
+            )
             parsed_url = urlparse(base_url)
             if (
                 parsed_url.scheme != "http"
@@ -94,7 +97,8 @@ def run_stp_execution(
                 or parsed_url.fragment
             ):
                 raise ValueError(
-                    "Git-enabled STP requires STP_PREVIEW_READY_URL to be a local HTTP URL with an explicit port."
+                    "Git-enabled STP requires STP_PREVIEW_READY_URL or STP_APPLICATION_URL "
+                    "to be a local HTTP URL with an explicit port."
                 )
             check_application_reachable(base_url)
         else:

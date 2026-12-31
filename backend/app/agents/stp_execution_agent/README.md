@@ -12,6 +12,8 @@ python -m playwright install chromium
 
 Set `STP_APPLICATION_URL` to the application under test (the locally served, patched build).
 The run navigates only within that host.
+For Git-enabled runs, `STP_PREVIEW_READY_URL` can override it; otherwise the local application URL
+is reused. The selected URL must use HTTP, localhost or 127.0.0.1, and an explicit port.
 
 ## Workflow input
 

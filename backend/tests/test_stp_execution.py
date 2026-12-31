@@ -119,6 +119,27 @@ class STPExecutionTests(unittest.TestCase):
         self.assertTrue(result["git_stp_preview_verified"])
         self.assertEqual(result["stp_execution_report"]["base_url"], "http://localhost:5174/")
 
+    @patch.dict(
+        os.environ,
+        {
+            "STP_PREVIEW_READY_URL": "",
+            "STP_APPLICATION_URL": "http://localhost:5174/",
+        },
+        clear=False,
+    )
+    def test_git_enabled_stp_falls_back_to_local_application_url(self):
+        with patch(
+            "app.agents.stp_execution_agent.stp_execution.check_application_reachable"
+        ) as check_ready:
+            result = run_stp_execution(
+                {**self.state, "git_integration_enabled": True},
+                executor=lambda **_: {"overall_status": "PASSED", "test_results": []},
+            )
+
+        check_ready.assert_called_once_with("http://localhost:5174/")
+        self.assertTrue(result["stp_execution_report"]["git_preview_verified"])
+        self.assertEqual(result["stp_execution_report"]["base_url"], "http://localhost:5174/")
+
     def test_normalizes_legacy_actions(self):
         actions = normalize_stp_actions([
             {"action": "assertVisible", "selector": "form"},
