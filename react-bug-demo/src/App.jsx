@@ -10,16 +10,18 @@ export default function App() {
   ])
   const [query, setQuery] = useState('')
 
+  // DUM-32 starts
   function addTask(title, dueDate) {
     if (title.trim().length > 0) {
       setTasks([...tasks, {
         id: Date.now(),
         title: title.trim(),
-        deadLine: dueDate || null, 
+        deadline: dueDate || null, 
         completed: false,
       }])
     }
   }
+  // DUM-32 ends
 
   function toggleTask(id) {
     setTasks(tasks.map(task => task.id === id

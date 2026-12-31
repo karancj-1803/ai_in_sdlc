@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 from app.runs.events import publish_progress
 from app.workflow.state import AgentState
 from app.agents.rerun_context import rerun_prompt_context
-from app.llm.provider import resolve_api_key, resolve_model
+from app.llm.provider import get_provider, resolve_api_key, resolve_model
 from app.llm.usage import normalize_llm_usage
 
 

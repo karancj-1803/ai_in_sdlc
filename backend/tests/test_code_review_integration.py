@@ -1,7 +1,8 @@
 import os
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from app.agents.code_review.agent import _build_review_input, run_code_review
 
@@ -243,6 +244,41 @@ class CodeReviewIntegrationTests(unittest.TestCase):
 
         self.assertEqual(result["review_feedback"]["overallResult"], "FAIL")
         self.assertFalse(result["review_feedback"]["readyForMerge"])
+
+    @patch("code_review_agent.orchestrator.CodeReviewOrchestrator")
+    @patch("app.agents.code_review.agent.resolve_model", return_value="test-model")
+    @patch("app.agents.code_review.agent.resolve_api_key", return_value="test-key")
+    @patch("app.agents.code_review.agent.get_provider", return_value="gemini")
+    @patch("app.agents.code_review.agent.rerun_prompt_context", return_value="")
+    @patch("app.agents.code_review.agent._build_review_input")
+    def test_run_code_review_resolves_provider_and_runs_review(
+        self,
+        build_review_input,
+        _rerun_prompt_context,
+        _get_provider,
+        _resolve_api_key,
+        _resolve_model,
+        orchestrator_class,
+    ):
+        region = SimpleNamespace(file="src/app.py")
+        build_review_input.return_value = SimpleNamespace(
+            changed_regions=[],
+            changed_region=region,
+        )
+        report = SimpleNamespace(
+            model_dump=Mock(return_value={"llmUsage": {}}),
+            ready_for_merge=True,
+            final_decision_reason="No blocking findings",
+            overall_result="PASS",
+        )
+        orchestrator_class.return_value.review.return_value = report
+
+        result = run_code_review({"ticket_id": "DUM-32"})
+
+        self.assertIsNone(result["error"])
+        self.assertTrue(result["review_feedback"]["is_passed"])
+        self.assertEqual(result["llm_usage"]["provider"], "gemini")
+        orchestrator_class.return_value.review.assert_called_once()
 
     def test_adapter_maps_dum3_analysis_and_patch_context(self):
         state = {
