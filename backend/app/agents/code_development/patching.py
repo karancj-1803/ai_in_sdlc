@@ -2,6 +2,7 @@
 
 import datetime
 import difflib
+import hashlib
 import re
 import shutil
 from pathlib import Path
@@ -230,6 +231,10 @@ class PatchApplyMixin:
                                            ticket_id=ticket_id, repo_root=repo_root)
                 done.append((path, applied["backup_file"]))
                 changes += applied["changes_count"]
+            applied_file_hashes = {
+                str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path, _ in done
+            }
         except Exception:
             for path, backup in reversed(done):
                 shutil.copy2(backup, path)
@@ -238,6 +243,7 @@ class PatchApplyMixin:
             "backup_file": done[0][1],
             "backup_files": [backup for _, backup in done],
             "files_modified": [str(path) for path, _ in done],
+            "applied_file_hashes": applied_file_hashes,
             "patch_applied": True,
             "changes_count": changes,
         }

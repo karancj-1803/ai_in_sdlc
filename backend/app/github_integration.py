@@ -308,6 +308,32 @@ def _safe_component(value: str, fallback: str) -> str:
     return component[:60] or fallback
 
 
+def _require_approved_commit(repository: Path, commit_sha: str) -> None:
+    if _run_git(repository, "rev-parse", "--verify", "HEAD") != commit_sha:
+        raise GitHubIntegrationError(
+            "The ticket branch changed after the approved commit; re-run review before publishing."
+        )
+
+
+def _require_remote_branch_commit(
+    repository: Path,
+    branch: str,
+    commit_sha: str,
+) -> None:
+    remote_ref = f"refs/heads/{branch}"
+    result = _run_git(repository, "ls-remote", "--heads", "origin", remote_ref)
+    entries = [line.split() for line in result.splitlines() if line.strip()]
+    if (
+        len(entries) != 1
+        or len(entries[0]) < 2
+        or entries[0][0] != commit_sha
+        or entries[0][1] != remote_ref
+    ):
+        raise GitHubIntegrationError(
+            "The pushed ticket branch does not match the approved commit; push it again before continuing."
+        )
+
+
 def prepare_git_repository(
     *,
     repository_path: str | Path,
@@ -478,8 +504,12 @@ def run_github_action(action: str, state: dict) -> dict[str, str]:
             ) from exc
         files = code_patch.get("files_modified")
         hashes = code_patch.get("applied_file_hashes")
-        if not isinstance(files, list) or not files or not isinstance(hashes, dict):
+        if not isinstance(files, list) or not files:
             raise GitHubIntegrationError("The applied patch does not identify files to commit.")
+        if not isinstance(hashes, dict):
+            raise GitHubIntegrationError(
+                "The applied patch is missing file verification hashes; reapply the approved patch before committing."
+            )
         relative_files = []
         for value in files:
             path = Path(str(value)).expanduser().resolve()
@@ -498,10 +528,18 @@ def run_github_action(action: str, state: dict) -> dict[str, str]:
                 raise GitHubIntegrationError(
                     f"{path.name} changed after review. Re-run Code Development and review before publishing."
                 )
+        if _run_git(repository, "diff", "--cached", "--name-only"):
+            raise GitHubIntegrationError(
+                "The repository already has staged changes; unstage them before committing the approved patch."
+            )
         _run_git(repository, "add", "--", *relative_files)
-        staged = _run_git(repository, "diff", "--cached", "--name-only", "--", *relative_files)
+        staged = _run_git(repository, "diff", "--cached", "--name-only")
         if not staged:
             raise GitHubIntegrationError("The approved patch has no staged changes to commit.")
+        if set(staged.splitlines()) != set(relative_files):
+            raise GitHubIntegrationError(
+                "The staged files do not exactly match the approved patch; refusing to commit."
+            )
         ticket_id = _safe_component(str(state.get("ticket_id") or "ticket"), "ticket")
         summary = str(code_patch.get("summary") or "Apply approved ticket changes")
         message = f"AI SDLC: {ticket_id} - {' '.join(summary.split())[:100]}"
@@ -510,14 +548,28 @@ def run_github_action(action: str, state: dict) -> dict[str, str]:
         return {"status": "completed", "message": f"Committed ticket changes as {sha[:12]}.", "sha": sha}
 
     if action == "push":
-        if not publish.get("commit_sha"):
+        commit_sha = str(publish.get("commit_sha") or "")
+        if not commit_sha:
             raise GitHubIntegrationError("Commit the approved ticket changes before pushing.")
+        _require_approved_commit(repository, commit_sha)
+        repository_url = str(state.get("git_repository_url") or "")
+        if not repository_url:
+            raise GitHubIntegrationError("The configured GitHub repository URL is missing from workflow state.")
+        if _repository_identity(_run_git(repository, "remote", "get-url", "origin")) != _repository_identity(
+            repository_url
+        ):
+            raise GitHubIntegrationError(
+                "The origin remote no longer matches the configured GitHub repository; refusing to push."
+            )
         _run_git(repository, "push", "--set-upstream", "origin", branch)
         return {"status": "completed", "message": f"Pushed {branch} to origin."}
 
     if action == "create_pr":
-        if not publish.get("pushed"):
+        commit_sha = str(publish.get("commit_sha") or "")
+        if not publish.get("pushed") or not commit_sha:
             raise GitHubIntegrationError("Push the ticket branch before creating a pull request.")
+        _require_approved_commit(repository, commit_sha)
+        _require_remote_branch_commit(repository, branch, commit_sha)
         repository_url = str(state.get("git_repository_url") or "")
         if not repository_url:
             raise GitHubIntegrationError("The configured GitHub repository URL is missing from workflow state.")
@@ -543,6 +595,8 @@ def run_github_action(action: str, state: dict) -> dict[str, str]:
                 existing_number = pull_request.get("number")
                 if not existing_url or not isinstance(existing_number, int):
                     raise GitHubIntegrationError("GitHub API returned an incomplete pull request entry.")
+                if _pull_request_number(str(existing_url), owner, repository_name) != existing_number:
+                    raise GitHubIntegrationError("GitHub API returned an inconsistent pull request entry.")
                 return {
                     "status": "completed",
                     "message": f"Pull request already exists: {existing_url}",
@@ -571,7 +625,10 @@ def run_github_action(action: str, state: dict) -> dict[str, str]:
         ):
             raise GitHubIntegrationError("GitHub API returned an invalid pull request response.")
         url = str(pull_request["html_url"])
-        number = str(pull_request["number"])
+        number_value = pull_request["number"]
+        if _pull_request_number(url, owner, repository_name) != number_value:
+            raise GitHubIntegrationError("GitHub API returned an inconsistent pull request response.")
+        number = str(number_value)
         return {
             "status": "completed",
             "message": f"Created pull request: {url}",
@@ -583,27 +640,51 @@ def run_github_action(action: str, state: dict) -> dict[str, str]:
         pull_request_url = str(publish.get("pull_request_url") or "")
         if not pull_request_url:
             raise GitHubIntegrationError("Create the pull request before requesting its merge.")
+        commit_sha = str(publish.get("commit_sha") or "")
+        if not publish.get("pushed") or not commit_sha:
+            raise GitHubIntegrationError("Push the approved ticket commit before requesting its merge.")
         repository_url = str(state.get("git_repository_url") or "")
         if not repository_url:
             raise GitHubIntegrationError("The configured GitHub repository URL is missing from workflow state.")
         owner, repository_name = _repository_identity(repository_url)
+        url_number = _pull_request_number(pull_request_url, owner, repository_name)
         stored_number = publish.get("pull_request_number")
-        if isinstance(stored_number, int) and stored_number > 0:
-            pull_request_number = stored_number
-        elif isinstance(stored_number, str) and stored_number.isdigit():
-            pull_request_number = int(stored_number)
-        else:
-            pull_request_number = _pull_request_number(
-                pull_request_url,
-                owner,
-                repository_name,
-            )
+        if isinstance(stored_number, bool):
+            raise GitHubIntegrationError("The stored pull request number is invalid.")
+        if isinstance(stored_number, int):
+            if stored_number != url_number:
+                raise GitHubIntegrationError("The stored pull request number does not match its URL.")
+        elif isinstance(stored_number, str):
+            if not stored_number.isdigit() or int(stored_number) != url_number:
+                raise GitHubIntegrationError("The stored pull request number does not match its URL.")
+        elif stored_number is not None:
+            raise GitHubIntegrationError("The stored pull request number is invalid.")
+        pull_request_number = url_number
         pull_request = _github_api_request(
             "GET",
             f"/repos/{owner}/{repository_name}/pulls/{pull_request_number}",
         )
         if not isinstance(pull_request, dict):
             raise GitHubIntegrationError("GitHub API returned an invalid pull request response.")
+        head = pull_request.get("head")
+        base = pull_request.get("base")
+        head = head if isinstance(head, dict) else {}
+        base = base if isinstance(base, dict) else {}
+        head_repo = head.get("repo")
+        base_repo = base.get("repo")
+        head_repo = head_repo if isinstance(head_repo, dict) else {}
+        base_repo = base_repo if isinstance(base_repo, dict) else {}
+        expected_full_name = f"{owner}/{repository_name}"
+        if (
+            head.get("ref") != branch
+            or base.get("ref") != base_branch
+            or str(head_repo.get("full_name") or "").lower() != expected_full_name
+            or str(base_repo.get("full_name") or "").lower() != expected_full_name
+            or head.get("sha") != commit_sha
+        ):
+            raise GitHubIntegrationError(
+                "The pull request no longer matches the approved ticket branch, base branch, and commit."
+            )
         if pull_request.get("merged") or pull_request.get("merged_at"):
             return {
                 "status": "completed",

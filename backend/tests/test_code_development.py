@@ -1,3 +1,4 @@
+import hashlib
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -527,6 +528,13 @@ class CodeDevelopmentTests(unittest.TestCase):
             self.assertEqual((repo / "other.js").read_text(encoding="utf-8"), "z = 2\n")
             self.assertEqual(len(result["backup_files"]), 2)
             self.assertEqual(result["changes_count"], 2)
+            self.assertEqual(
+                result["applied_file_hashes"],
+                {
+                    str(repo / "calc.js"): hashlib.sha256((repo / "calc.js").read_bytes()).hexdigest(),
+                    str(repo / "other.js"): hashlib.sha256((repo / "other.js").read_bytes()).hexdigest(),
+                },
+            )
 
     def test_apply_patch_set_changes_nothing_when_one_patch_cannot_apply(self):
         with tempfile.TemporaryDirectory() as temp_dir:

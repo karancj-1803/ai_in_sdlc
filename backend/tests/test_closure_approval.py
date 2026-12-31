@@ -39,9 +39,9 @@ class ClosureApprovalTests(unittest.TestCase):
             "git_ticket_branch": "ai-sdlc/T-1-run",
             "git_publish": {},
         })
-        with patch.object(main, "graph", graph), patch.object(main, "publish_closure") as publish:
+        with patch_api("graph", graph), patch_api("publish_closure") as publish:
             with self.assertRaises(HTTPException) as ctx:
-                main.approve_workflow(request())
+                approvals.approve_workflow(request())
 
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertIn("Merge the approved ticket pull request", ctx.exception.detail)
@@ -56,10 +56,10 @@ class ClosureApprovalTests(unittest.TestCase):
             "git_publish": {"merged": True},
         })
         published = {"comment": COMMENT, "status": "Fixed"}
-        with patch.object(main, "graph", graph), \
-                patch.object(main, "_run_workflow_worker", return_value={}) as run_worker, \
-                patch.object(main, "publish_closure", return_value=published) as publish:
-            main.approve_workflow(request())
+        with patch_api("graph", graph), \
+                patch_api("_run_workflow_worker", return_value={}) as run_worker, \
+                patch_api("publish_closure", return_value=published) as publish:
+            approvals.approve_workflow(request())
 
         publish.assert_called_once()
         self.assertTrue(run_worker.call_args.kwargs["update"]["jira_closure_status"]["posted"])

@@ -306,6 +306,7 @@ def test_commit_stages_only_hashed_applied_files_under_target_directory(tmp_path
         side_effect=[
             state["git_ticket_branch"],
             "",
+            "",
             patch_file.relative_to(tmp_path).as_posix(),
             "",
             sha,
@@ -317,17 +318,29 @@ def test_commit_stages_only_hashed_applied_files_under_target_directory(tmp_path
     run_git.assert_has_calls(
         [
             call(tmp_path.resolve(), "add", "--", "react-bug-demo/src/App.jsx"),
-            call(
-                tmp_path.resolve(),
-                "diff",
-                "--cached",
-                "--name-only",
-                "--",
-                "react-bug-demo/src/App.jsx",
-            ),
+            call(tmp_path.resolve(), "diff", "--cached", "--name-only"),
         ]
     )
     assert all("unrelated.js" not in str(git_call) for git_call in run_git.call_args_list)
+
+
+def test_commit_refuses_to_include_previously_staged_files(tmp_path: Path):
+    state, _ = _publish_state(tmp_path)
+    with patch(
+        "app.github_integration._run_git",
+        side_effect=[
+            state["git_ticket_branch"],
+            "react-bug-demo/src/unrelated.js",
+        ],
+    ) as run_git:
+        try:
+            run_github_action("commit", state)
+        except GitHubIntegrationError as exc:
+            assert "already has staged changes" in str(exc)
+        else:
+            raise AssertionError("Commit must refuse unrelated staged changes.")
+
+    assert run_git.call_count == 2
 
 
 def test_commit_refuses_a_patch_file_changed_after_review(tmp_path: Path):
@@ -434,6 +447,52 @@ def test_push_requires_a_committed_patch(tmp_path: Path):
     run_git.assert_called_once_with(tmp_path.resolve(), "branch", "--show-current")
 
 
+def test_push_refuses_a_branch_changed_after_the_approved_commit(tmp_path: Path):
+    state, _ = _publish_state(
+        tmp_path,
+        git_publish={"commit_sha": "a" * 40},
+    )
+    with patch(
+        "app.github_integration._run_git",
+        side_effect=[state["git_ticket_branch"], "b" * 40],
+    ) as run_git:
+        try:
+            run_github_action("push", state)
+        except GitHubIntegrationError as exc:
+            assert "ticket branch changed after the approved commit" in str(exc)
+        else:
+            raise AssertionError("Push must not publish a branch changed after review.")
+
+    assert run_git.call_count == 2
+
+
+def test_push_requires_approved_commit_and_matching_origin(tmp_path: Path):
+    commit_sha = "a" * 40
+    state, _ = _publish_state(
+        tmp_path,
+        git_publish={"commit_sha": commit_sha},
+    )
+    with patch(
+        "app.github_integration._run_git",
+        side_effect=[
+            state["git_ticket_branch"],
+            commit_sha,
+            "https://github.com/example/app.git",
+            "",
+        ],
+    ) as run_git:
+        result = run_github_action("push", state)
+
+    assert result["status"] == "completed"
+    assert run_git.call_args_list[-1] == call(
+        tmp_path.resolve(),
+        "push",
+        "--set-upstream",
+        "origin",
+        state["git_ticket_branch"],
+    )
+
+
 def test_merge_requires_a_created_pull_request(tmp_path: Path):
     state, _ = _publish_state(tmp_path)
     with patch(
@@ -456,6 +515,8 @@ def test_merge_api_conflicts_include_local_file_details(tmp_path: Path):
         git_publish={
             "pull_request_url": "https://github.com/example/app/pull/12",
             "pull_request_number": "12",
+            "commit_sha": "a" * 40,
+            "pushed": True,
         },
     )
     conflicts = [
@@ -472,7 +533,19 @@ def test_merge_api_conflicts_include_local_file_details(tmp_path: Path):
     ), patch(
         "app.github_integration._github_api_request",
         side_effect=[
-            {"state": "open", "merged": False},
+            {
+                "state": "open",
+                "merged": False,
+                "head": {
+                    "ref": state["git_ticket_branch"],
+                    "sha": "a" * 40,
+                    "repo": {"full_name": "example/app"},
+                },
+                "base": {
+                    "ref": "master",
+                    "repo": {"full_name": "example/app"},
+                },
+            },
             GitHubIntegrationError("GitHub reported a merge conflict.", status_code=405),
         ],
     ), patch(
@@ -495,15 +568,86 @@ def test_merge_api_conflicts_include_local_file_details(tmp_path: Path):
     )
 
 
+def test_create_pr_refuses_a_remote_branch_not_at_the_approved_commit(tmp_path: Path):
+    commit_sha = "a" * 40
+    state, _ = _publish_state(
+        tmp_path,
+        git_publish={"pushed": True, "commit_sha": commit_sha},
+    )
+    with patch(
+        "app.github_integration._run_git",
+        side_effect=[
+            state["git_ticket_branch"],
+            commit_sha,
+            f'{"b" * 40}\trefs/heads/{state["git_ticket_branch"]}',
+        ],
+    ) as run_git, patch(
+        "app.github_integration._github_api_request"
+    ) as request:
+        try:
+            run_github_action("create_pr", state)
+        except GitHubIntegrationError as exc:
+            assert "does not match the approved commit" in str(exc)
+        else:
+            raise AssertionError("A pull request must not use a branch changed after pushing.")
+
+    assert run_git.call_count == 3
+    request.assert_not_called()
+
+
+def test_merge_refuses_a_pull_request_for_a_different_ticket_branch(tmp_path: Path):
+    state, _ = _publish_state(
+        tmp_path,
+        git_publish={
+            "pull_request_url": "https://github.com/example/app/pull/12",
+            "pull_request_number": "12",
+            "commit_sha": "a" * 40,
+            "pushed": True,
+        },
+    )
+    pull_request = {
+        "state": "open",
+        "merged": False,
+        "head": {
+            "ref": "ai-sdlc/OTHER-2-run",
+            "sha": "a" * 40,
+            "repo": {"full_name": "example/app"},
+        },
+        "base": {
+            "ref": "master",
+            "repo": {"full_name": "example/app"},
+        },
+    }
+    with patch(
+        "app.github_integration._run_git",
+        return_value=state["git_ticket_branch"],
+    ), patch(
+        "app.github_integration._github_api_request",
+        return_value=pull_request,
+    ) as request:
+        try:
+            run_github_action("merge", state)
+        except GitHubIntegrationError as exc:
+            assert "no longer matches the approved ticket branch" in str(exc)
+        else:
+            raise AssertionError("Merge must refuse a pull request for another ticket branch.")
+
+    request.assert_called_once_with("GET", "/repos/example/app/pulls/12")
+
+
 def test_create_pr_and_merge_use_github_rest_api(tmp_path: Path):
     state, _ = _publish_state(
         tmp_path,
-        git_publish={"pushed": True},
+        git_publish={"pushed": True, "commit_sha": "a" * 40},
     )
     pull_request_url = "https://github.com/example/app/pull/12"
     with patch(
         "app.github_integration._run_git",
-        return_value=state["git_ticket_branch"],
+        side_effect=[
+            state["git_ticket_branch"],
+            "a" * 40,
+            f'{"a" * 40}\trefs/heads/{state["git_ticket_branch"]}',
+        ],
     ), patch(
         "app.github_integration._github_api_request",
         side_effect=[
@@ -541,6 +685,8 @@ def test_create_pr_and_merge_use_github_rest_api(tmp_path: Path):
     state["git_publish"] = {
         "pull_request_url": pull_request_url,
         "pull_request_number": "12",
+        "commit_sha": "a" * 40,
+        "pushed": True,
     }
     with patch(
         "app.github_integration._run_git",
@@ -548,7 +694,20 @@ def test_create_pr_and_merge_use_github_rest_api(tmp_path: Path):
     ), patch(
         "app.github_integration._github_api_request",
         side_effect=[
-            {"state": "open", "merged": False, "html_url": pull_request_url},
+            {
+                "state": "open",
+                "merged": False,
+                "html_url": pull_request_url,
+                "head": {
+                    "ref": state["git_ticket_branch"],
+                    "sha": "a" * 40,
+                    "repo": {"full_name": "example/app"},
+                },
+                "base": {
+                    "ref": "master",
+                    "repo": {"full_name": "example/app"},
+                },
+            },
             {"merged": True, "sha": "a" * 40, "message": "Pull Request successfully merged"},
         ],
     ) as request:

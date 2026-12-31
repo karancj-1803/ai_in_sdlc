@@ -112,6 +112,13 @@ def approve_workflow(req: ApproveWorkflowRequest):
         ticket_id = current_values.get("ticket_id")
         if ticket_id != req.ticket_id:
             raise HTTPException(status_code=409, detail="This run belongs to a different ticket.")
+        if current_values.get("git_integration_enabled"):
+            git_publish = current_values.get("git_publish")
+            if not isinstance(git_publish, dict) or git_publish.get("merged") is not True:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Merge the approved ticket pull request before closing Jira.",
+                )
         closure = publish_approved_closure(current_values, ticket_id, thread_id, req.jira_closure_comment)
         update_payload["jira_closure_status"] = closure
         update_payload["step_outputs"] = {**dict(current_values.get("step_outputs") or {}), "jira_closure": closure}
