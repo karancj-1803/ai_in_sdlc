@@ -179,6 +179,7 @@ const NodeInspectorSidebar = ({
   const [newTestCases, setNewTestCases] = useState([]);
   const gitPublish = graphState?.git_publish || {};
   const gitActions = gitPublish.actions || {};
+  const mergeConflicts = Array.isArray(gitPublish.merge_conflicts) ? gitPublish.merge_conflicts : [];
   const gitPublishingRequired = graphState?.git_integration_enabled && !!graphState?.git_ticket_branch;
   const gitMerged = !gitPublishingRequired || gitPublish.merged === true;
 
@@ -513,8 +514,56 @@ const NodeInspectorSidebar = ({
                   {gitPublish.pull_request_url}
                 </a>
               )}
-              {gitActionError && <p role="alert" className="whitespace-pre-wrap text-xs text-danger">{gitActionError}</p>}
+              {(gitActionError || gitPublish.merge_error) && (
+                <p role="alert" className="whitespace-pre-wrap text-xs text-danger">
+                  {gitActionError || gitPublish.merge_error}
+                </p>
+              )}
               {gitActions.merge?.message && <p role="status" className="text-xs text-ok">{gitActions.merge.message}</p>}
+              {mergeConflicts.length > 0 && (
+                <div className="space-y-3 rounded-lg border border-danger/30 bg-danger-soft p-3" aria-label="Merge conflict details">
+                  <p className="text-sm font-semibold text-danger">
+                    Conflicting files ({mergeConflicts.length})
+                  </p>
+                  {mergeConflicts.map((conflict) => (
+                    <details key={conflict.path} open className="rounded border border-line bg-surface p-2">
+                      <summary className="cursor-pointer break-all text-xs font-semibold text-fg">
+                        {conflict.path}
+                      </summary>
+                      <div className="mt-2 space-y-3">
+                        {[
+                          { key: 'ticket', label: `Ticket branch (${graphState?.git_ticket_branch || 'current'})` },
+                          { key: 'base', label: `Base branch (${graphState?.git_base_branch || 'configured'})` },
+                          ...(conflict.ancestor?.exists ? [{ key: 'ancestor', label: 'Common ancestor' }] : [])
+                        ].map(({ key, label }) => {
+                          const side = conflict[key];
+                          return (
+                            <section key={key} className="space-y-1">
+                              <h4 className="text-xs font-semibold text-fg">{label}</h4>
+                              {!side?.exists ? (
+                                <p className="text-xs text-fg-muted">File is absent on this side.</p>
+                              ) : side.binary ? (
+                                <p className="text-xs text-fg-muted">Binary content cannot be displayed.</p>
+                              ) : (
+                                <>
+                                  {side.truncated && (
+                                    <p className="text-xs text-fg-muted">
+                                      Showing the first 128 KiB of this file.
+                                    </p>
+                                  )}
+                                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded bg-bg p-2 text-xs text-fg">
+                                    {side.content || ''}
+                                  </pre>
+                                </>
+                              )}
+                            </section>
+                          );
+                        })}
+                      </div>
+                    </details>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

@@ -720,7 +720,21 @@ export default function App() {
         }
       );
       const data = await response.json();
-      if (!response.ok) throw new Error(data?.detail || 'GitHub action failed.');
+      if (!response.ok) {
+        const detail = data?.detail;
+        if (detail && typeof detail === 'object' && Array.isArray(detail.conflicts)) {
+          setGraphState((current) => current ? {
+            ...current,
+            git_publish: {
+              ...current.git_publish,
+              merge_conflicts: detail.conflicts,
+              merge_error: detail.message || 'GitHub could not merge the pull request.'
+            }
+          } : current);
+        }
+        const message = typeof detail === 'string' ? detail : detail?.message;
+        throw new Error(message || 'GitHub action failed.');
+      }
       setGraphState(data);
       syncNodesWithState(data, data.next_nodes || []);
       return true;

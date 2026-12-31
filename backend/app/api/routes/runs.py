@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -15,9 +16,16 @@ from app.api.run_lifecycle import (
     _stored_run_state,
     _workflow_response,
 )
+from app.api.schemas import GitHubActionRequest
+from app.github_integration import (
+    GitHubIntegrationError,
+    GitHubMergeConflictError,
+    run_github_action,
+)
 from app.runs.process import _WORKERS_LOCK, cancel_worker, get_worker
 
 router = APIRouter()
+_GITHUB_ACTION_LOCK = threading.Lock()
 
 
 @router.get("/api/v1/runs")
@@ -156,6 +164,75 @@ async def stream_workflow_run_events(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.post("/api/v1/runs/{thread_id}/github-action")
+def run_workflow_github_action(thread_id: str, req: GitHubActionRequest):
+    if not _GITHUB_ACTION_LOCK.acquire(blocking=False):
+        raise HTTPException(
+            status_code=409,
+            detail="Another GitHub publishing action is already in progress.",
+        )
+    try:
+        run = run_store.get_run(thread_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="This run is no longer available.")
+        if run.get("status") not in {"awaiting_approval", "paused"}:
+            raise HTTPException(
+                status_code=409,
+                detail="GitHub publishing actions are only available while the run awaits closure approval.",
+            )
+
+        config = {"configurable": {"thread_id": thread_id}}
+        snapshot = graph.get_state(config)
+        state = dict(snapshot.values or {})
+        if (
+            snapshot.next != ("human_approval",)
+            or state.get("pending_approval") != "jira_closure"
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="GitHub publishing actions are only available at Jira Closure approval.",
+            )
+        if state.get("ticket_id") != run.get("ticket_id"):
+            raise HTTPException(status_code=409, detail="This run belongs to a different ticket.")
+
+        try:
+            result = run_github_action(req.action, state)
+        except GitHubMergeConflictError as exc:
+            git_publish = dict(state.get("git_publish") or {})
+            git_publish["merge_conflicts"] = exc.conflicts
+            git_publish["merge_error"] = str(exc)
+            graph.update_state(config, {"git_publish": git_publish})
+            _persist_run_state(config, thread_id, run["ticket_id"])
+            raise HTTPException(
+                status_code=409,
+                detail={"message": str(exc), "conflicts": exc.conflicts},
+            ) from exc
+        except GitHubIntegrationError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        git_publish = dict(state.get("git_publish") or {})
+        git_publish.pop("merge_conflicts", None)
+        git_publish.pop("merge_error", None)
+        actions = dict(git_publish.get("actions") or {})
+        actions[req.action] = result
+        git_publish["actions"] = actions
+        if req.action == "commit":
+            git_publish["commit_sha"] = result["sha"]
+        elif req.action == "push":
+            git_publish["pushed"] = True
+        elif req.action == "create_pr":
+            git_publish["pull_request_url"] = result["url"]
+            git_publish["pull_request_number"] = result["number"]
+        elif req.action == "merge":
+            git_publish["merged"] = True
+
+        graph.update_state(config, {"git_publish": git_publish})
+        _persist_run_state(config, thread_id, run["ticket_id"])
+        return _workflow_response(thread_id, run["ticket_id"])
+    finally:
+        _GITHUB_ACTION_LOCK.release()
 
 
 @router.post("/api/v1/runs/{thread_id}/pause", status_code=202)

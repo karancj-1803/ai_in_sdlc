@@ -2,9 +2,12 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
+import pytest
 
-from app import main
-from app.github_integration import GitHubIntegrationError
+from app.api.routes import runs
+from app.api.schemas import GitHubActionRequest
+from app.github_integration import GitHubIntegrationError, GitHubMergeConflictError
+from app.main import app
 
 
 def paused_closure_graph():
@@ -31,14 +34,14 @@ def test_commit_action_persists_sha_and_result_for_the_paused_run():
     }
     config = {"configurable": {"thread_id": "run-1"}}
 
-    with patch.object(main, "graph", graph), \
-            patch.object(main.run_store, "get_run", return_value={"ticket_id": "T-1"}), \
-            patch.object(main, "run_github_action", return_value=result) as action, \
-            patch.object(main, "_persist_run_state") as persist, \
-            patch.object(main, "_workflow_response", return_value={"thread_id": "run-1"}):
-        response = main.run_workflow_github_action(
+    with patch.object(runs, "graph", graph), \
+            patch.object(runs.run_store, "get_run", return_value={"ticket_id": "T-1", "status": "awaiting_approval"}), \
+            patch.object(runs, "run_github_action", return_value=result) as action, \
+            patch.object(runs, "_persist_run_state") as persist, \
+            patch.object(runs, "_workflow_response", return_value={"thread_id": "run-1"}):
+        response = runs.run_workflow_github_action(
             "run-1",
-            main.GitHubActionRequest(action="commit"),
+            GitHubActionRequest(action="commit"),
         )
 
     assert response == {"thread_id": "run-1"}
@@ -64,14 +67,14 @@ def test_merge_action_persists_merge_gate_for_jira_closure():
     }
     config = {"configurable": {"thread_id": "run-1"}}
 
-    with patch.object(main, "graph", graph), \
-            patch.object(main.run_store, "get_run", return_value={"ticket_id": "T-1"}), \
-            patch.object(main, "run_github_action", return_value=result), \
-            patch.object(main, "_persist_run_state"), \
-            patch.object(main, "_workflow_response", return_value={"thread_id": "run-1"}):
-        main.run_workflow_github_action(
+    with patch.object(runs, "graph", graph), \
+            patch.object(runs.run_store, "get_run", return_value={"ticket_id": "T-1", "status": "awaiting_approval"}), \
+            patch.object(runs, "run_github_action", return_value=result), \
+            patch.object(runs, "_persist_run_state"), \
+            patch.object(runs, "_workflow_response", return_value={"thread_id": "run-1"}):
+        runs.run_workflow_github_action(
             "run-1",
-            main.GitHubActionRequest(action="merge"),
+            GitHubActionRequest(action="merge"),
         )
 
     graph.update_state.assert_called_once_with(
@@ -85,6 +88,49 @@ def test_merge_action_persists_merge_gate_for_jira_closure():
     )
 
 
+@pytest.mark.parametrize(
+    ("action_name", "result", "expected_publish"),
+    [
+        (
+            "push",
+            {"status": "completed", "message": "Pushed ticket branch."},
+            {"pushed": True},
+        ),
+        (
+            "create_pr",
+            {
+                "status": "completed",
+                "message": "Created pull request.",
+                "url": "https://github.com/example/app/pull/12",
+                "number": "12",
+            },
+            {
+                "pull_request_url": "https://github.com/example/app/pull/12",
+                "pull_request_number": "12",
+            },
+        ),
+    ],
+)
+def test_push_and_pr_actions_persist_publish_gates(action_name, result, expected_publish):
+    graph = paused_closure_graph()
+    config = {"configurable": {"thread_id": "run-1"}}
+
+    with patch.object(runs, "graph", graph), \
+            patch.object(runs.run_store, "get_run", return_value={"ticket_id": "T-1", "status": "awaiting_approval"}), \
+            patch.object(runs, "run_github_action", return_value=result), \
+            patch.object(runs, "_persist_run_state"), \
+            patch.object(runs, "_workflow_response", return_value={"thread_id": "run-1"}):
+        runs.run_workflow_github_action(
+            "run-1",
+            GitHubActionRequest(action=action_name),
+        )
+
+    assert graph.update_state.call_args.args[1]["git_publish"] == {
+        "actions": {action_name: result},
+        **expected_publish,
+    }
+
+
 def test_github_actions_are_only_available_at_jira_closure():
     graph = paused_closure_graph()
     graph.get_state.return_value = SimpleNamespace(
@@ -92,13 +138,13 @@ def test_github_actions_are_only_available_at_jira_closure():
         values={"pending_approval": "code_review"},
     )
 
-    with patch.object(main, "graph", graph), \
-            patch.object(main.run_store, "get_run", return_value={"ticket_id": "T-1"}), \
-            patch.object(main, "run_github_action") as action:
+    with patch.object(runs, "graph", graph), \
+            patch.object(runs.run_store, "get_run", return_value={"ticket_id": "T-1", "status": "awaiting_approval"}), \
+            patch.object(runs, "run_github_action") as action:
         try:
-            main.run_workflow_github_action(
+            runs.run_workflow_github_action(
                 "run-1",
-                main.GitHubActionRequest(action="push"),
+                GitHubActionRequest(action="push"),
             )
         except HTTPException as exc:
             assert exc.status_code == 409
@@ -111,18 +157,18 @@ def test_github_actions_are_only_available_at_jira_closure():
 
 def test_github_action_errors_are_returned_without_advancing_the_workflow():
     graph = paused_closure_graph()
-    with patch.object(main, "graph", graph), \
-            patch.object(main.run_store, "get_run", return_value={"ticket_id": "T-1"}), \
+    with patch.object(runs, "graph", graph), \
+            patch.object(runs.run_store, "get_run", return_value={"ticket_id": "T-1", "status": "awaiting_approval"}), \
             patch.object(
-                main,
+                runs,
                 "run_github_action",
                 side_effect=GitHubIntegrationError("Push rejected by remote."),
             ), \
-            patch.object(main, "_persist_run_state") as persist:
+            patch.object(runs, "_persist_run_state") as persist:
         try:
-            main.run_workflow_github_action(
+            runs.run_workflow_github_action(
                 "run-1",
-                main.GitHubActionRequest(action="push"),
+                GitHubActionRequest(action="push"),
             )
         except HTTPException as exc:
             assert exc.status_code == 409
@@ -132,3 +178,40 @@ def test_github_action_errors_are_returned_without_advancing_the_workflow():
 
     graph.update_state.assert_not_called()
     persist.assert_not_called()
+
+
+def test_merge_conflict_details_are_persisted_and_returned():
+    graph = paused_closure_graph()
+    conflicts = [{"path": "src/App.jsx", "ticket": {}, "base": {}, "ancestor": {}}]
+    error = GitHubMergeConflictError("Pull request has conflicts.", conflicts)
+    config = {"configurable": {"thread_id": "run-1"}}
+
+    with patch.object(runs, "graph", graph), \
+            patch.object(runs.run_store, "get_run", return_value={"ticket_id": "T-1", "status": "awaiting_approval"}), \
+            patch.object(runs, "run_github_action", side_effect=error), \
+            patch.object(runs, "_persist_run_state") as persist:
+        try:
+            runs.run_workflow_github_action(
+                "run-1",
+                GitHubActionRequest(action="merge"),
+            )
+        except HTTPException as exc:
+            assert exc.status_code == 409
+            assert exc.detail == {"message": str(error), "conflicts": conflicts}
+        else:
+            raise AssertionError("Merge conflict details must be returned to the UI.")
+
+    graph.update_state.assert_called_once_with(
+        config,
+        {
+            "git_publish": {
+                "merge_conflicts": conflicts,
+                "merge_error": str(error),
+            }
+        },
+    )
+    persist.assert_called_once_with(config, "run-1", "T-1")
+
+
+def test_github_action_route_is_registered():
+    assert "/api/v1/runs/{thread_id}/github-action" in app.openapi()["paths"]

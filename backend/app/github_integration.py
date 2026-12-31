@@ -4,24 +4,37 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import json
 import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
+import requests
+
+
 class GitHubIntegrationError(RuntimeError):
-    """A Git or GitHub CLI operation could not be completed safely."""
+    """A Git or GitHub API operation could not be completed safely."""
+
+    def __init__(self, message: str, *, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
-def _github_command_environment() -> dict[str, str]:
+class GitHubMergeConflictError(GitHubIntegrationError):
+    def __init__(self, message: str, conflicts: list[dict[str, Any]]):
+        super().__init__(message)
+        self.conflicts = conflicts
+
+
+def _git_command_environment() -> dict[str, str]:
     environment = os.environ.copy()
     token = environment.get("GITHUB_TOKEN", "").strip()
     if not token:
         return environment
 
-    environment["GH_TOKEN"] = token
     try:
         config_count = int(environment.get("GIT_CONFIG_COUNT", "0"))
     except ValueError as exc:
@@ -51,7 +64,7 @@ def _run(command: list[str], *, cwd: Path | None = None, timeout: int = 120) -> 
         result = subprocess.run(
             command,
             cwd=str(cwd) if cwd else None,
-            env=_github_command_environment(),
+            env=_git_command_environment(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -104,6 +117,190 @@ def _repository_identity(url: str) -> tuple[str, str]:
     if len(parts) != 2 or not all(re.fullmatch(r"[A-Za-z0-9_.-]+", part) for part in parts):
         raise GitHubIntegrationError("GitHub repository URL must identify exactly one owner and repository.")
     return parts[0].lower(), parts[1].lower()
+
+
+def _github_api_request(
+    method: str,
+    path: str,
+    *,
+    params: dict[str, str] | None = None,
+    json_body: dict[str, str] | None = None,
+) -> Any:
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not token:
+        raise GitHubIntegrationError(
+            "GITHUB_TOKEN must be configured to use GitHub publishing."
+        )
+
+    try:
+        response = requests.request(
+            method,
+            f"https://api.github.com{path}",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {token}",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+            params=params,
+            json=json_body,
+            timeout=30,
+        )
+    except requests.RequestException as exc:
+        raise GitHubIntegrationError(
+            f"GitHub API request failed ({type(exc).__name__})."
+        ) from exc
+
+    if not response.ok:
+        try:
+            error_payload = response.json()
+        except ValueError:
+            error_payload = {}
+        detail = (
+            str(error_payload.get("message") or "")
+            if isinstance(error_payload, dict)
+            else ""
+        ) or response.text.strip() or "No response details"
+        detail = detail.replace(token, "[REDACTED]")
+        raise GitHubIntegrationError(
+            f"GitHub API {method.upper()} {path} failed with HTTP "
+            f"{response.status_code}: {detail}",
+            status_code=response.status_code,
+        )
+
+    if response.status_code == 204 or not response.content:
+        return None
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise GitHubIntegrationError(
+            f"GitHub API {method.upper()} {path} returned invalid JSON."
+        ) from exc
+
+
+def _pull_request_number(url: str, owner: str, repository: str) -> int:
+    parsed = urlparse(url)
+    parts = parsed.path.strip("/").split("/")
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != "github.com"
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or len(parts) != 4
+        or parts[0].lower() != owner
+        or parts[1].lower() != repository
+        or parts[2] != "pull"
+        or not parts[3].isdigit()
+    ):
+        raise GitHubIntegrationError("The stored pull request URL is not for the configured repository.")
+    return int(parts[3])
+
+
+def _git_blob_side(repository: Path, object_id: str | None) -> dict[str, Any]:
+    if not object_id:
+        return {"exists": False, "content": None, "binary": False, "truncated": False}
+
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repository), "cat-file", "blob", object_id],
+            env=_git_command_environment(),
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise GitHubIntegrationError(
+            f"Could not read merge-conflict content ({type(exc).__name__})."
+        ) from exc
+    if result.returncode:
+        raise GitHubIntegrationError(
+            f"Could not read merge-conflict content (git exited with code {result.returncode})."
+        )
+
+    blob = result.stdout
+    if b"\0" in blob[:8192]:
+        return {"exists": True, "content": None, "binary": True, "truncated": False}
+    max_bytes = 128 * 1024
+    truncated = len(blob) > max_bytes
+    return {
+        "exists": True,
+        "content": blob[:max_bytes].decode("utf-8", errors="replace"),
+        "binary": False,
+        "truncated": truncated,
+    }
+
+
+def _inspect_merge_conflicts(
+    repository: Path,
+    ticket_branch: str,
+    base_branch: str,
+    run_id: str,
+) -> list[dict[str, Any]]:
+    safe_run_id = _safe_component(run_id, "run")
+    ticket_ref = f"refs/ai-sdlc/runs/{safe_run_id}/conflict-ticket"
+    base_ref = f"refs/ai-sdlc/runs/{safe_run_id}/conflict-base"
+    _run_git(
+        repository,
+        "fetch",
+        "--no-tags",
+        "origin",
+        f"+refs/heads/{ticket_branch}:{ticket_ref}",
+        f"+refs/heads/{base_branch}:{base_ref}",
+    )
+
+    conflicts = []
+    with tempfile.TemporaryDirectory(prefix="ai-sdlc-merge-conflicts-") as temporary_root:
+        worktree = Path(temporary_root) / "checkout"
+        worktree_added = False
+        try:
+            _run_git(repository, "worktree", "add", "--detach", str(worktree), ticket_ref)
+            worktree_added = True
+            merge_error = None
+            try:
+                _run_git(
+                    worktree,
+                    "-c",
+                    "merge.conflictStyle=diff3",
+                    "merge",
+                    "--no-commit",
+                    "--no-ff",
+                    base_ref,
+                )
+            except GitHubIntegrationError as exc:
+                merge_error = exc
+
+            raw_entries = _run_git(worktree, "ls-files", "--unmerged", "-z")
+            if not raw_entries:
+                if merge_error:
+                    raise merge_error
+                return []
+
+            entries_by_path: dict[str, dict[str, str]] = {}
+            for entry in raw_entries.split("\0"):
+                if not entry:
+                    continue
+                metadata, separator, path = entry.partition("\t")
+                fields = metadata.split()
+                if not separator or len(fields) != 3:
+                    raise GitHubIntegrationError("Git returned malformed merge-conflict entries.")
+                _, object_id, stage = fields
+                entries_by_path.setdefault(path, {})[stage] = object_id
+
+            for path, stages in sorted(entries_by_path.items()):
+                conflicts.append(
+                    {
+                        "path": path,
+                        "ticket": _git_blob_side(worktree, stages.get("2")),
+                        "base": _git_blob_side(worktree, stages.get("3")),
+                        "ancestor": _git_blob_side(worktree, stages.get("1")),
+                    }
+                )
+        finally:
+            if worktree_added:
+                _run_git(repository, "worktree", "remove", "--force", str(worktree))
+
+    return conflicts
 
 
 def _safe_component(value: str, fallback: str) -> str:
@@ -321,68 +518,132 @@ def run_github_action(action: str, state: dict) -> dict[str, str]:
     if action == "create_pr":
         if not publish.get("pushed"):
             raise GitHubIntegrationError("Push the ticket branch before creating a pull request.")
-        existing = json.loads(
-            _run(
-                [
-                    "gh",
-                    "pr",
-                    "list",
-                    "--head",
-                    branch,
-                    "--base",
-                    base_branch,
-                    "--json",
-                    "url,state",
-                    "--limit",
-                    "1",
-                ]
-            )
-            or "[]"
+        repository_url = str(state.get("git_repository_url") or "")
+        if not repository_url:
+            raise GitHubIntegrationError("The configured GitHub repository URL is missing from workflow state.")
+        owner, repository_name = _repository_identity(repository_url)
+        existing = _github_api_request(
+            "GET",
+            f"/repos/{owner}/{repository_name}/pulls",
+            params={
+                "state": "all",
+                "head": f"{owner}:{branch}",
+                "base": base_branch,
+                "per_page": "100",
+            },
         )
+        if not isinstance(existing, list):
+            raise GitHubIntegrationError("GitHub API returned an invalid pull request list.")
         if existing:
             pull_request = existing[0]
-            if pull_request.get("state") == "OPEN":
+            if not isinstance(pull_request, dict):
+                raise GitHubIntegrationError("GitHub API returned an invalid pull request entry.")
+            if str(pull_request.get("state") or "").lower() == "open":
+                existing_url = pull_request.get("html_url")
+                existing_number = pull_request.get("number")
+                if not existing_url or not isinstance(existing_number, int):
+                    raise GitHubIntegrationError("GitHub API returned an incomplete pull request entry.")
                 return {
                     "status": "completed",
-                    "message": f"Pull request already exists: {pull_request['url']}",
-                    "url": str(pull_request["url"]),
+                    "message": f"Pull request already exists: {existing_url}",
+                    "url": str(existing_url),
+                    "number": str(existing_number),
                 }
             raise GitHubIntegrationError("A pull request for this ticket branch already exists but is not open.")
         jira = state.get("jira_raw_data")
         jira = jira if isinstance(jira, dict) else {}
         title = " ".join(str(jira.get("Summary") or f"{state.get('ticket_id')} changes").split())[:200]
         body = str(closure.get("comment") or f"Automated changes for {state.get('ticket_id')}.")
-        url = _run(
-            [
-                "gh",
-                "pr",
-                "create",
-                "--base",
-                base_branch,
-                "--head",
-                branch,
-                "--title",
-                title,
-                "--body",
-                body,
-            ]
+        pull_request = _github_api_request(
+            "POST",
+            f"/repos/{owner}/{repository_name}/pulls",
+            json_body={
+                "base": base_branch,
+                "head": branch,
+                "title": title,
+                "body": body,
+            },
         )
-        return {"status": "completed", "message": f"Created pull request: {url}", "url": url}
+        if (
+            not isinstance(pull_request, dict)
+            or not pull_request.get("html_url")
+            or not isinstance(pull_request.get("number"), int)
+        ):
+            raise GitHubIntegrationError("GitHub API returned an invalid pull request response.")
+        url = str(pull_request["html_url"])
+        number = str(pull_request["number"])
+        return {
+            "status": "completed",
+            "message": f"Created pull request: {url}",
+            "url": url,
+            "number": number,
+        }
 
     if action == "merge":
         pull_request_url = str(publish.get("pull_request_url") or "")
         if not pull_request_url:
             raise GitHubIntegrationError("Create the pull request before requesting its merge.")
-        pull_request = json.loads(
-            _run(["gh", "pr", "view", pull_request_url, "--json", "state,mergedAt,url"])
+        repository_url = str(state.get("git_repository_url") or "")
+        if not repository_url:
+            raise GitHubIntegrationError("The configured GitHub repository URL is missing from workflow state.")
+        owner, repository_name = _repository_identity(repository_url)
+        stored_number = publish.get("pull_request_number")
+        if isinstance(stored_number, int) and stored_number > 0:
+            pull_request_number = stored_number
+        elif isinstance(stored_number, str) and stored_number.isdigit():
+            pull_request_number = int(stored_number)
+        else:
+            pull_request_number = _pull_request_number(
+                pull_request_url,
+                owner,
+                repository_name,
+            )
+        pull_request = _github_api_request(
+            "GET",
+            f"/repos/{owner}/{repository_name}/pulls/{pull_request_number}",
         )
-        if pull_request.get("state") == "MERGED" or pull_request.get("mergedAt"):
+        if not isinstance(pull_request, dict):
+            raise GitHubIntegrationError("GitHub API returned an invalid pull request response.")
+        if pull_request.get("merged") or pull_request.get("merged_at"):
             return {
                 "status": "completed",
-                "message": f"Pull request is already merged: {pull_request.get('url', pull_request_url)}",
-                "url": str(pull_request.get("url") or pull_request_url),
+                "message": f"Pull request is already merged: {pull_request.get('html_url', pull_request_url)}",
+                "url": str(pull_request.get("html_url") or pull_request_url),
             }
-        _run(["gh", "pr", "merge", pull_request_url, "--merge"])
-        return {"status": "completed", "message": f"Merged pull request {pull_request_url}.", "url": pull_request_url}
+        if pull_request.get("state") != "open":
+            raise GitHubIntegrationError("The pull request is not open and cannot be merged.")
+        try:
+            merge_result = _github_api_request(
+                "PUT",
+                f"/repos/{owner}/{repository_name}/pulls/{pull_request_number}/merge",
+                json_body={"merge_method": "merge"},
+            )
+        except GitHubIntegrationError as exc:
+            if exc.status_code not in {405, 409}:
+                raise
+            try:
+                conflicts = _inspect_merge_conflicts(
+                    repository,
+                    branch,
+                    base_branch,
+                    str(state.get("workflow_run_id") or state.get("ticket_id") or "run"),
+                )
+            except GitHubIntegrationError as diagnostic_error:
+                raise GitHubIntegrationError(
+                    f"{exc} Could not inspect the conflicting files: {diagnostic_error}"
+                ) from diagnostic_error
+            if conflicts:
+                raise GitHubMergeConflictError(
+                    "GitHub could not merge the pull request. Review the conflicting files and compare the ticket and base versions.",
+                    conflicts,
+                ) from exc
+            raise
+        if not isinstance(merge_result, dict) or merge_result.get("merged") is not True:
+            raise GitHubIntegrationError("GitHub did not confirm that the pull request was merged.")
+        return {
+            "status": "completed",
+            "message": f"Merged pull request {pull_request_url}.",
+            "url": pull_request_url,
+        }
 
     raise GitHubIntegrationError(f"Unsupported GitHub action: {action}")

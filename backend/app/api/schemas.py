@@ -29,6 +29,10 @@ class RerunWorkflowRequest(BaseModel):
     rerun_reason: str | None = Field(default=None, max_length=2000)
 
 
+class GitHubActionRequest(BaseModel):
+    action: Literal["commit", "push", "create_pr", "merge"]
+
+
 class SettingsUpdateRequest(BaseModel):
     values: Dict[str, object] = Field(default_factory=dict)
     clear_secrets: List[str] = Field(default_factory=list)

@@ -1,13 +1,16 @@
 import base64
 import hashlib
-import json
 import os
+import subprocess
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 from app.github_integration import (
     GitHubIntegrationError,
-    _github_command_environment,
+    GitHubMergeConflictError,
+    _github_api_request,
+    _git_command_environment,
+    _inspect_merge_conflicts,
     _repository_identity,
     create_ticket_branch,
     prepare_git_repository,
@@ -29,17 +32,114 @@ def test_repository_identity_rejects_urls_with_credentials():
         raise AssertionError("Repository URLs with credentials must be rejected.")
 
 
-def test_pat_is_available_to_gh_and_git_without_plaintext_git_header():
+def test_pat_is_available_to_git_without_plaintext_git_header():
     token = "github-pat-for-test"
     with patch.dict(os.environ, {"GITHUB_TOKEN": token}, clear=True):
-        environment = _github_command_environment()
+        environment = _git_command_environment()
 
-    assert environment["GH_TOKEN"] == token
+    assert "GH_TOKEN" not in environment
     assert environment["GIT_CONFIG_COUNT"] == "3"
     header = environment["GIT_CONFIG_VALUE_2"]
     encoded_credentials = header.removeprefix("AUTHORIZATION: basic ")
     assert token not in header
     assert base64.b64decode(encoded_credentials).decode("utf-8") == f"x-access-token:{token}"
+
+
+def test_github_api_requests_use_the_pat_without_exposing_it():
+    token = "github-pat-for-test"
+    response = Mock(ok=True, status_code=200, content=b'{"id":1}')
+    response.json.return_value = {"id": 1}
+    with patch.dict(os.environ, {"GITHUB_TOKEN": token}, clear=True), patch(
+        "app.github_integration.requests.request",
+        return_value=response,
+    ) as request:
+        result = _github_api_request("GET", "/repos/example/app")
+
+    assert result == {"id": 1}
+    assert request.call_args.kwargs["headers"]["Authorization"] == f"Bearer {token}"
+    assert request.call_args.kwargs["headers"]["X-GitHub-Api-Version"] == "2022-11-28"
+    assert token not in str(result)
+
+
+def test_github_api_errors_redact_the_pat():
+    token = "github-pat-for-test"
+    response = Mock(ok=False, status_code=401, text="")
+    response.json.return_value = {"message": f"Rejected {token}"}
+    with patch.dict(os.environ, {"GITHUB_TOKEN": token}, clear=True), patch(
+        "app.github_integration.requests.request",
+        return_value=response,
+    ):
+        try:
+            _github_api_request("GET", "/repos/example/app")
+        except GitHubIntegrationError as exc:
+            assert token not in str(exc)
+            assert "[REDACTED]" in str(exc)
+            assert "HTTP 401" in str(exc)
+        else:
+            raise AssertionError("GitHub API authentication failures must be surfaced.")
+
+
+def _git(repository: Path, *arguments: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(repository), *arguments],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_merge_conflict_inspection_reports_both_branch_contents_without_switching_checkout(tmp_path: Path):
+    origin = tmp_path / "origin.git"
+    repository = tmp_path / "checkout"
+    subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+    subprocess.run(["git", "init", str(repository)], check=True, capture_output=True)
+    _git(repository, "config", "user.name", "Test")
+    _git(repository, "config", "user.email", "test@example.com")
+    _git(repository, "remote", "add", "origin", str(origin))
+
+    conflict_file = repository / "example.txt"
+    conflict_file.write_text("common content\n", encoding="utf-8")
+    _git(repository, "add", "example.txt")
+    _git(repository, "commit", "-m", "common")
+    _git(repository, "branch", "-M", "base")
+    _git(repository, "push", "-u", "origin", "base")
+
+    ticket_branch = "ai-sdlc/T-1-run"
+    _git(repository, "switch", "-c", ticket_branch)
+    conflict_file.write_text("ticket branch content\n", encoding="utf-8")
+    _git(repository, "commit", "-am", "ticket version")
+    _git(repository, "push", "-u", "origin", ticket_branch)
+
+    _git(repository, "switch", "base")
+    conflict_file.write_text("base branch content\n", encoding="utf-8")
+    _git(repository, "commit", "-am", "base version")
+    _git(repository, "push", "origin", "base")
+
+    conflicts = _inspect_merge_conflicts(
+        repository,
+        ticket_branch,
+        "base",
+        "run-conflict",
+    )
+
+    assert len(conflicts) == 1
+    assert conflicts[0]["path"] == "example.txt"
+    assert conflicts[0]["ticket"]["content"] == "ticket branch content\n"
+    assert conflicts[0]["base"]["content"] == "base branch content\n"
+    assert conflicts[0]["ancestor"]["content"] == "common content\n"
+    assert _git_output(repository, "branch", "--show-current") == "base"
+    assert _git_output(repository, "status", "--porcelain") == ""
+    assert len(_git_output(repository, "worktree", "list", "--porcelain").split("worktree ")) - 1 == 1
+
+
+def _git_output(repository: Path, *arguments: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(repository), *arguments],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
 
 
 def test_git_repository_refuses_to_run_without_a_pat(tmp_path: Path):
@@ -171,6 +271,7 @@ def _publish_state(repository: Path, **overrides):
         "git_integration_enabled": True,
         "git_ticket_branch": "ai-sdlc/T-1-12345678",
         "git_repository_path": str(repository),
+        "git_repository_url": "https://github.com/example/app.git",
         "git_base_branch": "master",
         "repo_root": str(target_root),
         "ticket_id": "T-1",
@@ -302,19 +403,19 @@ def test_commit_refuses_files_outside_the_configured_application(tmp_path: Path)
     run_git.assert_called_once_with(tmp_path.resolve(), "branch", "--show-current")
 
 
-def test_create_pr_requires_successful_push_before_calling_gh(tmp_path: Path):
+def test_create_pr_requires_successful_push_before_calling_github_api(tmp_path: Path):
     state, _ = _publish_state(tmp_path)
     with patch(
         "app.github_integration._run_git",
         return_value=state["git_ticket_branch"],
-    ), patch("app.github_integration._run") as run:
+    ), patch("app.github_integration._github_api_request") as request:
         try:
             run_github_action("create_pr", state)
         except GitHubIntegrationError as exc:
             assert "Push the ticket branch" in str(exc)
         else:
             raise AssertionError("A pull request must not be created before pushing.")
-    run.assert_not_called()
+    request.assert_not_called()
 
 
 def test_push_requires_a_committed_patch(tmp_path: Path):
@@ -349,7 +450,52 @@ def test_merge_requires_a_created_pull_request(tmp_path: Path):
     run.assert_not_called()
 
 
-def test_create_pr_and_merge_use_explicit_gh_actions(tmp_path: Path):
+def test_merge_api_conflicts_include_local_file_details(tmp_path: Path):
+    state, _ = _publish_state(
+        tmp_path,
+        git_publish={
+            "pull_request_url": "https://github.com/example/app/pull/12",
+            "pull_request_number": "12",
+        },
+    )
+    conflicts = [
+        {
+            "path": "src/App.jsx",
+            "ticket": {"content": "ticket side\n", "exists": True},
+            "base": {"content": "base side\n", "exists": True},
+            "ancestor": {"content": "common side\n", "exists": True},
+        }
+    ]
+    with patch(
+        "app.github_integration._run_git",
+        return_value=state["git_ticket_branch"],
+    ), patch(
+        "app.github_integration._github_api_request",
+        side_effect=[
+            {"state": "open", "merged": False},
+            GitHubIntegrationError("GitHub reported a merge conflict.", status_code=405),
+        ],
+    ), patch(
+        "app.github_integration._inspect_merge_conflicts",
+        return_value=conflicts,
+    ) as inspect:
+        try:
+            run_github_action("merge", state)
+        except GitHubMergeConflictError as exc:
+            assert exc.conflicts == conflicts
+            assert "conflicting files" in str(exc)
+        else:
+            raise AssertionError("Merge conflicts must include the local file report.")
+
+    inspect.assert_called_once_with(
+        tmp_path.resolve(),
+        state["git_ticket_branch"],
+        "master",
+        "T-1",
+    )
+
+
+def test_create_pr_and_merge_use_github_rest_api(tmp_path: Path):
     state, _ = _publish_state(
         tmp_path,
         git_publish={"pushed": True},
@@ -359,44 +505,61 @@ def test_create_pr_and_merge_use_explicit_gh_actions(tmp_path: Path):
         "app.github_integration._run_git",
         return_value=state["git_ticket_branch"],
     ), patch(
-        "app.github_integration._run",
-        side_effect=["[]", pull_request_url],
-    ) as run:
+        "app.github_integration._github_api_request",
+        side_effect=[
+            [],
+            {"number": 12, "html_url": pull_request_url},
+        ],
+    ) as request:
         result = run_github_action("create_pr", state)
 
     assert result["url"] == pull_request_url
-    assert run.call_args_list[1].args[0] == [
-        "gh",
-        "pr",
-        "create",
-        "--base",
-        "master",
-        "--head",
-        state["git_ticket_branch"],
-        "--title",
-        "Fix the app",
-        "--body",
-        "Problem fixed.",
+    assert result["number"] == "12"
+    assert request.call_args_list == [
+        call(
+            "GET",
+            "/repos/example/app/pulls",
+            params={
+                "state": "all",
+                "head": f"example:{state['git_ticket_branch']}",
+                "base": "master",
+                "per_page": "100",
+            },
+        ),
+        call(
+            "POST",
+            "/repos/example/app/pulls",
+            json_body={
+                "base": "master",
+                "head": state["git_ticket_branch"],
+                "title": "Fix the app",
+                "body": "Problem fixed.",
+            },
+        ),
     ]
 
-    state["git_publish"] = {"pull_request_url": pull_request_url}
+    state["git_publish"] = {
+        "pull_request_url": pull_request_url,
+        "pull_request_number": "12",
+    }
     with patch(
         "app.github_integration._run_git",
         return_value=state["git_ticket_branch"],
     ), patch(
-        "app.github_integration._run",
+        "app.github_integration._github_api_request",
         side_effect=[
-            json.dumps({"state": "OPEN", "mergedAt": None, "url": pull_request_url}),
-            "",
+            {"state": "open", "merged": False, "html_url": pull_request_url},
+            {"merged": True, "sha": "a" * 40, "message": "Pull Request successfully merged"},
         ],
-    ) as run:
+    ) as request:
         merged = run_github_action("merge", state)
 
     assert merged["url"] == pull_request_url
-    assert run.call_args_list[1].args[0] == [
-        "gh",
-        "pr",
-        "merge",
-        pull_request_url,
-        "--merge",
+    assert request.call_args_list == [
+        call("GET", "/repos/example/app/pulls/12"),
+        call(
+            "PUT",
+            "/repos/example/app/pulls/12/merge",
+            json_body={"merge_method": "merge"},
+        ),
     ]
