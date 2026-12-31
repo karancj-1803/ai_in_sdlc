@@ -11,16 +11,18 @@ export default function App() {
   const [query, setQuery] = useState('')
 
   // DUM-32 starts
+  // DUM-32 starts
   function addTask(title, dueDate) {
     if (title.trim().length > 0) {
       setTasks([...tasks, {
         id: Date.now(),
         title: title.trim(),
-        deadline: dueDate || null, 
+        dueDate: dueDate || null,
         completed: false,
       }])
     }
   }
+  // DUM-32 ends
   // DUM-32 ends
 
   function toggleTask(id) {
