@@ -151,13 +151,6 @@ def prepare_git_repository(
             "The local repository has uncommitted or untracked files. Clean it before starting a Git-enabled run; no files were changed."
         )
 
-    try:
-        _run(["gh", "auth", "status", "--hostname", "github.com"])
-    except GitHubIntegrationError as exc:
-        raise GitHubIntegrationError(
-            "GITHUB_TOKEN is invalid or GitHub CLI authentication failed. Check the token and its repository permissions."
-        ) from exc
-
     safe_run_id = _safe_component(run_id, "run")
     base_ref = f"refs/ai-sdlc/runs/{safe_run_id}/base"
     _run_git(

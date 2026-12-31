@@ -61,7 +61,7 @@ def test_git_repository_refuses_to_run_without_a_pat(tmp_path: Path):
     run_git.assert_not_called()
 
 
-def test_git_repository_normalizes_a_subdirectory_to_the_repository_root(tmp_path: Path):
+def test_git_repository_setup_does_not_require_github_cli(tmp_path: Path):
     repository = tmp_path / "checkout"
     application = repository / "react-bug-demo"
     application.mkdir(parents=True)
@@ -82,7 +82,7 @@ def test_git_repository_normalizes_a_subdirectory_to_the_repository_root(tmp_pat
             "",
             sha,
         ],
-    ) as run_git, patch("app.github_integration._run", return_value=""):
+    ) as run_git, patch("app.github_integration._run") as run_command:
         result = prepare_git_repository(
             repository_path=application,
             repository_url="https://github.com/example/app.git",
@@ -92,6 +92,7 @@ def test_git_repository_normalizes_a_subdirectory_to_the_repository_root(tmp_pat
 
     assert result["repository_path"] == str(repository.resolve())
     assert result["workspace_path"] == str(repository.resolve())
+    run_command.assert_not_called()
     assert run_git.call_args_list[0] == call(
         application.resolve(),
         "rev-parse",
