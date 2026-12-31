@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app import env_config as cfg
+from app.core import env_config as cfg
 from app.agents.stp_execution_agent.agent.config import Settings
 
 

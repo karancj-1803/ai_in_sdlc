@@ -2,9 +2,10 @@ import os
 import unittest
 from unittest.mock import Mock, patch
 
-from app.agents import code_development, jira_analysis
+from app.agents.code_development import agent as code_development
+from app.agents.jira_analysis import agent as jira_analysis
 from app.agents.stp_execution_agent.agent.llm import Completion, LLMClient
-from app.agents.llm_retry import call_with_retry, is_transient_llm_error
+from app.llm.retry import call_with_retry, is_transient_llm_error
 
 BUSY = RuntimeError("503 UNAVAILABLE. This model is currently experiencing high demand.")
 ENV = {"LLM_MAX_RETRIES": "3", "LLM_RETRY_BACKOFF_SECONDS": "1", "LLM_FALLBACK_MODEL": ""}
@@ -20,7 +21,7 @@ class TransientClassificationTests(unittest.TestCase):
             self.assertFalse(is_transient_llm_error(RuntimeError(text)), text)
 
 
-@patch("app.agents.llm_retry.time.sleep")
+@patch("app.llm.retry.time.sleep")
 class CallWithRetryTests(unittest.TestCase):
     @patch.dict(os.environ, ENV)
     def test_recovers_after_busy_responses(self, sleep):
@@ -51,7 +52,7 @@ class CallWithRetryTests(unittest.TestCase):
         sleep.assert_not_called()
 
 
-@patch("app.agents.llm_retry.time.sleep")
+@patch("app.llm.retry.time.sleep")
 class AgentWiringTests(unittest.TestCase):
     @patch.dict(os.environ, ENV)
     def test_jira_analysis_retries_a_busy_model(self, sleep):
@@ -84,7 +85,7 @@ class AgentWiringTests(unittest.TestCase):
 
 
 class AgentSpecificSettingsTests(unittest.TestCase):
-    @patch("app.agents.llm_retry.time.sleep")
+    @patch("app.llm.retry.time.sleep")
     @patch.dict(os.environ, {"LLM_MAX_RETRIES": "5", "STP_LLM_MAX_RETRIES": "1", "LLM_FALLBACK_MODEL": "global-backup",
                              "STP_FALLBACK_MODEL": "stp-backup", "LLM_RETRY_BACKOFF_SECONDS": "1"})
     def test_agent_settings_win_over_global_ones(self, sleep):
@@ -92,7 +93,7 @@ class AgentSpecificSettingsTests(unittest.TestCase):
         self.assertEqual(call_with_retry(call, "t", prefix="STP_LLM_", fallback_env="STP_FALLBACK_MODEL"), "ok")
         self.assertEqual([c.args[0] for c in call.call_args_list], [None, None, "stp-backup"])
 
-    @patch("app.agents.llm_retry.time.sleep")
+    @patch("app.llm.retry.time.sleep")
     @patch.dict(os.environ, {"LLM_MAX_RETRIES": "2", "LLM_FALLBACK_MODEL": "", "STP_FALLBACK_MODEL": ""}, clear=False)
     def test_global_settings_apply_when_agent_has_none(self, sleep):
         os.environ.pop("STP_LLM_MAX_RETRIES", None)
@@ -115,7 +116,7 @@ class _FakeClient(LLMClient):
         return Completion(text=reply, input_tokens=1, output_tokens=1, total_tokens=2)
 
 
-@patch("app.agents.llm_retry.time.sleep")
+@patch("app.llm.retry.time.sleep")
 class StpExecutionClientTests(unittest.TestCase):
     @patch.dict(os.environ, {"LLM_MAX_RETRIES": "3", "LLM_RETRY_BACKOFF_SECONDS": "1", "LLM_FALLBACK_MODEL": ""})
     def test_busy_model_is_retried(self, sleep):

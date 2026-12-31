@@ -1,2 +1,0 @@
-[console_scripts]
-asp-review = code_review_agent.cli:main

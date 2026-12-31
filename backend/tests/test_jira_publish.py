@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import requests
 
-from app.jira_publish import JiraPublishError, publish_closure
+from app.services.jira_publish import JiraPublishError, publish_closure
 
 ENV = {"JIRA_DOMAIN": "https://jira.test", "JIRA_EMAIL": "dev@jira.test", "JIRA_TOKEN": "secret-token",
        "JIRA_AUTH_MODE": "basic"}

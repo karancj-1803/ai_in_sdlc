@@ -7,7 +7,8 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app import main
-from app.settings_store import SettingsStore, SettingsValidationError
+from api_patch import patch_api
+from app.core.settings_store import SettingsStore, SettingsValidationError
 
 
 class SettingsStoreTests(unittest.TestCase):
@@ -160,7 +161,7 @@ class SettingsStoreTests(unittest.TestCase):
     def test_settings_api_redacts_secrets_and_rejects_invalid_values(self):
         with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
             store = SettingsStore(Path(temp_dir) / ".env")
-            with patch.object(main, "settings_store", store):
+            with patch_api("settings_store", store):
                 client = TestClient(main.app)
                 response = client.put(
                     "/api/v1/settings",

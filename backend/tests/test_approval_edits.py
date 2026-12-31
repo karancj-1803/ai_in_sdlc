@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app.approval_edits import (
+from app.services.approval_edits import (
     ApprovalEditError,
     apply_code_analysis_guidance,
     apply_code_development_edits,
@@ -42,7 +42,7 @@ class TestCaseTests(unittest.TestCase):
                 build_user_test_case(raw, [])
 
     def test_workbook_is_rebuilt_with_the_new_case(self):
-        from app.agents import stp_preparation as stp
+        from app.agents.stp_preparation import agent as stp
         calls = {}
 
         def fake_generate(requirement, output_path=None, data=None, **_):

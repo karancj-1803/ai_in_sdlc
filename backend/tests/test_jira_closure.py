@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from app.agents.jira_closure import run_jira_closure
+from app.agents.jira_closure.agent import run_jira_closure
 
 REPLY = '{"problem":"P","root_cause":"R","fix":"F"}'
 
@@ -48,7 +48,7 @@ class JiraClosureDraftTests(unittest.TestCase):
         self.assertEqual((status["outcome"], status["target_status"], status["posted"]), ("fixed", "Fixed", False))
         self.assertEqual(
             status["comment"],
-            "Problem: P\nRoot cause: R\nFix: F (orders/Calc.asp)\nTested: 3 of 3 passed\nResult: Fixed",
+            "Problem: P\nRoot cause: R\nFix: F\nTested: 3 of 3 passed\nResult: Fixed",
         )
         self.assertEqual(status["current_status"], "In Progress")
         self.assertEqual(out["pending_approval"], "jira_closure")
@@ -95,21 +95,37 @@ class JiraClosureDraftTests(unittest.TestCase):
     def test_long_multiline_text_is_one_short_line(self):
         status = draft(llm=FakeLLM(json.dumps({"problem": "word\n" * 100, "root_cause": "R", "fix": "F"})))
         self.assertNotIn("\n", status["problem"])
-        self.assertLessEqual(len(status["problem"]), 160)
+        self.assertLessEqual(len(status["problem"]), 120)
+
+    def test_the_comment_stays_short_after_reworks(self):
+        long = "word " * 100
+        patch_data = {"patch_applied": True, "patch": {"summary": long}}
+        state = fixed_state(code_patch={**patch_data, "earlier_patches": [patch_data, patch_data]})
+        status = draft(state, llm=FakeLLM(json.dumps({"problem": long, "root_cause": long, "fix": long})))
+        for key in ("problem", "root_cause", "fix"):
+            self.assertLessEqual(len(status[key]), 120)
 
     def test_model_failure_falls_back_to_report_text(self):
         for llm in (FakeLLM(RuntimeError("down")), FakeLLM("not json")):
             status = draft(llm=llm)
             self.assertEqual(status["problem"], "List value overflows for large numbers")
-            self.assertEqual(status["fix"], "Replaced CInt with CLng (orders/Calc.asp)")
+            self.assertEqual(status["fix"], "Replaced CInt with CLng")
+
+    def test_the_model_is_told_to_leave_file_names_out(self):
+        llm = FakeLLM()
+        llm.invoke = lambda prompt: (setattr(llm, "prompt", prompt), SimpleNamespace(content=REPLY))[1]
+
+        draft(llm=llm)
+
+        self.assertIn("Never mention file names or file paths", llm.prompt)
 
     def test_missing_model_configuration_still_drafts(self):
-        with patch("app.agents.jira_closure.build_chat_model", side_effect=RuntimeError("no key")):
+        with patch("app.agents.jira_closure.agent.build_chat_model", side_effect=RuntimeError("no key")):
             status = run_jira_closure(fixed_state())["jira_closure_status"]
         self.assertEqual(status["root_cause"], "CInt overflows above 32767")
 
     def test_node_wrapper_counts_the_model_call(self):
-        from app.graph.workflow import wrap_agent_node
+        from app.workflow.pipeline import wrap_agent_node
 
         def node(state):
             return {"jira_closure_status": {}, "llm_usage": {"input_tokens": 5, "output_tokens": 2, "total_tokens": 7,

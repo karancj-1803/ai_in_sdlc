@@ -11,12 +11,13 @@ from urllib.request import Request, urlopen
 from playwright.sync_api import TimeoutError as PWTimeout
 from playwright.sync_api import expect, sync_playwright
 
-from app.agents.stp_placeholders import (  # noqa: F401  (re-exported for callers and tests)
+from app.agents.stp_preparation.placeholders import (  # noqa: F401  (re-exported for callers and tests)
     date_placeholder,
     expand_dates,
     has_secret_placeholder,
 )
 
+from app.runs.events import publish_progress
 from .llm import LLMProviderUnavailable
 from .models import StepResult, TestResult
 from .planner import weak_style_assertion
@@ -164,7 +165,9 @@ class TestExecutor:
             page = context.new_page()
             self._dialogs = []
             page.on("dialog", self._on_dialog)
+            publish_progress("STP Execution Agent", f"{tc.id} started ({len(tc.steps)} step(s)).")
             result = self._run_testcase(page, tc)
+            publish_progress("STP Execution Agent", f"{tc.id} finished: {result.status}.")
             context.close()
             results.append(result)
             if on_result:
@@ -266,6 +269,7 @@ class TestExecutor:
         attempts_allowed = self.cfg.max_retries + 1
 
         logger.info("%s step %d started | %s", tc.id, index, step.description)
+        publish_progress("STP Execution Agent", f"{tc.id} step {index}: {str(step.description)[:120]}")
         attempt = 0
         while attempt < attempts_allowed:
             attempt += 1
@@ -402,6 +406,7 @@ class TestExecutor:
             tc.id, index, sr.status, sr.attempts, sr.duration_sec,
             os.path.basename(sr.screenshot) if sr.screenshot else "unavailable",
         )
+        publish_progress("STP Execution Agent", f"{tc.id} step {index} {sr.status}.")
         return sr
 
     def _run_actions(self, page, actions, snapshot, tc, step_index, result):

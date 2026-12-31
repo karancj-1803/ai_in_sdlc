@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { AlertTriangle } from 'lucide-react';
+import Modal from './Modal';
 
 // Confirms an action that throws away the run on screen. Focus starts on the safe
 // choice (Keep run) and Esc cancels, so a stray Enter or keypress never destroys work.
@@ -24,13 +25,13 @@ const ConfirmDialog = ({
   }, [isSubmitting, onCancel]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
+    <Modal>
       <div
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="confirm-title"
         aria-describedby="confirm-message"
-        className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-overlay"
+        className="modal-panel w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-overlay"
       >
         <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-full bg-warn-soft text-warn">
           <AlertTriangle size={20} aria-hidden="true" />
@@ -59,7 +60,7 @@ const ConfirmDialog = ({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 };
 

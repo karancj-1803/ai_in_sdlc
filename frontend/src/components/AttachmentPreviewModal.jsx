@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import Modal from './Modal';
 import { ExternalLink, FileQuestion, Loader2, X } from 'lucide-react';
 import { Pill } from './PanelKit';
 
@@ -329,9 +329,9 @@ export default function AttachmentPreviewModal({ attachment, onClose }) {
     onClose();
   };
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+  return (
+    <Modal
+      className="items-center justify-center bg-black/60 p-4"
       onKeyDown={handleKeyDown}
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
     >
@@ -339,7 +339,7 @@ export default function AttachmentPreviewModal({ attachment, onClose }) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="attachment-title"
-        className={`flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-overlay ${kind === 'spreadsheet' ? 'max-w-6xl' : 'max-w-4xl'}`}
+        className={`modal-panel flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-overlay ${kind === 'spreadsheet' ? 'max-w-6xl' : 'max-w-4xl'}`}
       >
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div className="min-w-0">
@@ -375,7 +375,6 @@ export default function AttachmentPreviewModal({ attachment, onClose }) {
           <Content kind={kind} url={fileUrl} filename={filename} sheetDataUrl={sheetDataUrl} documentDataUrl={documentDataUrl} onSheetLoaded={setSheetBytes} />
         </div>
       </div>
-    </div>,
-    document.body
+    </Modal>
   );
 }

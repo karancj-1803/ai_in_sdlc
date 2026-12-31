@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Tuple
 
 from .indexer import CODE_KEYWORDS
 from .repo_tools import RepoTools
-from app.env_config import env_int
+from app.core.env_config import env_int
 
 NODE_TIMEOUT_SECONDS = env_int("NODE_TIMEOUT_SECONDS", 10, 1)
 MAX_WARNED_CALLS = 10

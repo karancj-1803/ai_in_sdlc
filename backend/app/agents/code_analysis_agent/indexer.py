@@ -34,8 +34,8 @@ from dotenv import load_dotenv
 from .analysis_model import extract_analysis_symbols
 from .language_registry import SKIP_DIRS, TEXT_EXTENSIONS, detect_language
 from .treesitter_functions import find_functions
-from app.env_config import env_int
-from app.utils import log_agent_message
+from app.core.env_config import env_int
+from app.core.terminal_logging import log_agent_message
 
 load_dotenv()
 

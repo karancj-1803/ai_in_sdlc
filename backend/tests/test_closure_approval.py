@@ -4,8 +4,10 @@ from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
 from langgraph.types import Command
-from app import main
-from app.jira_publish import JiraPublishError
+from app.api import schemas
+from app.api.routes import approvals
+from api_patch import patch_api
+from app.services.jira_publish import JiraPublishError
 
 COMMENT = "Problem: P\nResult: Fixed"
 
@@ -26,7 +28,7 @@ def waiting_run(paused=True):
 def request(**overrides):
     values = {"ticket_id": "T-1", "thread_id": "abcdef12-3456", "decision": "approved", "approval_text": "finished"}
     values.update(overrides)
-    return main.ApproveWorkflowRequest(**values)
+    return schemas.ApproveWorkflowRequest(**values)
 
 
 class ClosureApprovalTests(unittest.TestCase):
@@ -65,65 +67,73 @@ class ClosureApprovalTests(unittest.TestCase):
     def test_approval_publishes_and_records_it(self):
         graph = waiting_run()
         published = {"comment": COMMENT, "status": "Fixed"}
-        with patch.object(main, "graph", graph), \
-                patch.object(main, "_run_workflow_worker", return_value={}) as run_worker, \
-                patch.object(main, "publish_closure", return_value=published) as publish:
-            main.approve_workflow(request(jira_closure_notes="Check the export page too\n\n- Restart needed"))
+        with patch_api("graph", graph), \
+                patch_api("_run_workflow_worker", return_value={}) as run_worker, \
+                patch_api("publish_closure", return_value=published) as publish:
+            approvals.approve_workflow(request(jira_closure_comment="  Problem: edited\r\nResult: Fixed  "))
 
         ticket, comment, run_ref, target = publish.call_args.args
         self.assertEqual((ticket, run_ref, target), ("T-1", "abcdef12", "Fixed"))
-        self.assertEqual(comment, COMMENT + "\nDeveloper notes:\n- Check the export page too\n- Restart needed")
+        self.assertEqual(comment, "Problem: edited\nResult: Fixed")
         update = run_worker.call_args.kwargs["update"]
         status = update["jira_closure_status"]
         self.assertEqual((status["posted"], status["new_status"]), (True, "Fixed"))
         self.assertEqual(status["comment_posted"], published["comment"])
         self.assertEqual(update["step_outputs"]["jira_closure"], status)
 
+    def test_an_unedited_or_blank_comment_posts_the_draft(self):
+        for edited in (None, "   "):
+            with patch_api("graph", waiting_run()), \
+                    patch_api("_run_workflow_worker", return_value={}), \
+                    patch_api("publish_closure", return_value={"comment": COMMENT, "status": "Fixed"}) as publish:
+                approvals.approve_workflow(request(jira_closure_comment=edited))
+            self.assertEqual(publish.call_args.args[1], COMMENT)
+
     def test_jira_failure_keeps_the_run_paused(self):
         graph = waiting_run()
-        with patch.object(main, "graph", graph), \
-                patch.object(main, "publish_closure", side_effect=JiraPublishError("HTTP 403")):
+        with patch_api("graph", graph), \
+                patch_api("publish_closure", side_effect=JiraPublishError("HTTP 403")):
             with self.assertRaises(HTTPException) as ctx:
-                main.approve_workflow(request())
+                approvals.approve_workflow(request())
         self.assertEqual((ctx.exception.status_code, ctx.exception.detail), (502, "HTTP 403"))
         graph.invoke.assert_not_called()
 
     def test_without_finished_nothing_is_posted(self):
         for text in (None, "looks good"):
             graph = waiting_run()
-            with patch.object(main, "graph", graph), patch.object(main, "publish_closure") as publish:
+            with patch_api("graph", graph), patch_api("publish_closure") as publish:
                 with self.assertRaises(HTTPException) as ctx:
-                    main.approve_workflow(request(approval_text=text))
+                    approvals.approve_workflow(request(approval_text=text))
             self.assertEqual(ctx.exception.status_code, 409)
             publish.assert_not_called()
             graph.invoke.assert_not_called()
 
     def test_finished_or_rejected_run_cannot_be_posted(self):
         graph = waiting_run(paused=False)
-        with patch.object(main, "graph", graph), patch.object(main, "publish_closure") as publish:
+        with patch_api("graph", graph), patch_api("publish_closure") as publish:
             with self.assertRaises(HTTPException) as ctx:
-                main.approve_workflow(request())
+                approvals.approve_workflow(request())
         self.assertEqual(ctx.exception.status_code, 409)
         publish.assert_not_called()
 
     def test_another_ticket_in_the_request_is_refused(self):
         graph = waiting_run()
-        with patch.object(main, "graph", graph), patch.object(main, "publish_closure") as publish:
+        with patch_api("graph", graph), patch_api("publish_closure") as publish:
             with self.assertRaises(HTTPException) as ctx:
-                main.approve_workflow(request(ticket_id="OTHER-9"))
+                approvals.approve_workflow(request(ticket_id="OTHER-9"))
         self.assertEqual(ctx.exception.status_code, 409)
         publish.assert_not_called()
 
     def test_rejection_posts_nothing(self):
         graph = waiting_run()
-        with patch.object(main, "graph", graph), patch.object(main, "publish_closure") as publish:
-            main.approve_workflow(request(decision="rejected"))
+        with patch_api("graph", graph), patch_api("publish_closure") as publish:
+            approvals.approve_workflow(request(decision="rejected"))
         publish.assert_not_called()
 
 
 class ClosureOnTheRealGraphTests(unittest.TestCase):
     def paused_at_closure(self, thread_id):
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
 
         step = {"pending_approval": "jira_ingestion", "approval_next": "jira_closure"}
         closure = {"pending_approval": "jira_closure", "current_step": "jira_closure",
@@ -156,12 +166,12 @@ class ClosureOnTheRealGraphTests(unittest.TestCase):
                 )
                 return result
 
-            with patch.object(main, "graph", graph), \
-                    patch.object(main, "_run_workflow_worker", side_effect=invoke_worker), \
-                    patch.object(main, "publish_closure", return_value=published) as publish:
-                main.approve_workflow(request(thread_id=f"real-{first}", decision=first))
+            with patch_api("graph", graph), \
+                    patch_api("_run_workflow_worker", side_effect=invoke_worker), \
+                    patch_api("publish_closure", return_value=published) as publish:
+                approvals.approve_workflow(request(thread_id=f"real-{first}", decision=first))
                 with self.assertRaises(HTTPException):
-                    main.approve_workflow(request(thread_id=f"real-{first}"))
+                    approvals.approve_workflow(request(thread_id=f"real-{first}"))
             self.assertEqual(publish.call_count, 1 if first == "approved" else 0)
 
 

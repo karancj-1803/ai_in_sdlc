@@ -116,3 +116,7 @@ reports/application-audit/evidence
 artifacts/
 
 .impeccable 
+
+docs/
+
+junks/*

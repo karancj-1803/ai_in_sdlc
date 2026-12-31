@@ -3,7 +3,7 @@ import logging
 import unittest
 from unittest.mock import patch
 
-from app import utils
+from app.core import terminal_logging as utils
 
 
 class TerminalLoggingTests(unittest.TestCase):
@@ -14,7 +14,7 @@ class TerminalLoggingTests(unittest.TestCase):
         terminal = io.StringIO()
 
         try:
-            with patch("app.utils.sys.stdout", terminal):
+            with patch("app.core.terminal_logging.sys.stdout", terminal):
                 utils.configure_terminal_logging()
                 with utils.agent_terminal_context("run-123", "jira_ingestion", "ABC-42"):
                     utils.log_agent_terminal("jira_ingestion", "start", "ABC-42")

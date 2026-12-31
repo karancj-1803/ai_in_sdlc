@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import datetime
-import json
-import os
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
@@ -12,15 +10,15 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
-from app.utils import normalize_llm_usage
-from app.env_config import env_path
+from app.llm.usage import normalize_llm_usage
+from app.core.env_config import env_path
 
 from .agent.config import Settings
 from .conversions import convert_stp_plan, get_application_url
 from .execution import _atomic_json, check_application_reachable, execute_stp_suite, merge_rerun
 
 try:
-    from app.graph.state import AgentState
+    from app.workflow.state import AgentState
 except Exception:
     AgentState = dict
 

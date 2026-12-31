@@ -3,8 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app.agents.code_review import _build_review_input, run_code_review
-from code_review_agent.git_integration import GitFileChange, GitReviewContext
+from app.agents.code_review.agent import _build_review_input, run_code_review
 
 
 class CodeReviewIntegrationTests(unittest.TestCase):

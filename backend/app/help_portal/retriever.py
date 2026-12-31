@@ -6,7 +6,7 @@ from pathlib import Path
 from sentence_transformers import SentenceTransformer
 from qdrant_client import QdrantClient
 
-from app.env_config import env_model_reference, env_path, env_str
+from app.core.env_config import env_model_reference, env_path, env_str
 
 logger = logging.getLogger(__name__)
 

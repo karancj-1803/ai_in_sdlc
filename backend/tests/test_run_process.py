@@ -3,7 +3,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from app import run_process
+from app.runs import process as run_process
 
 
 class ActiveProcess:

@@ -76,7 +76,7 @@ def ticket_for(case: dict) -> dict:
 
 def run_case(case: dict) -> dict:
     from app.agents.code_analysis_agent.code_analysis import run_code_analysis
-    from app.agents.code_development import CodingAgent
+    from app.agents.code_development.agent import CodingAgent
     from app.main import apply_approved_code_patch
 
     pristine = source_repo(case["repo"])

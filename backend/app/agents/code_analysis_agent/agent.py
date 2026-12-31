@@ -16,7 +16,8 @@ from typing import Any, Dict, List, Optional
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from pydantic import ValidationError
 
-from ..llm_retry import call_with_retry
+from app.runs.events import publish_progress
+from app.llm.retry import call_with_retry
 from .llm import LLMConfigError, build_llm, response_text
 from .prompts import (NO_FIX_RULE, SYSTEM_PROMPT, TOOLS, Findings,
                       repository_map, ticket_message)
@@ -25,7 +26,7 @@ from .repo_tools import RepoTools
 from .reviewer import review_findings
 from .style_notes import precedence_notes
 from .verify import check_fixes, merge_fixes, rejected_places
-from app.env_config import env_int
+from app.core.env_config import env_int
 
 log = logging.getLogger("code_analysis_agent")
 
@@ -382,6 +383,18 @@ def _add_usage(usage: dict, response: Any, messages: list) -> None:
     usage["total"] += i + o
 
 
+def describe_tool_call(name: str, args: Dict[str, Any]) -> str:
+    """One run-log line for a tool the model asked for."""
+    if name == "read_file" and args.get("path"):
+        span = f" lines {args['start']}-{args['end']}" if args.get("start") and args.get("end") else ""
+        return f"Reading {args['path']}{span}"
+    if name == "search_index":
+        return f"Searching the code for '{str(args.get('query') or '')[:80]}'"
+    if name == "find_callers":
+        return f"Looking for callers of {args.get('function') or ''}"
+    return f"Running {name}"
+
+
 def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, max_turns: int = 30,
                 max_tokens_total: int = 300_000, propose_fix: bool = True,
                 seed_keywords: Optional[List[str]] = None, reviewer: Any = None) -> Dict[str, Any]:
@@ -438,6 +451,7 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
             told_budget = True
             messages.append(HumanMessage(content=BUDGET_NOTE))
         _trim_history(messages)
+        publish_progress("Code Analysis Agent", f"Asking the model (turn {model_calls + 1}).")
         try:
             response = call_with_retry(lambda _: model.invoke(messages), "CodeAnalysis", use_fallback=False)
         except Exception as exc:  # noqa: BLE001
@@ -488,6 +502,7 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
                             if reviewer_llm is not None:
                                 draft = finalize(findings, index, tools, propose_fix)
                                 if draft["status"] in ("confirmed", "probable"):
+                                    publish_progress("Code Analysis Agent", "An independent reviewer is checking the findings.")
                                     verdict, reply = review_findings(reviewer_llm, text, draft, tools)
                                     review_calls += 1
                                     if reply is not None:
@@ -507,6 +522,7 @@ def investigate(ticket: Dict[str, str], index: RepoIndex, llm: Any = None, *, ma
                 result = BUDGET_NOTE
             else:
                 tool_calls += 1
+                publish_progress("Code Analysis Agent", describe_tool_call(name, args))
                 if name == "search_index":
                     result = _search_hints(index, str(args.get("query") or ""), file_scores, function_scores)
                 elif name == "find_callers":

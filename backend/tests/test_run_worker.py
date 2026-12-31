@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from app.run_worker import _stream_invocation
+from app.runs.worker import _stream_invocation
 
 
 class StreamingWorkerTests(unittest.TestCase):

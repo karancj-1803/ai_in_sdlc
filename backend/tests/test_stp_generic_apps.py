@@ -23,7 +23,9 @@ try:
 except Exception:  # pragma: no cover - environment without Chromium
     HAVE_BROWSER = False
 
-from app.agents import stp_preparation as prep
+from app.agents.stp_preparation import agent as prep
+from app.runs.events import run_event_context
+from app.runs.store import RunStore
 from app.agents.stp_execution_agent.stp_execution import run_stp_execution
 
 FIXTURES = Path(__file__).parent / "fixtures" / "stp_apps"
@@ -71,6 +73,17 @@ class GenericAppTests(unittest.TestCase):
                 result = run_stp_execution({"ticket_id": "GEN-1", "stp_plan": stp_plan})
         self.assertIsNone(result.get("error"), result.get("error"))
         return {t["id"]: t for t in result["stp_execution_report"]["test_results"]}
+
+    def test_each_browser_step_reaches_the_run_log_while_it_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = RunStore(Path(folder) / "runs.sqlite3")
+            with run_event_context(store, "r"):
+                self.run_plan("login.html", plan(case("TC-01", [goto("login.html")])))
+            lines = [entry["message"] for entry in store.get_event_snapshot("r")[1]]
+
+        for expected in ("TC-01 started (1 step(s)).", "TC-01 step 1: Open the app", "TC-01 step 1 PASS.",
+                         "TC-01 finished: PASS."):
+            self.assertIn(f"[STP Execution Agent] {expected}", lines)
 
     # ---- login form
     def test_login_flows(self):

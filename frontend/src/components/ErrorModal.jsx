@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { AlertTriangle, House } from 'lucide-react';
+import Modal from './Modal';
 
 // `detail` is the backend's own message and is shown verbatim: it is what names the
 // problem. With `onDismiss` the run is still valid (the screen was re-synced), so
@@ -24,13 +25,13 @@ const ErrorModal = ({ title, message, detail, onGoHome, onDismiss }) => {
   const primaryCls = 'inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-accent-solid px-4 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
+    <Modal>
       <div
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="error-title"
         aria-describedby="error-message"
-        className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-overlay"
+        className="modal-panel w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-overlay"
       >
         <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-full bg-danger-soft text-danger">
           <AlertTriangle size={20} aria-hidden="true" />
@@ -64,7 +65,7 @@ const ErrorModal = ({ title, message, detail, onGoHome, onDismiss }) => {
           </button>
         )}
       </div>
-    </div>
+    </Modal>
   );
 };
 

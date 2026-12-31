@@ -8,10 +8,13 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from app.graph import workflow
-from app.run_store import RunStore
-from app.run_events import publish_current_run_event, run_event_context
+from app.workflow import pipeline as workflow
+from app.runs.store import RunStore
+from app.runs.events import publish_current_run_event, run_event_context
 from app import main
+from app.api import run_lifecycle
+from app.api.routes import tickets
+from api_patch import patch_api
 
 
 class RunStoreTests(unittest.TestCase):
@@ -88,8 +91,7 @@ class RunStoreTests(unittest.TestCase):
                 )
             )
 
-            with patch.object(main, "run_store", store), patch.object(
-                main, "graph", graph
+            with patch_api("run_store", store), patch_api("graph", graph
             ):
                 response = TestClient(main.app).get(
                     "/api/v1/runs/event-run/events?after_id=0"
@@ -115,8 +117,7 @@ class RunStoreTests(unittest.TestCase):
                 get_state=lambda _config: SimpleNamespace(values={}, next=())
             )
 
-            with patch.object(main, "run_store", store), patch.object(
-                main, "graph", graph
+            with patch_api("run_store", store), patch_api("graph", graph
             ):
                 response = TestClient(main.app).get(
                     "/api/v1/runs/event-run/events",
@@ -125,9 +126,9 @@ class RunStoreTests(unittest.TestCase):
 
             self.assertEqual(response.status_code, 200)
             self.assertNotIn(
-                'event: log\ndata: {"message":"Earlier log"}', response.text
+                'event: log\ndata: {"message":"Earlier log"', response.text
             )
-            self.assertIn('event: log\ndata: {"message":"Latest log"}', response.text)
+            self.assertIn('event: log\ndata: {"message":"Latest log","created_at":', response.text)
 
     def test_saves_run_metadata_and_each_agent_output_separately(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -291,7 +292,7 @@ class RunStoreTests(unittest.TestCase):
                     {"current_step": "jira_ingestion"},
                 )
 
-            with patch.object(main, "run_store", store):
+            with patch_api("run_store", store):
                 client = TestClient(main.app)
                 recent = client.get("/api/v1/runs")
                 all_runs = client.get("/api/v1/runs?all_runs=true")
@@ -334,7 +335,7 @@ class RunStoreTests(unittest.TestCase):
                 is_terminal=True,
             )
 
-            with patch.object(main, "run_store", store):
+            with patch_api("run_store", store):
                 response = TestClient(main.app).get("/api/v1/runs/history")
 
             self.assertEqual(response.status_code, 200)
@@ -365,7 +366,7 @@ class RunStoreTests(unittest.TestCase):
             graph = MagicMock()
             graph.get_state.return_value = SimpleNamespace(values={}, next=())
 
-            with patch.object(main, "run_store", store), patch.object(main, "graph", graph):
+            with patch_api("run_store", store), patch_api("graph", graph):
                 response = TestClient(main.app).get("/api/v1/runs/stored-run")
 
             self.assertEqual(response.status_code, 200)
@@ -395,7 +396,7 @@ class RunStoreTests(unittest.TestCase):
                 next=("jira_analysis",),
             )
 
-            with patch.object(main, "run_store", store), patch.object(main, "graph", graph):
+            with patch_api("run_store", store), patch_api("graph", graph):
                 response = TestClient(main.app).get("/api/v1/runs/active-run")
 
             self.assertEqual(response.status_code, 200)
@@ -410,10 +411,10 @@ class RunStoreTests(unittest.TestCase):
             worker = MagicMock()
             worker.done.is_set.return_value = False
 
-            with patch.object(main, "run_store", store), \
-                 patch.object(main, "get_worker", return_value=worker), \
-                 patch.object(main, "cancel_worker") as cancel, \
-                 patch.object(main, "checkpointer") as checkpointer:
+            with patch_api("run_store", store), \
+                 patch_api("get_worker", return_value=worker), \
+                 patch_api("cancel_worker") as cancel, \
+                 patch_api("checkpointer") as checkpointer:
                 response = TestClient(main.app).delete("/api/v1/runs/delete-run")
 
             self.assertEqual(response.status_code, 200)
@@ -429,7 +430,7 @@ class RunStoreTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             store = RunStore(Path(temp_dir) / "runs.sqlite3")
 
-            with patch.object(main, "run_store", store):
+            with patch_api("run_store", store):
                 response = TestClient(main.app).delete("/api/v1/runs/missing-run")
 
             self.assertEqual(response.status_code, 404)
@@ -450,8 +451,8 @@ class RunStoreTests(unittest.TestCase):
             )
             config = {"configurable": {"thread_id": "run-boundary"}}
 
-            with patch.object(main, "graph", graph), patch.object(main, "run_store", store):
-                paused = main._persist_run_state(config, "run-boundary", "DEMO-9")
+            with patch_api("graph", graph), patch_api("run_store", store):
+                paused = run_lifecycle._persist_run_state(config, "run-boundary", "DEMO-9")
 
             self.assertTrue(paused)
             self.assertEqual(store.get_run("run-boundary")["status"], "paused")
@@ -502,7 +503,7 @@ class RunStoreTests(unittest.TestCase):
                 next=("human_approval",),
             )
 
-            with patch.object(main, "run_store", store), patch.object(main, "graph", graph):
+            with patch_api("run_store", store), patch_api("graph", graph):
                 response = TestClient(main.app).post("/api/v1/runs/waiting-run/pause")
 
             self.assertEqual(response.status_code, 202)
@@ -519,7 +520,7 @@ class RunStoreTests(unittest.TestCase):
                 next=("jira_ingestion",),
             )
 
-            with patch.object(main, "run_store", store), patch.object(main, "graph", graph):
+            with patch_api("run_store", store), patch_api("graph", graph):
                 client = TestClient(main.app)
                 response = client.post("/api/v1/runs/active-run/pause")
                 duplicate_response = client.post("/api/v1/runs/active-run/pause")
@@ -549,10 +550,10 @@ class RunStoreTests(unittest.TestCase):
                 },
                 next=("jira_analysis",),
             )
-            with patch.object(main, "run_store", store), \
-                 patch.object(main, "graph", graph), \
-                 patch.object(main, "get_worker", return_value=worker), \
-                 patch.object(main, "cancel_worker", side_effect=cancel_active_worker) as cancel:
+            with patch_api("run_store", store), \
+                 patch_api("graph", graph), \
+                 patch_api("get_worker", return_value=worker), \
+                 patch_api("cancel_worker", side_effect=cancel_active_worker) as cancel:
                 response = TestClient(main.app).post("/api/v1/runs/active-run/pause")
 
             self.assertEqual(response.status_code, 202)
@@ -584,8 +585,8 @@ class RunStoreTests(unittest.TestCase):
                 error=None,
             )
 
-            with patch.object(main, "run_store", store), patch.object(main, "graph", graph):
-                main._finish_workflow_worker("racing-run", "DEMO-20", worker)
+            with patch_api("run_store", store), patch_api("graph", graph):
+                run_lifecycle._finish_workflow_worker("racing-run", "DEMO-20", worker)
 
             self.assertEqual(store.get_run("racing-run")["status"], "paused")
             self.assertIsNone(worker.error)
@@ -610,7 +611,7 @@ class RunStoreTests(unittest.TestCase):
                 next=("human_approval",),
             )
 
-            with patch.object(main, "run_store", store), patch.object(main, "graph", graph):
+            with patch_api("run_store", store), patch_api("graph", graph):
                 response = TestClient(main.app).post(
                     "/api/v1/runs/paused-run/resume",
                 )
@@ -639,9 +640,9 @@ class RunStoreTests(unittest.TestCase):
                 },
                 next=("jira_analysis",),
             )
-            with patch.object(main, "run_store", store), \
-                 patch.object(main, "graph", graph), \
-                 patch.object(main, "_run_workflow_worker", return_value=object()) as start_worker:
+            with patch_api("run_store", store), \
+                 patch_api("graph", graph), \
+                 patch_api("_run_workflow_worker", return_value=object()) as start_worker:
                 response = TestClient(main.app).post(
                     "/api/v1/runs/paused-agent-run/resume"
                 )
@@ -672,7 +673,7 @@ class RunStoreTests(unittest.TestCase):
                 next=("human_approval",),
             )
 
-            with patch.object(main, "run_store", store), patch.object(main, "graph", graph):
+            with patch_api("run_store", store), patch_api("graph", graph):
                 response = TestClient(main.app).post(
                     "/api/v1/approve",
                     json={
@@ -698,12 +699,12 @@ class RunStoreTests(unittest.TestCase):
         settings.safe_snapshot.return_value = configuration_snapshot
         store.get_config_snapshot.return_value = configuration_snapshot
 
-        with patch.object(main, "graph", graph), \
-             patch.object(main, "run_store", store), \
-             patch.object(main, "settings_store", settings), \
-             patch.object(main, "_run_workflow_worker") as run_worker, \
-             patch.object(main, "reset_ticket_log_file"):
-            result = main.start_workflow_run("DEMO-4")
+        with patch_api("graph", graph), \
+             patch_api("run_store", store), \
+             patch_api("settings_store", settings), \
+             patch_api("_run_workflow_worker") as run_worker, \
+             patch_api("reset_ticket_log_file"):
+            result = tickets.start_workflow_run("DEMO-4")
 
         self.assertEqual(result["ticket_id"], "DEMO-4")
         self.assertEqual(result["run_status"], "running")
@@ -728,9 +729,9 @@ class RunStoreTests(unittest.TestCase):
     def test_post_start_endpoint_returns_run_id_before_worker_finishes(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             store = RunStore(Path(temp_dir) / "runs.sqlite3")
-            with patch.object(main, "run_store", store), \
-                 patch.object(main, "_run_workflow_worker") as run_worker, \
-                 patch.object(main, "reset_ticket_log_file"):
+            with patch_api("run_store", store), \
+                 patch_api("_run_workflow_worker") as run_worker, \
+                 patch_api("reset_ticket_log_file"):
                 response = TestClient(main.app).post("/api/v1/start/DEMO-10")
 
             self.assertEqual(response.status_code, 200)

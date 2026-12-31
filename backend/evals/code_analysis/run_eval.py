@@ -162,7 +162,7 @@ def build_repo(variant: str) -> Path:
 def fetch_ticket(ticket_id: str) -> dict:
     path = LOCAL / f"ticket_{ticket_id}.json"
     if not path.exists():
-        from app.agents import jira_ingestion as ji
+        from app.agents.jira_ingestion import agent as ji
         # Names only: the evaluation does not download attachments.
         ji.get_attachment_details = lambda items, *a, **k: [
             {"filename": i.get("filename"), "file_type": i.get("mimeType")} for i in items or []]
@@ -176,7 +176,7 @@ def jira_analysis(ticket_id: str, ticket: dict, style: str) -> dict:
     suffix = "" if style == "jira" else f"_{style}"
     path = LOCAL / f"analysis_{ticket_id}{suffix}.json"
     if not path.exists():
-        from app.agents.jira_analysis import run_jira_analysis
+        from app.agents.jira_analysis.agent import run_jira_analysis
         with contextlib.redirect_stdout(io.StringIO()):
             result = run_jira_analysis({"ticket_id": ticket_id, "jira_raw_data": ticket})
         if not result.get("analysis_report"):

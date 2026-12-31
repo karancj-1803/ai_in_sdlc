@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from app.agents.code_development import CodingAgent, PatchChange, PatchProposal
+from app.agents.code_development.agent import CodingAgent, PatchChange, PatchProposal
 
 
 class CodeDevelopmentTests(unittest.TestCase):
@@ -47,6 +47,43 @@ class CodeDevelopmentTests(unittest.TestCase):
         self.assertIn("Unsafe command construction", context)
         self.assertIn("Initial upload fix", context)
         self.assertEqual(locations, [{"file": "src/handler.py", "start": 12, "end": 12}])
+
+    def test_rework_targets_a_rule_finding_when_the_model_review_listed_none(self):
+        feedback = {
+            "overallResult": "FAIL",
+            "reviewFindings": [],
+            "standardsAnalysis": {"findings": [
+                {"severity": "HIGH", "title": "Unsafe HTML sink", "file": "src/Form.jsx", "line": 20,
+                 "recommendation": "Render the value as text."},
+                {"severity": "MEDIUM", "title": "Minor", "file": "src/App.jsx", "line": 3},
+            ]},
+        }
+
+        self.assertEqual(self.agent._review_locations(feedback), [{"file": "src/Form.jsx", "start": 20, "end": 20}])
+
+    def test_rework_prompt_shows_current_code_of_the_previous_patch_and_no_stale_hint(self):
+        feedback = {"overallResult": "FAIL", "standardsAnalysis": {"findings": [
+            {"severity": "HIGH", "title": "Unsafe HTML sink", "file": "src/Form.jsx", "line": 20,
+             "recommendation": "Render the value as text."}]}}
+        report = {
+            "review_feedback_for_rework": feedback,
+            "previous_patch_for_rework": {
+                "summary": "Keep the due date",
+                "patched_files": [{"file_path": "src/Form.jsx", "diff": "-OLD_LINE\n+NEW_LINE"}],
+                "patches": [{"file_path": "src/Form.jsx",
+                             "patch": {"changes": [{"old_code": "OLD_LINE", "new_code": "NEW_LINE"}]}}],
+            },
+            "single_problem_file": {"code_fix_suggestion": "STALE_HINT"},
+            "recommended_fix_strategy": "STALE_STRATEGY",
+        }
+
+        context = self.agent._problem_context(report, "src/Form.jsx")
+        hint = self.agent._recommendation(report, [], [], "src/Form.jsx")
+
+        self.assertIn("NEW_LINE", context)
+        self.assertNotIn("OLD_LINE", context)
+        self.assertIn("Render the value as text.", hint)
+        self.assertNotIn("STALE", hint)
 
     def test_load_file_rejects_path_outside_repository(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -221,7 +258,7 @@ class CodeDevelopmentTests(unittest.TestCase):
         self.assertTrue(agent.validate_structure(Path("a.xml"), xml, "<a><b></a>\n")["warnings"])
 
     def _need_oxc(self):
-        from app.agents import code_checks
+        from app.agents.code_development import code_checks
         if not (code_checks.TOOLS_DIR / "node_modules" / "rolldown").is_dir():
             self.skipTest("backend/tools is not installed (run npm install there)")
 
@@ -236,7 +273,7 @@ class CodeDevelopmentTests(unittest.TestCase):
 
     def test_tsx_generics_enums_and_jsx_in_js_files_parse(self):
         self._need_oxc()
-        from app.agents.code_checks import syntax_status
+        from app.agents.code_development.code_checks import syntax_status
         self.assertEqual(syntax_status(Path("a.tsx"), "const a = <T,>(x: T) => <div>{x}</div>\nenum E { A }\n"), "ok")
         self.assertEqual(syntax_status(Path("a.js"), "import x from 'y'\nexport const z = <b/>\n"), "ok")
         self.assertNotIn(syntax_status(Path("a.ts"), "const x: number = ;"), ("ok", "not checked"))
@@ -274,13 +311,13 @@ class CodeDevelopmentTests(unittest.TestCase):
         self.assertEqual(agent.validate_structure(Path("q.sql"), odd, odd + "x\n")["warnings"].count("no longer parses"), 0)
 
     def test_sql_without_sqlglot_and_plsql_files_are_not_judged(self):
-        from app.agents import code_checks
+        from app.agents.code_development import code_checks
         with patch.dict("sys.modules", {"sqlglot": None}):
             self.assertEqual(code_checks.syntax_status(Path("q.sql"), "SELECT ("), "not checked")
         self.assertEqual(code_checks.syntax_status(Path("p.pkb"), "CREATE PACKAGE BODY p AS BEGIN NULL; END;"), "not checked")
 
     def test_without_the_tools_package_jsx_and_css_are_not_judged_and_nothing_crashes(self):
-        from app.agents import code_checks
+        from app.agents.code_development import code_checks
         with patch.object(code_checks, "TOOLS_DIR", Path("does-not-exist")):
             for name in ("a.jsx", "a.tsx", "a.css", "a.scss", "a.less"):
                 self.assertEqual(code_checks.syntax_status(Path(name), "<div>"), "not checked", name)
