@@ -5,6 +5,7 @@ from langgraph.errors import GraphInterrupt
 from time import perf_counter
 from datetime import datetime, timezone
 from pathlib import Path
+import os
 import shutil
 
 from app.workflow.state import AgentState
@@ -12,6 +13,11 @@ from app.runs.events import publish_current_run_event, run_event_context
 from app.runs.store import RunStore
 from app.core.terminal_logging import agent_terminal_context, log_agent_file, log_agent_terminal
 from app.llm.usage import merge_llm_usage, normalize_llm_usage
+from app.github_integration import (
+    GitHubIntegrationError,
+    create_ticket_branch,
+    prepare_git_repository,
+)
 
 MAX_REWORK_ATTEMPTS = 3
 
@@ -87,6 +93,97 @@ from app.agents.code_review.agent import run_code_review
 from app.agents.stp_preparation.agent import run_stp_preparation
 from app.agents.stp_execution_agent.stp_execution import run_stp_execution
 from app.agents.jira_closure.agent import run_jira_closure
+
+
+def prepare_git_repository_node(state: AgentState) -> dict:
+    if not state.get("git_integration_enabled"):
+        raise ValueError("Git repository preparation was requested while GitHub integration is disabled.")
+
+    try:
+        repository_path = os.getenv("BASE_ROOT_DIRECTORY", "").strip()
+        workspace = prepare_git_repository(
+            repository_path=repository_path,
+            repository_url=os.getenv("GITHUB_REPO_URL", ""),
+            base_branch=os.getenv("GITHUB_BASE_BRANCH", "master"),
+            run_id=str(state.get("workflow_run_id") or ""),
+        )
+        target_directory_value = os.getenv("GITHUB_TARGET_DIRECTORY", "react-bug-demo").strip()
+        if not target_directory_value:
+            raise ValueError("GITHUB_TARGET_DIRECTORY must identify the application subdirectory.")
+
+        repository_root = Path(workspace["workspace_path"]).resolve()
+        target_root = (repository_root / target_directory_value).resolve()
+        try:
+            target_root.relative_to(repository_root)
+        except ValueError as exc:
+            raise ValueError("GITHUB_TARGET_DIRECTORY must stay inside the configured repository.") from exc
+        if target_root == repository_root:
+            raise ValueError("GITHUB_TARGET_DIRECTORY must identify a subdirectory, not the repository root.")
+        if not target_root.is_dir():
+            raise ValueError(f"GitHub target directory does not exist: {target_root}")
+    except (GitHubIntegrationError, OSError, ValueError) as exc:
+        message = f"Git repository setup failed: {exc}"
+        return {
+            "git_repository_ready": False,
+            "git_setup_error": str(exc),
+            "error": message,
+            "current_step": "code_analysis",
+            "logs": [f"[GitHub] {message}"],
+        }
+
+    return {
+        "repo_root": str(target_root),
+        "repository_root": str(target_root),
+        "git_repository_path": workspace["repository_path"],
+        "git_workspace_path": workspace["workspace_path"],
+        "git_repository_url": workspace["repository_url"],
+        "git_base_branch": workspace["base_branch"],
+        "git_base_sha": workspace["base_sha"],
+        "git_repository_ready": True,
+        "git_setup_error": None,
+        "logs": [
+            f"[GitHub] Updated the local {workspace['base_branch']} branch to {workspace['base_sha'][:12]}."
+        ],
+        "current_step": "code_analysis",
+        "error": None,
+    }
+
+
+def create_ticket_branch_node(state: AgentState) -> dict:
+    if not state.get("git_integration_enabled"):
+        raise ValueError("Ticket branch creation was requested while GitHub integration is disabled.")
+    try:
+        if not state.get("git_repository_ready"):
+            raise ValueError("The Git repository was not prepared before ticket branch creation.")
+        repository_path = str(state.get("git_workspace_path") or "")
+        base_branch = str(state.get("git_base_branch") or "")
+        base_sha = str(state.get("git_base_sha") or "")
+        if not repository_path or not base_branch or not base_sha:
+            raise ValueError("The prepared repository path, base branch, and base commit are required.")
+        branch = create_ticket_branch(
+            repository_path=repository_path,
+            ticket_id=str(state.get("ticket_id") or "UNKNOWN"),
+            run_id=str(state.get("workflow_run_id") or ""),
+            branch_prefix=os.getenv("GITHUB_BRANCH_PREFIX", "ai-sdlc"),
+            base_branch=base_branch,
+            expected_base_sha=base_sha,
+        )
+    except (GitHubIntegrationError, OSError, ValueError) as exc:
+        message = f"Ticket branch creation failed: {exc}"
+        return {
+            "git_setup_error": str(exc),
+            "error": message,
+            "current_step": "code_development",
+            "logs": [f"[GitHub] {message}"],
+        }
+
+    return {
+        "git_ticket_branch": branch,
+        "git_setup_error": None,
+        "logs": [f"[GitHub] Created and checked out ticket branch {branch}."],
+        "current_step": "code_development",
+        "error": None,
+    }
 
 
 def _human_approval_decision(result):

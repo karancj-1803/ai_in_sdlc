@@ -27,7 +27,7 @@ import useIsStepperLayout from './hooks/useIsStepperLayout';
 import useSavedRuns from './hooks/useSavedRuns';
 import { INITIAL_NODES } from './workflow/nodes';
 import { INITIAL_EDGES, getRouteAwareEdges } from './workflow/edges';
-import { NODE_STATUS_WORDS, pickNextNode, getCurrentStepNodeId, getWorkflowNodeStatus, isBackendRunActive } from './workflow/status';
+import { NODE_STATUS_WORDS, pickNextNode, getCurrentStepNodeId, getWorkflowNodeStatus, isBackendRunActive, visibleWorkflowNodeId } from './workflow/status';
 
 const edgeTypes = { flow: FlowEdge };
 
@@ -736,7 +736,9 @@ export default function App() {
     if (!ticketId || !nodeId) return;
 
     const isRework = modifiedData?.decision === 'rework';
-    const nextNodeId = isRework ? 'code_development' : (graphState?.approval_next || pickNextNode(graphState));
+    const nextNodeId = visibleWorkflowNodeId(
+      isRework ? 'code_development' : (graphState?.approval_next || pickNextNode(graphState))
+    );
     const confirmationText = modifiedData?.confirmation || null;
     const jiraIngestionEdits = modifiedData?.jira_ingestion_edits || null;
     const jiraAnalysisEdits = modifiedData?.jira_analysis_edits || null;
@@ -1017,7 +1019,7 @@ export default function App() {
   const awaitingNode = INITIAL_NODES.find((n) => n.id === graphState?.pending_approval) || null;
   const failedNode = graphState ? INITIAL_NODES.find((n) => getWorkflowNodeStatus(n.id, graphState) === 'FAILED') || null : null;
   // What approving will run next, so the reviewer can see the consequence before deciding.
-  const nextStepId = graphState?.approval_next || pickNextNode(graphState);
+  const nextStepId = visibleWorkflowNodeId(graphState?.approval_next || pickNextNode(graphState));
   const nextStepLabel = INITIAL_NODES.find((n) => n.id === nextStepId)?.data.label?.replace(/ Agent$/, '') || null;
 
   // Render the workflow canvas

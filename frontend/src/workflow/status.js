@@ -20,23 +20,33 @@ export const INCOMPLETE_RUN_STATUSES = new Set([
   'failed'
 ]);
 
+const INTERNAL_STEP_NODES = {
+  prepare_git_repository: 'code_analysis',
+  create_ticket_branch: 'code_development'
+};
+
+export const visibleWorkflowNodeId = (stepId) => INTERNAL_STEP_NODES[stepId] || stepId;
+
 export const pickNextNode = (state) => {
   const done = new Set(state?.completed_steps || []);
   const skipCode = state?.needs_code_change === false;
-  return (state?.next_nodes || []).find((id) => (
-    !done.has(id) && !(skipCode && (id === 'code_development' || id === 'code_review'))
-  )) || null;
+  return (state?.next_nodes || [])
+    .map(visibleWorkflowNodeId)
+    .find((id) => (
+      !done.has(id) && !(skipCode && (id === 'code_development' || id === 'code_review'))
+    )) || null;
 };
 
-export const getCurrentStepNodeId = (state) => (
-  INITIAL_NODES.some((node) => node.id === state?.current_step)
-    ? state.current_step
+export const getCurrentStepNodeId = (state) => {
+  const currentStep = visibleWorkflowNodeId(state?.current_step);
+  return INITIAL_NODES.some((node) => node.id === currentStep)
+    ? currentStep
     : null
-);
+};
 
 export const getWorkflowNodeStatus = (nodeId, state = {}) => {
   const completed = new Set(state?.completed_steps || []);
-  const currentStep = state?.current_step;
+  const currentStep = visibleWorkflowNodeId(state?.current_step);
   const pendingApproval = state?.pending_approval;
   const issueScope = state?.issue_scope ?? null;
   const needsCodeChange = state?.needs_code_change;

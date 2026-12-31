@@ -1,6 +1,7 @@
 """Starting workflow workers, persisting their state and shaping run responses."""
 
 from datetime import datetime, timezone
+import threading
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -10,6 +11,8 @@ from app.api.context import RUN_DATABASE_PATH, WORKFLOW_ORDER, graph, run_store
 from app.core.settings_store import settings_store
 from app.core.terminal_logging import reset_ticket_log_file
 from app.runs.process import WorkflowWorker, start_worker
+
+_GIT_WORKFLOW_START_LOCK = threading.Lock()
 
 
 def _finalize_run_if_terminal(result, config):
@@ -217,18 +220,45 @@ def _run_workflow_worker(
 
 
 def _create_workflow_run(ticket_id: str):
-    reset_ticket_log_file(ticket_id)
-    state = {
-        "ticket_id": ticket_id,
-        "run_started_at": datetime.now(timezone.utc).isoformat(),
-        "current_step": "jira_ingestion",
-        "completed_steps": [],
-        "next_nodes": ["jira_ingestion"],
-    }
-    thread_id = str(uuid4())
-    run_store.save_run(thread_id, ticket_id, state)
-    run_store.save_config_snapshot(thread_id, settings_store.safe_snapshot())
-    return thread_id, state
+    with _GIT_WORKFLOW_START_LOCK:
+        configuration_snapshot = settings_store.safe_snapshot()
+        configured_git = (
+            configuration_snapshot.get("values", {}).get("GITHUB_INTEGRATION_ENABLED")
+            == "true"
+        )
+        active_runs = run_store.list_incomplete_runs(limit=None)
+        active_git_runs = []
+        for run in active_runs:
+            saved_snapshot = run_store.get_config_snapshot(run["run_id"]) or {}
+            saved_values = saved_snapshot.get("values") or {}
+            if saved_values.get("GITHUB_INTEGRATION_ENABLED") == "true":
+                active_git_runs.append(run)
+
+        if configured_git and active_runs:
+            raise HTTPException(
+                status_code=409,
+                detail="A Git-enabled workflow needs exclusive use of the local repository. Finish or reject existing runs first.",
+            )
+        if not configured_git and active_git_runs:
+            raise HTTPException(
+                status_code=409,
+                detail="A Git-enabled workflow is using the local repository. Wait until it finishes before starting another run.",
+            )
+
+        reset_ticket_log_file(ticket_id)
+        thread_id = str(uuid4())
+        state = {
+            "ticket_id": ticket_id,
+            "workflow_run_id": thread_id,
+            "git_integration_enabled": configured_git,
+            "run_started_at": datetime.now(timezone.utc).isoformat(),
+            "current_step": "jira_ingestion",
+            "completed_steps": [],
+            "next_nodes": ["jira_ingestion"],
+        }
+        run_store.save_run(thread_id, ticket_id, state)
+        run_store.save_config_snapshot(thread_id, configuration_snapshot)
+        return thread_id, state
 
 
 def _initialize_workflow_checkpoint(thread_id: str, state: dict) -> None:

@@ -15,6 +15,7 @@ import ElapsedTimer from '../../components/ElapsedTimer';
 import ConfirmDialog from '../../components/ConfirmDialog';
 import RerunDialog from './RerunDialog';
 import { Card, Field, FieldGrid } from '../../components/PanelKit';
+import { visibleWorkflowNodeId } from '../../workflow/status';
 
 const STATUS_CHIP = {
   PAUSED: { label: 'Needs your approval', Icon: PauseCircle, cls: 'bg-accent-soft text-accent' },
@@ -144,7 +145,22 @@ const EarlierOutputs = ({ nodeId, entries }) => {
   );
 };
 
-const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveStep, onRerunStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, nextStepLabel, isSubmitting }) => {
+const NodeInspectorSidebar = ({
+  selectedNode,
+  nodeStatus,
+  graphState,
+  onApproveStep,
+  onGitHubAction,
+  isGitActionBusy,
+  gitActionError,
+  onRerunStep,
+  onGoHome,
+  onClose,
+  onUpdateJiraIngestionData,
+  onUpdateJiraAnalysisData,
+  nextStepLabel,
+  isSubmitting
+}) => {
   const isVisible = !!selectedNode;
   const [closureConfirmation, setClosureConfirmation] = useState('');
   // Closing takes two steps: approve the summary (with any notes), then type "finished".
@@ -172,25 +188,26 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
     ? nodeData.label.replace(/ Agent$/, '')
     : 'workflow step';
   const completedSteps = graphState?.completed_steps || [];
+  const currentStepNodeId = visibleWorkflowNodeId(graphState?.current_step);
   const isRerunning = graphState?.rerunning_step === nodeId;
   const storedOutput = graphState?.step_outputs?.[nodeId] || graphState?.[nodeId] || null;
   const isPaused = nodeStatus === 'PAUSED' || graphState?.pending_approval === nodeId;
   const isPausedAtCurrentStep = nodeStatus === 'PAUSED_RUN' || (
     graphState?.run_status === 'paused'
-    && graphState?.current_step === nodeId
+    && currentStepNodeId === nodeId
     && !graphState?.pending_approval
     && !graphState?.pending_retry
   );
   const isPausedStatus = isPaused || isPausedAtCurrentStep;
   const isRetryPending = graphState?.pending_retry === nodeId;
   const isClosureTerminal = nodeId === 'jira_closure' && completedSteps.includes('jira_closure') && graphState?.current_step === 'completed';
-  const isCompleted = (completedSteps.includes(nodeId) && !isPaused && graphState?.current_step !== nodeId) || isClosureTerminal;
+  const isCompleted = (completedSteps.includes(nodeId) && !isPaused && currentStepNodeId !== nodeId) || isClosureTerminal;
   // A step that stops with an error ends the workflow; the error text lives in the state.
-  const stepError = !isCompleted && !isPausedStatus && graphState?.current_step === nodeId
+  const stepError = !isCompleted && !isPausedStatus && currentStepNodeId === nodeId
     && (nodeId !== 'code_development' || !storedOutput)
     ? graphState?.error || null
     : null;
-  const isRunning = graphState?.current_step === nodeId && !isPausedStatus && !stepError;
+  const isRunning = currentStepNodeId === nodeId && !isPausedStatus && !stepError;
   const isUnlocked = (() => {
     if (!graphState) return nodeId === 'jira_ingestion';
     if (nodeId === 'jira_ingestion') return true;
@@ -382,6 +399,21 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
         </div>
 
         <div key={nodeId} className="anim-fade flex-1 space-y-3 overflow-y-auto bg-bg p-3">
+          {nodeId === 'code_development' && graphState?.git_integration_enabled && (
+            <div role="status" className="space-y-1 rounded-xl border border-line bg-surface p-3 text-xs shadow-card">
+              <div className="font-semibold text-fg">Ticket branch</div>
+              {graphState?.git_ticket_branch ? (
+                <>
+                  <div className="text-ok">Created and checked out for this run</div>
+                  <code className="block break-all font-mono text-fg-muted">{graphState.git_ticket_branch}</code>
+                </>
+              ) : graphState?.git_setup_error ? (
+                <div className="whitespace-pre-wrap break-words text-danger">{graphState.git_setup_error}</div>
+              ) : (
+                <div className="text-fg-muted">Preparing the ticket branch before code development.</div>
+              )}
+            </div>
+          )}
           <div>
             {stepError && (
               <div role="alert" className="mb-3 rounded-lg border border-danger/30 bg-danger-soft p-3 text-xs text-danger">

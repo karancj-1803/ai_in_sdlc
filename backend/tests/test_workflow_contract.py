@@ -1,5 +1,7 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from app.workflow.pipeline import (
     build_sdlc_graph,
@@ -220,7 +222,7 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_disabled_git_workspace_node_does_not_call_git_integration(self):
         from unittest.mock import patch
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
 
         with patch.object(workflow, "prepare_git_repository") as prepare:
             with self.assertRaisesRegex(ValueError, "GitHub integration is disabled"):
@@ -231,7 +233,7 @@ class WorkflowContractTests(unittest.TestCase):
     def test_git_repository_setup_failure_is_visible_and_stops_before_code_analysis(self):
         from unittest.mock import patch
         from app.github_integration import GitHubIntegrationError
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
 
         with patch.object(
             workflow,
@@ -248,10 +250,69 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(result["current_step"], "code_analysis")
         self.assertEqual(workflow.route_after_git_repository(result), workflow.END)
 
+    def test_git_repository_setup_targets_only_the_configured_application_directory(self):
+        from unittest.mock import patch
+        from app.workflow import pipeline as workflow
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            repository = Path(temporary_directory)
+            application = repository / "react-bug-demo"
+            application.mkdir()
+            workspace = {
+                "workspace_path": str(repository),
+                "repository_path": str(repository),
+                "repository_url": "https://github.com/example/app",
+                "base_branch": "master",
+                "base_sha": "a" * 40,
+            }
+            with patch.dict("os.environ", {
+                "BASE_ROOT_DIRECTORY": str(repository),
+                "GITHUB_REPO_URL": workspace["repository_url"],
+                "GITHUB_BASE_BRANCH": "master",
+                "GITHUB_TARGET_DIRECTORY": "react-bug-demo",
+            }), patch.object(workflow, "prepare_git_repository", return_value=workspace):
+                result = workflow.prepare_git_repository_node({
+                    "git_integration_enabled": True,
+                    "workflow_run_id": "run-1",
+                })
+
+        self.assertEqual(result["repo_root"], str(application.resolve()))
+        self.assertTrue(result["git_repository_ready"])
+        self.assertEqual(result["git_base_sha"], "a" * 40)
+        self.assertIsNone(result["error"])
+
+    def test_git_repository_setup_rejects_target_directory_escape(self):
+        from unittest.mock import patch
+        from app.workflow import pipeline as workflow
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            repository = Path(temporary_directory)
+            workspace = {
+                "workspace_path": str(repository),
+                "repository_path": str(repository),
+                "repository_url": "https://github.com/example/app",
+                "base_branch": "master",
+                "base_sha": "a" * 40,
+            }
+            with patch.dict("os.environ", {
+                "BASE_ROOT_DIRECTORY": str(repository),
+                "GITHUB_REPO_URL": workspace["repository_url"],
+                "GITHUB_BASE_BRANCH": "master",
+                "GITHUB_TARGET_DIRECTORY": "../outside",
+            }), patch.object(workflow, "prepare_git_repository", return_value=workspace):
+                result = workflow.prepare_git_repository_node({
+                    "git_integration_enabled": True,
+                    "workflow_run_id": "run-1",
+                })
+
+        self.assertFalse(result["git_repository_ready"])
+        self.assertIn("must stay inside", result["error"])
+        self.assertEqual(workflow.route_after_git_repository(result), workflow.END)
+
     def test_ticket_branch_creation_failure_is_visible_and_stops_before_development(self):
         from unittest.mock import patch
         from app.github_integration import GitHubIntegrationError
-        from app.graph import workflow
+        from app.workflow import pipeline as workflow
 
         with patch.object(
             workflow,
@@ -260,15 +321,108 @@ class WorkflowContractTests(unittest.TestCase):
         ):
             result = workflow.create_ticket_branch_node({
                 "git_integration_enabled": True,
+                "git_repository_ready": True,
                 "git_workspace_path": "C:/repo",
                 "git_base_branch": "master",
+                "git_base_sha": "a" * 40,
                 "ticket_id": "T-1",
                 "workflow_run_id": "run-1",
             })
 
         self.assertIn("dirty", result["error"])
-        self.assertEqual(result["current_step"], "code_analysis")
+        self.assertEqual(result["current_step"], "code_development")
         self.assertEqual(workflow.route_after_ticket_branch(result), workflow.END)
+
+    def test_ticket_branch_is_created_after_approved_code_analysis(self):
+        from unittest.mock import patch
+        from app.workflow import pipeline as workflow
+
+        with patch.object(workflow, "create_ticket_branch", return_value="ai-sdlc/T-1-run-1234") as create:
+            result = workflow.create_ticket_branch_node({
+                "git_integration_enabled": True,
+                "git_repository_ready": True,
+                "git_workspace_path": "C:/repo",
+                "git_base_branch": "master",
+                "git_base_sha": "a" * 40,
+                "ticket_id": "T-1",
+                "workflow_run_id": "run-1234",
+            })
+
+        self.assertEqual(result["git_ticket_branch"], "ai-sdlc/T-1-run-1234")
+        self.assertEqual(result["current_step"], "code_development")
+        self.assertIsNone(result["error"])
+        create.assert_called_once()
+
+    def test_code_analysis_approval_routes_to_branch_only_when_change_is_needed(self):
+        code_change_state = {
+            "pending_approval": "code_analysis",
+            "needs_code_change": True,
+            "git_integration_enabled": True,
+        }
+        no_change_state = {
+            "pending_approval": "code_analysis",
+            "needs_code_change": False,
+            "git_integration_enabled": True,
+        }
+        self.assertEqual(resolve_approval_target(code_change_state), "create_ticket_branch")
+        self.assertEqual(resolve_approval_target(no_change_state), "stp_preparation")
+
+    def test_rejected_code_analysis_does_not_proceed_to_ticket_branch(self):
+        from unittest.mock import patch
+        from app.workflow import pipeline as workflow
+
+        with patch.object(workflow, "interrupt", return_value="rejected"):
+            result = workflow.human_approval({
+                "pending_approval": "code_analysis",
+                "needs_code_change": True,
+                "git_integration_enabled": True,
+                "approval_next": "code_development",
+            })
+
+        self.assertEqual(result.goto, workflow.END)
+        self.assertEqual(result.update["next_nodes"], [])
+
+    def test_new_workflow_run_captures_the_github_toggle(self):
+        from unittest.mock import patch
+        from app.api import run_lifecycle
+
+        snapshot = {"values": {"GITHUB_INTEGRATION_ENABLED": "true"}}
+        with patch.object(run_lifecycle.settings_store, "safe_snapshot", return_value=snapshot), \
+             patch.object(run_lifecycle.run_store, "list_incomplete_runs", return_value=[]), \
+             patch.object(run_lifecycle.run_store, "save_run") as save_run, \
+             patch.object(run_lifecycle.run_store, "save_config_snapshot") as save_snapshot, \
+             patch.object(run_lifecycle, "reset_ticket_log_file"):
+            thread_id, state = run_lifecycle._create_workflow_run("T-1")
+
+        self.assertTrue(state["git_integration_enabled"])
+        self.assertEqual(state["workflow_run_id"], thread_id)
+        save_run.assert_called_once_with(thread_id, "T-1", state)
+        save_snapshot.assert_called_once_with(thread_id, snapshot)
+
+    def test_github_enabled_run_requires_exclusive_repository_access(self):
+        from unittest.mock import patch
+        from fastapi import HTTPException
+        from app.api import run_lifecycle
+
+        snapshot = {"values": {"GITHUB_INTEGRATION_ENABLED": "true"}}
+        with patch.object(run_lifecycle.settings_store, "safe_snapshot", return_value=snapshot), \
+             patch.object(
+                 run_lifecycle.run_store,
+                 "list_incomplete_runs",
+                 return_value=[{"run_id": "existing-run"}],
+             ), \
+             patch.object(
+                 run_lifecycle.run_store,
+                 "get_config_snapshot",
+                 return_value=snapshot,
+             ), \
+             patch.object(run_lifecycle.run_store, "save_run") as save_run, \
+             patch.object(run_lifecycle, "reset_ticket_log_file"):
+            with self.assertRaises(HTTPException) as error:
+                run_lifecycle._create_workflow_run("T-1")
+
+        self.assertEqual(error.exception.status_code, 409)
+        save_run.assert_not_called()
 
     def test_code_change_routes_to_code_development(self):
         self.assertEqual(route_after_code_analysis({"needs_code_change": True}), "code_development")
