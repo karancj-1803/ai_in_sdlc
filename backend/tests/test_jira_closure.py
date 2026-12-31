@@ -60,6 +60,22 @@ class JiraClosureDraftTests(unittest.TestCase):
         self.assertEqual(status["tested"], "2 of 3 passed")
         self.assertEqual(status["result"], "Not fixed: tests failed. Status left unchanged.")
 
+    def test_git_enabled_run_requires_stp_to_verify_the_branch_preview(self):
+        report = {
+            "overall_status": "PASSED",
+            "total_tests": 3,
+            "passed_tests": 3,
+            "git_preview_verified": False,
+        }
+        status = draft(
+            fixed_state(
+                git_integration_enabled=True,
+                stp_execution_report=report,
+            )
+        )
+        self.assertEqual(status["outcome"], "open")
+        self.assertIn("ticket branch was not verified by STP", status["result"])
+
     def test_external_issue_has_no_fix(self):
         status = draft(fixed_state(issue_scope="external", code_patch=None, review_feedback=None,
                                    stp_execution_report=None, code_analysis_report=None))

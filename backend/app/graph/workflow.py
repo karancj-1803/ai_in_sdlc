@@ -4,8 +4,15 @@ from langgraph.types import interrupt, Command
 from langgraph.errors import GraphInterrupt
 from time import perf_counter
 from datetime import datetime, timezone
+import os
+from pathlib import Path
 
 from app.graph.state import AgentState
+from app.github_integration import (
+    GitHubIntegrationError,
+    create_ticket_branch,
+    prepare_git_repository,
+)
 from app.run_events import publish_current_run_event, run_event_context
 from app.run_store import RunStore
 from app.utils import (
@@ -90,6 +97,88 @@ from app.agents.code_review import run_code_review
 from app.agents.stp_preparation import run_stp_preparation
 from app.agents.stp_execution_agent.stp_execution import run_stp_execution
 from app.agents.jira_closure import run_jira_closure
+
+
+def prepare_git_repository_node(state: AgentState) -> dict:
+    if not state.get("git_integration_enabled"):
+        raise ValueError("Git repository preparation was requested while GitHub integration is disabled.")
+    try:
+        repository_path = os.getenv("BASE_ROOT_DIRECTORY", "").strip()
+        workspace = prepare_git_repository(
+            repository_path=repository_path,
+            repository_url=os.getenv("GITHUB_REPO_URL", ""),
+            base_branch=os.getenv("GITHUB_BASE_BRANCH", "master"),
+            run_id=str(state.get("workflow_run_id") or ""),
+        )
+        target_directory_value = os.getenv("GITHUB_TARGET_DIRECTORY", "react-bug-demo").strip()
+        if not target_directory_value:
+            raise ValueError("GITHUB_TARGET_DIRECTORY must identify the application subdirectory.")
+        target_directory = Path(target_directory_value)
+        repository_root = Path(workspace["workspace_path"]).resolve()
+        target_root = (repository_root / target_directory).resolve()
+        try:
+            target_root.relative_to(repository_root)
+        except ValueError as exc:
+            raise ValueError("GITHUB_TARGET_DIRECTORY must stay inside the configured repository.") from exc
+        if target_root == repository_root:
+            raise ValueError("GITHUB_TARGET_DIRECTORY must identify a subdirectory, not the repository root.")
+        if not target_root.is_dir():
+            raise ValueError(f"GitHub target directory does not exist: {target_root}")
+    except (GitHubIntegrationError, OSError, ValueError) as exc:
+        message = f"Git repository setup failed: {exc}"
+        return {
+            "git_repository_ready": False,
+            "git_setup_error": str(exc),
+            "error": message,
+            "current_step": "code_analysis",
+            "logs": [f"[GitHub] {message}"],
+        }
+
+    return {
+        "repo_root": str(target_root),
+        "repository_root": str(target_root),
+        "git_repository_path": workspace["repository_path"],
+        "git_workspace_path": workspace["workspace_path"],
+        "git_repository_url": workspace["repository_url"],
+        "git_base_branch": workspace["base_branch"],
+        "git_base_sha": workspace["base_sha"],
+        "git_repository_ready": True,
+        "git_setup_error": None,
+        "logs": [
+            f"[GitHub] Updated the local {workspace['base_branch']} branch to {workspace['base_sha'][:12]}."
+        ],
+        "current_step": "code_analysis",
+        "error": None,
+    }
+
+
+def create_ticket_branch_node(state: AgentState) -> dict:
+    if not state.get("git_integration_enabled"):
+        raise ValueError("Ticket branch creation was requested while GitHub integration is disabled.")
+    try:
+        branch = create_ticket_branch(
+            repository_path=str(state.get("git_workspace_path") or ""),
+            ticket_id=str(state.get("ticket_id") or "UNKNOWN"),
+            run_id=str(state.get("workflow_run_id") or ""),
+            branch_prefix=os.getenv("GITHUB_BRANCH_PREFIX", "ai-sdlc"),
+            base_branch=str(state.get("git_base_branch") or "master"),
+            expected_base_sha=str(state.get("git_base_sha") or ""),
+        )
+    except (GitHubIntegrationError, OSError, ValueError) as exc:
+        message = f"Ticket branch creation failed: {exc}"
+        return {
+            "git_setup_error": str(exc),
+            "error": message,
+            "current_step": "code_analysis",
+            "logs": [f"[GitHub] {message}"],
+        }
+    return {
+        "git_ticket_branch": branch,
+        "git_setup_error": None,
+        "logs": [f"[GitHub] Created ticket branch {branch}."],
+        "current_step": "code_development",
+        "error": None,
+    }
 
 
 def _human_approval_decision(result):
@@ -242,8 +331,15 @@ def wrap_agent_node(agent_name: str, node_fn, event_store: RunStore | None = Non
 def route_after_jira_analysis(state: AgentState):
     issue_scope = state.get("issue_scope")
     if issue_scope is None:
-        return None
-    return "jira_closure" if str(issue_scope).lower() == "external" else "code_analysis"
+        target = state.get("approval_next")
+        return (
+            "prepare_git_repository"
+            if state.get("git_integration_enabled") and target == "code_analysis"
+            else None
+        )
+    if str(issue_scope).lower() == "external":
+        return "jira_closure"
+    return "prepare_git_repository" if state.get("git_integration_enabled") else "code_analysis"
 
 
 def route_after_code_analysis(state: AgentState):
@@ -252,8 +348,18 @@ def route_after_code_analysis(state: AgentState):
         return END
     needs_code_change = state.get("needs_code_change")
     if needs_code_change is None:
-        return "code_development" if str(state.get("issue_scope") or "application").lower() == "application" else "stp_preparation"
-    return "code_development" if bool(needs_code_change) else "stp_preparation"
+        needs_code_change = str(state.get("issue_scope") or "application").lower() == "application"
+    if not bool(needs_code_change):
+        return "stp_preparation"
+    return "create_ticket_branch" if state.get("git_integration_enabled") else "code_development"
+
+
+def route_after_git_repository(state: AgentState):
+    return END if state.get("git_setup_error") else "code_analysis"
+
+
+def route_after_ticket_branch(state: AgentState):
+    return END if state.get("git_setup_error") else "code_development"
 
 
 def route_after_code_development(state: AgentState):
@@ -443,7 +549,9 @@ def build_sdlc_graph(interrupt_nodes=None, checkpointer=None, event_store=None):
     # Add Agent Nodes
     builder.add_node("jira_ingestion", wrap_agent_node("jira_ingestion", run_jira_ingestion, event_store))
     builder.add_node("jira_analysis", wrap_agent_node("jira_analysis", run_jira_analysis, event_store))
+    builder.add_node("prepare_git_repository", wrap_agent_node("prepare_git_repository", prepare_git_repository_node, event_store))
     builder.add_node("code_analysis", wrap_agent_node("code_analysis", run_code_analysis, event_store))
+    builder.add_node("create_ticket_branch", wrap_agent_node("create_ticket_branch", create_ticket_branch_node, event_store))
     builder.add_node("code_development", wrap_agent_node("code_development", run_code_development, event_store))
     builder.add_node("code_review", wrap_agent_node("code_review", run_code_review, event_store))
     builder.add_node("stp_preparation", wrap_agent_node("stp_preparation", run_stp_preparation, event_store))
@@ -456,6 +564,16 @@ def build_sdlc_graph(interrupt_nodes=None, checkpointer=None, event_store=None):
     builder.add_edge(START, "jira_ingestion")
     builder.add_edge("jira_ingestion", "human_approval")
     builder.add_edge("jira_analysis", "human_approval")
+    builder.add_conditional_edges(
+        "prepare_git_repository",
+        route_after_git_repository,
+        {END: END, "code_analysis": "code_analysis"},
+    )
+    builder.add_conditional_edges(
+        "create_ticket_branch",
+        route_after_ticket_branch,
+        {END: END, "code_development": "code_development"},
+    )
     builder.add_edge("code_analysis", "human_approval")
     # A failed development run has no patch to approve, so it ends instead of waiting on a dead approval.
     builder.add_conditional_edges("code_development", route_after_code_development,

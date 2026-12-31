@@ -203,20 +203,39 @@ const getRouteAwareEdges = (state = null) => {
 const pickNextNode = (state) => {
   const done = new Set(state?.completed_steps || []);
   const skipCode = state?.needs_code_change === false;
-  return (state?.next_nodes || []).find((id) => (
-    !done.has(id) && !(skipCode && (id === 'code_development' || id === 'code_review'))
-  )) || null;
+  const visibleStep = {
+    prepare_git_repository: 'code_analysis',
+    create_ticket_branch: 'code_development'
+  };
+  for (const step of state?.next_nodes || []) {
+    const nodeId = visibleStep[step] || step;
+    if (
+      INITIAL_NODES.some((node) => node.id === nodeId)
+      && !done.has(nodeId)
+      && !(skipCode && (nodeId === 'code_development' || nodeId === 'code_review'))
+    ) {
+      return nodeId;
+    }
+  }
+  return null;
 };
 
-const getCurrentStepNodeId = (state) => (
-  INITIAL_NODES.some((node) => node.id === state?.current_step)
-    ? state.current_step
-    : null
-);
+const getCurrentStepNodeId = (state) => {
+  const visibleStep = {
+    prepare_git_repository: 'code_analysis',
+    create_ticket_branch: 'code_development'
+  };
+  const nodeId = visibleStep[state?.current_step] || state?.current_step;
+  return INITIAL_NODES.some((node) => node.id === nodeId) ? nodeId : null;
+};
 
 const getWorkflowNodeStatus = (nodeId, state = {}) => {
   const completed = new Set(state?.completed_steps || []);
-  const currentStep = state?.current_step;
+  const currentStep = state?.current_step === 'prepare_git_repository'
+    ? 'code_analysis'
+    : state?.current_step === 'create_ticket_branch'
+      ? 'code_development'
+      : state?.current_step;
   const pendingApproval = state?.pending_approval;
   const issueScope = state?.issue_scope ?? null;
   const needsCodeChange = state?.needs_code_change;
@@ -338,6 +357,8 @@ export default function App() {
     };
   }, [hasStarted, inspectorOpen]);
   const [isWorkflowRunning, setIsWorkflowRunning] = useState(false);
+  const [isGitActionBusy, setIsGitActionBusy] = useState(false);
+  const [gitActionError, setGitActionError] = useState('');
   const [isStreamingRun, setIsStreamingRun] = useState(false);
   const [runTransition, setRunTransition] = useState(null);
   const [currentRunningNode, setCurrentRunningNode] = useState(null);
@@ -1060,6 +1081,34 @@ export default function App() {
     });
   }, [graphState]);
 
+  const handleGitHubAction = async (action) => {
+    const currentThreadId = threadId || ticketId;
+    if (!currentThreadId || isGitActionBusy) return false;
+
+    setIsGitActionBusy(true);
+    setGitActionError('');
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/v1/runs/${encodeURIComponent(currentThreadId)}/github-action`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action })
+        }
+      );
+      const data = await response.json();
+      if (!response.ok) throw new Error(data?.detail || 'GitHub action failed.');
+      setGraphState(data);
+      syncNodesWithState(data, data.next_nodes || []);
+      return true;
+    } catch (error) {
+      setGitActionError(error.message || 'GitHub action failed.');
+      return false;
+    } finally {
+      setIsGitActionBusy(false);
+    }
+  };
+
   const handleApproveStep = async (nodeId, modifiedData = null) => {
     if (!ticketId || !nodeId) return;
 
@@ -1414,6 +1463,9 @@ export default function App() {
               nodeStatus={nodes.find((node) => node.id === selectedNode.id)?.data.status}
               graphState={graphState}
               onApproveStep={handleApproveStep}
+              onGitHubAction={handleGitHubAction}
+              isGitActionBusy={isGitActionBusy}
+              gitActionError={gitActionError}
               onRerunStep={handleRerunStep}
               isSubmitting={isWorkflowRunning || graphState?.run_status === 'paused' || graphState?.run_status === 'pause_requested'}
               onGoHome={clearWorkflowState}

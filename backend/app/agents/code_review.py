@@ -171,7 +171,19 @@ def _build_review_input(state: AgentState) -> Any:
             models_module = importlib.import_module("code_review_agent.models")
             return models_module.ReviewInput.model_validate(payload)
 
-    mode = _first_text(state.get("code_review_input_mode"), os.getenv("CODE_REVIEW_INPUT_MODE"), "state").lower()
+    if "git_integration_enabled" in state:
+        git_integration_enabled = bool(state.get("git_integration_enabled"))
+    else:
+        configured_git_toggle = os.getenv("GITHUB_INTEGRATION_ENABLED")
+        git_integration_enabled = (
+            configured_git_toggle is None
+            or configured_git_toggle.strip().lower() in {"1", "true", "yes", "on"}
+        )
+    mode = (
+        _first_text(state.get("code_review_input_mode"), os.getenv("CODE_REVIEW_INPUT_MODE"), "state").lower()
+        if git_integration_enabled
+        else "state"
+    )
     if mode == "git":
         repository_path = _first_text(state.get("code_review_repository_path"), os.getenv("CODE_REVIEW_REPOSITORY_PATH"))
         codebase_folder = _first_text(state.get("code_review_codebase_folder"), os.getenv("CODE_REVIEW_CODEBASE_FOLDER"))

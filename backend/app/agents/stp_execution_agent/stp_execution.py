@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
@@ -15,7 +17,7 @@ from app.env_config import env_path
 
 from .agent.config import Settings
 from .conversions import convert_stp_plan, get_application_url
-from .execution import _atomic_json, execute_stp_suite, merge_rerun
+from .execution import _atomic_json, check_application_reachable, execute_stp_suite, merge_rerun
 
 try:
     from app.graph.state import AgentState
@@ -44,6 +46,7 @@ class STPExecutionOutput(BaseModel):
     errors: list[str] = Field(default_factory=list)
     exit_criteria: Dict[str, Any] = Field(default_factory=dict)
     rerun_case_ids: list[str] = Field(default_factory=list)
+    git_preview_verified: bool = False
 
 
 def artifacts_root() -> Path:
@@ -79,7 +82,24 @@ def run_stp_execution(
     stp_plan = state.get("stp_plan")
     try:
         suite_name, testcases = convert_stp_plan(stp_plan)
-        base_url = get_application_url()
+        git_enabled = bool(state.get("git_integration_enabled"))
+        if git_enabled:
+            base_url = os.getenv("STP_PREVIEW_READY_URL", "").strip()
+            parsed_url = urlparse(base_url)
+            if (
+                parsed_url.scheme != "http"
+                or parsed_url.hostname not in {"localhost", "127.0.0.1", "::1"}
+                or not parsed_url.port
+                or parsed_url.username
+                or parsed_url.password
+                or parsed_url.fragment
+            ):
+                raise ValueError(
+                    "Git-enabled STP requires STP_PREVIEW_READY_URL to be a local HTTP URL with an explicit port."
+                )
+            check_application_reachable(base_url)
+        else:
+            base_url = get_application_url()
         if not base_url:
             raise ValueError(
                 "STP execution requires STP_APPLICATION_URL or APP_BASE_URL in the application .env."
@@ -187,6 +207,7 @@ def run_stp_execution(
             errors=list(execution_result.get("errors", [])),
             exit_criteria=execution_result.get("exit_criteria") or {},
             rerun_case_ids=rerun_ids,
+            git_preview_verified=git_enabled,
         ).model_dump()
 
         return {
@@ -198,6 +219,7 @@ def run_stp_execution(
             "current_step": "stp_execution",
             "completed_steps": ["stp_execution"],
             "step_outputs": {"stp_execution": report},
+            "git_stp_preview_verified": report["git_preview_verified"],
             "pending_approval": "stp_execution",
             "pending_retry": None,
             "approval_next": "jira_closure",
@@ -213,6 +235,7 @@ def run_stp_execution(
             "current_step": "stp_execution",
             "completed_steps": [],
             "step_outputs": {"stp_execution": report},
+            "git_stp_preview_verified": False,
             "pending_approval": None,
             "pending_retry": "stp_execution",
             "approval_next": None,

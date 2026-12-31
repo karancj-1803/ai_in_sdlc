@@ -38,7 +38,7 @@ const withNotes = (comment, notes) => {
   return points.length ? [comment, 'Developer notes:', ...points.map((point) => `- ${point}`)].join('\n') : comment;
 };
 
-const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveStep, onRerunStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, nextStepLabel, theme, isSubmitting }) => {
+const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveStep, onGitHubAction, isGitActionBusy, gitActionError, onRerunStep, onGoHome, onClose, onUpdateJiraIngestionData, onUpdateJiraAnalysisData, nextStepLabel, theme, isSubmitting }) => {
   const isVisible = !!selectedNode;
   const isDark = theme === 'dark';
   const [closureConfirmation, setClosureConfirmation] = useState('');
@@ -55,6 +55,10 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
   const [guidance, setGuidance] = useState('');
   const [patchEdits, setPatchEdits] = useState(null);
   const [newTestCases, setNewTestCases] = useState([]);
+  const gitPublish = graphState?.git_publish || {};
+  const gitActions = gitPublish.actions || {};
+  const gitPublishingRequired = graphState?.git_integration_enabled && !!graphState?.git_ticket_branch;
+  const gitMerged = !gitPublishingRequired || gitPublish.merged === true;
 
   const nodeId = selectedNode?.id;
   const nodeData = selectedNode?.data || {};
@@ -67,7 +71,7 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
   const nestedReview = artifactData?.code_review || artifactData?.review_feedback || artifactData?.review_report;
   const reviewReport = nestedReview || artifactData || graphState?.review_feedback || graphState?.step_outputs?.code_review || {};
   const reviewResult = String(reviewReport?.overallResult || reviewReport?.overall_result || '').trim().toUpperCase();
-  const isPaused = graphState?.pending_approval === nodeId;
+  const isPaused = nodeStatus === 'PAUSED' || graphState?.pending_approval === nodeId;
   const isFailedCodeReview = nodeId === 'code_review' && isPaused && reviewResult === 'FAIL';
   const reworkCount = Math.max(0, Number(graphState?.rework_count) || 0);
   const reworkLimitReached = isFailedCodeReview && reworkCount >= MAX_REWORK_ATTEMPTS;
@@ -75,7 +79,6 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
   const llmUsage = isRerunning
     ? null
     : artifactData?.llm_usage || artifactData?.llmUsage || nestedReview?.llmUsage || nestedReview?.llm_usage || graphState?.step_outputs?.[nodeId]?.analysis_report?.llm_usage || null;
-  const isPaused = nodeStatus === 'PAUSED' || graphState?.pending_approval === nodeId;
   const isPausedAtCurrentStep = nodeStatus === 'PAUSED_RUN' || (
     graphState?.run_status === 'paused'
     && graphState?.current_step === nodeId
@@ -265,9 +268,29 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
           <div>
             {stepError && (
               <div role="alert" className="mb-3 rounded-lg border border-danger/30 bg-danger-soft p-3 text-xs text-danger">
-                <div className="mb-1 font-semibold">{nodeData.label.replace(/ Agent$/, '')} could not finish</div>
+                <div className="mb-1 font-semibold">
+                  {graphState?.git_setup_error ? 'Git workflow setup failed' : `${nodeData.label.replace(/ Agent$/, '')} could not finish`}
+                </div>
                 <div className="whitespace-pre-wrap break-words">{String(stepError)}</div>
                 <div className="mt-2 text-xs opacity-80">The run has stopped at this step.{nodeId === 'code_development' ? ' Nothing was changed in the repository.' : ''}</div>
+              </div>
+            )}
+            {graphState?.git_integration_enabled && (
+              <div className="mb-3 space-y-1 rounded-xl border border-line bg-surface p-3 text-xs">
+                <div className="font-semibold text-fg">Git workflow</div>
+                {graphState.git_setup_error ? (
+                  <p role="alert" className="whitespace-pre-wrap text-danger">{graphState.git_setup_error}</p>
+                ) : graphState.git_ticket_branch ? (
+                  <p className="text-fg-muted">
+                    Ticket branch: <code className="break-all text-fg">{graphState.git_ticket_branch}</code>
+                  </p>
+                ) : completedSteps.includes('code_analysis') && graphState.needs_code_change === false ? (
+                  <p className="text-fg-muted">No ticket branch was created because Code Analysis found no code change was needed.</p>
+                ) : graphState.git_repository_ready ? (
+                  <p className="text-fg-muted">Repository ready. A ticket branch is created after Code Analysis approval when a code change is required.</p>
+                ) : (
+                  <p className="text-fg-muted">Git integration is enabled. Repository setup will run after Jira Analysis approval.</p>
+                )}
               </div>
             )}
             {artifactData ? (
@@ -363,6 +386,41 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
         </div>
 
         <div className="space-y-2 border-t border-line bg-surface p-4">
+          {nodeId === 'jira_closure' && status === 'PAUSED' && gitPublishingRequired && (
+            <div className="space-y-2 rounded-xl border border-line bg-bg p-3">
+              <div className="text-sm font-semibold text-fg">Publish reviewed ticket branch</div>
+              <p className="text-xs leading-5 text-fg-muted">
+                Commit and publish the tested changes, then merge the pull request. Jira closure stays blocked until the merge succeeds.
+              </p>
+              {[
+                { action: 'commit', label: 'Commit changes', ready: true, done: !!gitPublish.commit_sha },
+                { action: 'push', label: 'Push branch', ready: !!gitPublish.commit_sha, done: !!gitPublish.pushed },
+                { action: 'create_pr', label: 'Create pull request', ready: !!gitPublish.pushed, done: !!gitPublish.pull_request_url },
+                { action: 'merge', label: 'Merge pull request', ready: !!gitPublish.pull_request_url, done: !!gitPublish.merged }
+              ].map(({ action, label, ready, done }) => (
+                <button
+                  key={action}
+                  type="button"
+                  onClick={() => onGitHubAction?.(action)}
+                  disabled={isGitActionBusy || !ready || done}
+                  className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-line-strong bg-surface px-3 text-xs font-semibold text-fg hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50">
+                  {done ? `${label} complete` : isGitActionBusy ? 'Working…' : label}
+                </button>
+              ))}
+              {gitPublish.pull_request_url && (
+                <a
+                  className="block break-all text-xs text-accent underline"
+                  href={gitPublish.pull_request_url}
+                  target="_blank"
+                  rel="noreferrer">
+                  {gitPublish.pull_request_url}
+                </a>
+              )}
+              {gitActionError && <p role="alert" className="whitespace-pre-wrap text-xs text-danger">{gitActionError}</p>}
+              {gitActions.merge?.message && <p role="status" className="text-xs text-ok">{gitActions.merge.message}</p>}
+            </div>
+          )}
+
           {status === 'PAUSED' && nodeId === 'jira_closure' && !summaryApproved && (
             <>
               <label htmlFor="closure-notes" className="block text-sm font-medium text-fg">Add your own points (optional)</label>
@@ -446,9 +504,11 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
                 {isEditingArtifact
                   ? 'You have unsaved edits. Save or cancel them to enable approval.'
                   : nodeId === 'jira_closure'
-                    ? artifactData?.target_status
-                      ? `This posts the comment to Jira, moves the ticket to ${artifactData.target_status}, and ends this run.`
-                      : 'This posts the comment to Jira, leaves the status unchanged, and ends this run.'
+                    ? !gitMerged
+                      ? 'Merge the ticket pull request before posting the closure to Jira.'
+                      : artifactData?.target_status
+                        ? `This posts the comment to Jira, moves the ticket to ${artifactData.target_status}, and ends this run.`
+                        : 'This posts the comment to Jira, leaves the status unchanged, and ends this run.'
                     : nextStepLabel
                       ? <>Approving runs <span className="font-semibold text-fg">{nextStepLabel}</span> next.</>
                       : 'Approving moves the run to its next step.'}
@@ -461,7 +521,7 @@ const NodeInspectorSidebar = ({ selectedNode, nodeStatus, graphState, onApproveS
                     isEditingArtifact ||
                     isSubmitting ||
                     effectiveStatus !== 'PAUSED' ||
-                    (nodeId === 'jira_closure' && !isValidClosureConfirmation)
+                    (nodeId === 'jira_closure' && (!isValidClosureConfirmation || !gitMerged))
                   }
                   className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-accent-solid px-3 text-sm font-semibold text-on-accent shadow-card transition-colors hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-60">
                   <CheckCircle size={16} aria-hidden="true" />

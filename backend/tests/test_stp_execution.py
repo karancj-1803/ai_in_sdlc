@@ -81,6 +81,44 @@ class STPExecutionTests(unittest.TestCase):
         self.assertEqual(result["pending_approval"], "stp_execution")
         self.assertEqual(result["approval_next"], "jira_closure")
 
+    @patch.dict(
+        os.environ,
+        {"STP_PREVIEW_READY_URL": "http://localhost:5174/"},
+        clear=False,
+    )
+    def test_git_enabled_stp_requires_and_verifies_the_local_branch_preview(self):
+        def fake_executor(suite_name, testcases, base_url, run_dir, settings):
+            return {
+                "suite_name": suite_name,
+                "base_url": base_url,
+                "overall_status": "PASSED",
+                "total_tests": len(testcases),
+                "passed_tests": len(testcases),
+                "failed_tests": 0,
+                "skipped_tests": 0,
+                "test_results": [],
+                "execution_duration_ms": 25,
+                "started_at": "2026-12-09T00:00:00+00:00",
+                "finished_at": "2026-12-09T00:00:01+00:00",
+                "report_path": "",
+                "screenshots": [],
+                "llm_usage": {},
+                "errors": [],
+            }
+
+        with patch(
+            "app.agents.stp_execution_agent.stp_execution.check_application_reachable"
+        ) as check_ready:
+            result = run_stp_execution(
+                {**self.state, "git_integration_enabled": True},
+                executor=fake_executor,
+            )
+
+        check_ready.assert_called_once_with("http://localhost:5174/")
+        self.assertTrue(result["stp_execution_report"]["git_preview_verified"])
+        self.assertTrue(result["git_stp_preview_verified"])
+        self.assertEqual(result["stp_execution_report"]["base_url"], "http://localhost:5174/")
+
     def test_normalizes_legacy_actions(self):
         actions = normalize_stp_actions([
             {"action": "assertVisible", "selector": "form"},

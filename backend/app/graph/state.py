@@ -31,6 +31,20 @@ def take_latest_step(left: Optional[str], right: Optional[str]) -> str:
 
 class AgentState(TypedDict, total=False):
     ticket_id: str
+    workflow_run_id: str
+    git_integration_enabled: bool
+    repo_root: str
+    repository_root: str
+    git_repository_path: str
+    git_workspace_path: str
+    git_repository_url: str
+    git_base_branch: str
+    git_base_sha: str
+    git_repository_ready: bool
+    git_setup_error: Optional[str]
+    git_ticket_branch: str
+    git_stp_preview_verified: bool
+    git_publish: Dict[str, Any]
     hitl_mode: str  # "STEP_BY_STEP"
     hitl_approved_steps: List[str]
     

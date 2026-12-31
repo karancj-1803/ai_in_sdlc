@@ -46,6 +46,8 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("QDRANT_COLLECTION_NAME", "Qdrant collection", "RAG", default="help_portal_knowledge_with_url"),
     Setting("EMBEDDING_MODEL_URL", "Embedding model path or URL", "RAG"),
     Setting("PROJECT_NAME", "Project name", "Repository and analysis"),
+    Setting("GITHUB_INTEGRATION_ENABLED", "Enable GitHub integration", "GitHub", kind="boolean", default="false", description="Use per-run ticket branches and GitHub publishing for new workflow runs."),
+    Setting("GITHUB_TOKEN", "GitHub personal access token", "GitHub", kind="secret", secret=True, description="Stored locally and used only for GitHub operations; never returned by the settings API."),
     Setting("BASE_ROOT_DIRECTORY", "Repository directory", "Code analysis", kind="directory", description="Local repository analyzed by the Code Analysis agent."),
     Setting("CODE_ANALYSIS_ARTIFACTS_FOLDER", "Analysis artifacts folder", "Repository and analysis"),
     Setting("CODE_ANALYSIS_MAX_TURNS", "Analysis turn limit", "Repository and analysis", kind="integer", default="30", minimum=1, maximum=100),
@@ -75,6 +77,13 @@ SETTINGS: tuple[Setting, ...] = (
 )
 
 SETTINGS_BY_KEY = {setting.key: setting for setting in SETTINGS}
+RUN_ENV_KEYS = (
+    "GITHUB_REPO_URL",
+    "GITHUB_BASE_BRANCH",
+    "GITHUB_BRANCH_PREFIX",
+    "GITHUB_TARGET_DIRECTORY",
+    "STP_PREVIEW_READY_URL",
+)
 _SETTINGS_LOCK = threading.RLock()
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -139,6 +148,8 @@ class SettingsStore:
                 )
             else:
                 values[setting.key] = current
+        for key in RUN_ENV_KEYS:
+            values[key] = os.environ.get(key, "")
         return {
             "captured_at": datetime.now(timezone.utc).isoformat(),
             "values": values,
@@ -156,6 +167,10 @@ class SettingsStore:
             saved_value = snapshot_values.get(setting.key, setting.default)
             if isinstance(saved_value, str):
                 environment[setting.key] = saved_value
+        for key in RUN_ENV_KEYS:
+            saved_value = snapshot_values.get(key, "")
+            if isinstance(saved_value, str):
+                environment[key] = saved_value
         return environment
 
     def update(

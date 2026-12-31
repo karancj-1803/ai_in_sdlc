@@ -30,6 +30,38 @@ def request(**overrides):
 
 
 class ClosureApprovalTests(unittest.TestCase):
+    def test_git_enabled_closure_requires_a_merged_ticket_pull_request(self):
+        graph = waiting_run()
+        graph.get_state.return_value.values.update({
+            "git_integration_enabled": True,
+            "git_ticket_branch": "ai-sdlc/T-1-run",
+            "git_publish": {},
+        })
+        with patch.object(main, "graph", graph), patch.object(main, "publish_closure") as publish:
+            with self.assertRaises(HTTPException) as ctx:
+                main.approve_workflow(request())
+
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertIn("Merge the approved ticket pull request", ctx.exception.detail)
+        publish.assert_not_called()
+        graph.invoke.assert_not_called()
+
+    def test_git_enabled_closure_can_be_published_after_merge(self):
+        graph = waiting_run()
+        graph.get_state.return_value.values.update({
+            "git_integration_enabled": True,
+            "git_ticket_branch": "ai-sdlc/T-1-run",
+            "git_publish": {"merged": True},
+        })
+        published = {"comment": COMMENT, "status": "Fixed"}
+        with patch.object(main, "graph", graph), \
+                patch.object(main, "_run_workflow_worker", return_value={}) as run_worker, \
+                patch.object(main, "publish_closure", return_value=published) as publish:
+            main.approve_workflow(request())
+
+        publish.assert_called_once()
+        self.assertTrue(run_worker.call_args.kwargs["update"]["jira_closure_status"]["posted"])
+
     def test_approval_publishes_and_records_it(self):
         graph = waiting_run()
         published = {"comment": COMMENT, "status": "Fixed"}

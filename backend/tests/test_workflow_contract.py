@@ -192,6 +192,84 @@ class WorkflowContractTests(unittest.TestCase):
     def test_application_issue_routes_to_code_analysis(self):
         self.assertEqual(route_after_jira_analysis({"issue_scope": "application"}), "code_analysis")
 
+    def test_git_toggle_routes_only_enabled_runs_through_workspace_setup(self):
+        self.assertEqual(
+            route_after_jira_analysis(
+                {"issue_scope": "application", "git_integration_enabled": False}
+            ),
+            "code_analysis",
+        )
+        self.assertEqual(
+            route_after_jira_analysis(
+                {"issue_scope": "application", "git_integration_enabled": True}
+            ),
+            "prepare_git_repository",
+        )
+        self.assertEqual(
+            route_after_code_analysis(
+                {"needs_code_change": True, "git_integration_enabled": False}
+            ),
+            "code_development",
+        )
+        self.assertEqual(
+            route_after_code_analysis(
+                {"needs_code_change": True, "git_integration_enabled": True}
+            ),
+            "create_ticket_branch",
+        )
+
+    def test_disabled_git_workspace_node_does_not_call_git_integration(self):
+        from unittest.mock import patch
+        from app.graph import workflow
+
+        with patch.object(workflow, "prepare_git_repository") as prepare:
+            with self.assertRaisesRegex(ValueError, "GitHub integration is disabled"):
+                workflow.prepare_git_repository_node({"git_integration_enabled": False})
+
+        prepare.assert_not_called()
+
+    def test_git_repository_setup_failure_is_visible_and_stops_before_code_analysis(self):
+        from unittest.mock import patch
+        from app.github_integration import GitHubIntegrationError
+        from app.graph import workflow
+
+        with patch.object(
+            workflow,
+            "prepare_git_repository",
+            side_effect=GitHubIntegrationError("GITHUB_TOKEN is missing."),
+        ):
+            result = workflow.prepare_git_repository_node({
+                "git_integration_enabled": True,
+                "workflow_run_id": "run-1",
+            })
+
+        self.assertFalse(result["git_repository_ready"])
+        self.assertIn("GITHUB_TOKEN is missing", result["error"])
+        self.assertEqual(result["current_step"], "code_analysis")
+        self.assertEqual(workflow.route_after_git_repository(result), workflow.END)
+
+    def test_ticket_branch_creation_failure_is_visible_and_stops_before_development(self):
+        from unittest.mock import patch
+        from app.github_integration import GitHubIntegrationError
+        from app.graph import workflow
+
+        with patch.object(
+            workflow,
+            "create_ticket_branch",
+            side_effect=GitHubIntegrationError("The local repository is dirty."),
+        ):
+            result = workflow.create_ticket_branch_node({
+                "git_integration_enabled": True,
+                "git_workspace_path": "C:/repo",
+                "git_base_branch": "master",
+                "ticket_id": "T-1",
+                "workflow_run_id": "run-1",
+            })
+
+        self.assertIn("dirty", result["error"])
+        self.assertEqual(result["current_step"], "code_analysis")
+        self.assertEqual(workflow.route_after_ticket_branch(result), workflow.END)
+
     def test_code_change_routes_to_code_development(self):
         self.assertEqual(route_after_code_analysis({"needs_code_change": True}), "code_development")
 

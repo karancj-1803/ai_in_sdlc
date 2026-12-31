@@ -13,7 +13,12 @@ from app.settings_store import SettingsStore, SettingsValidationError
 class SettingsStoreTests(unittest.TestCase):
     def test_secret_values_are_redacted_from_api_and_snapshots(self):
         with tempfile.TemporaryDirectory() as temp_dir, patch.dict(
-            os.environ, {"JIRA_TOKEN": "test-key-not-for-output"}, clear=False
+            os.environ,
+            {
+                "JIRA_TOKEN": "test-key-not-for-output",
+                "GITHUB_TOKEN": "github-token-not-for-output",
+            },
+            clear=False,
         ):
             store = SettingsStore(Path(temp_dir) / ".env")
 
@@ -26,7 +31,10 @@ class SettingsStoreTests(unittest.TestCase):
             self.assertIsNone(token["value"])
             self.assertNotIn("test-key-not-for-output", str(public))
             self.assertNotIn("test-key-not-for-output", str(snapshot))
+            self.assertNotIn("github-token-not-for-output", str(public))
+            self.assertNotIn("github-token-not-for-output", str(snapshot))
             self.assertEqual(snapshot["values"]["JIRA_TOKEN"], {"configured": True})
+            self.assertEqual(snapshot["values"]["GITHUB_TOKEN"], {"configured": True})
 
     def test_valid_updates_persist_and_blank_secret_preserves_saved_value(self):
         with tempfile.TemporaryDirectory() as temp_dir, patch.dict(
@@ -87,6 +95,8 @@ class SettingsStoreTests(unittest.TestCase):
 
         self.assertIn("RAG", keys)
         self.assertIn("JIRA_AUTH_MODE", keys)
+        self.assertIn("GITHUB_INTEGRATION_ENABLED", keys)
+        self.assertIn("GITHUB_TOKEN", keys)
         self.assertNotIn("API_PROVIDER", keys)
         self.assertNotIn("OPENAI_API_KEY", keys)
 
@@ -108,15 +118,44 @@ class SettingsStoreTests(unittest.TestCase):
                 "RAG": "true",
                 "LLM_MAX_RETRIES": "2",
                 "JIRA_TOKEN": {"configured": True},
+                "GITHUB_TOKEN": {"configured": True},
             }
         }
-        with patch.dict(os.environ, {"JIRA_TOKEN": "current-key"}, clear=False):
+        with patch.dict(
+            os.environ,
+            {"JIRA_TOKEN": "current-key", "GITHUB_TOKEN": "current-github-token"},
+            clear=False,
+        ):
             environment = SettingsStore().worker_environment(snapshot)
 
         self.assertEqual(environment["JIRA_AUTH_MODE"], "bearer")
         self.assertEqual(environment["RAG"], "true")
         self.assertEqual(environment["LLM_MAX_RETRIES"], "2")
         self.assertEqual(environment["JIRA_TOKEN"], "current-key")
+        self.assertEqual(environment["GITHUB_TOKEN"], "current-github-token")
+
+    def test_github_toggle_defaults_off_and_run_config_is_snapshotted(self):
+        with patch.dict(
+            os.environ,
+            {
+                "GITHUB_REPO_URL": "https://github.com/example/application.git",
+                "GITHUB_BASE_BRANCH": "master",
+                "GITHUB_BRANCH_PREFIX": "ai-sdlc",
+                "GITHUB_TARGET_DIRECTORY": "react-bug-demo",
+                "STP_PREVIEW_READY_URL": "http://localhost:5174/",
+            },
+            clear=False,
+        ):
+            store = SettingsStore()
+            snapshot = store.safe_snapshot()
+            environment = store.worker_environment(snapshot)
+
+        self.assertEqual(snapshot["values"]["GITHUB_INTEGRATION_ENABLED"], "false")
+        self.assertEqual(environment["GITHUB_INTEGRATION_ENABLED"], "false")
+        self.assertEqual(environment["GITHUB_REPO_URL"], "https://github.com/example/application.git")
+        self.assertEqual(environment["GITHUB_BASE_BRANCH"], "master")
+        self.assertEqual(environment["GITHUB_TARGET_DIRECTORY"], "react-bug-demo")
+        self.assertEqual(environment["STP_PREVIEW_READY_URL"], "http://localhost:5174/")
 
     def test_settings_api_redacts_secrets_and_rejects_invalid_values(self):
         with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {}, clear=False):
@@ -125,7 +164,12 @@ class SettingsStoreTests(unittest.TestCase):
                 client = TestClient(main.app)
                 response = client.put(
                     "/api/v1/settings",
-                    json={"values": {"JIRA_TOKEN": "api-secret-value"}},
+                    json={
+                        "values": {
+                            "JIRA_TOKEN": "api-secret-value",
+                            "GITHUB_TOKEN": "api-github-secret",
+                        }
+                    },
                 )
                 fetched = client.get("/api/v1/settings")
                 invalid = client.put(
@@ -135,7 +179,9 @@ class SettingsStoreTests(unittest.TestCase):
 
             self.assertEqual(response.status_code, 200)
             self.assertNotIn("api-secret-value", response.text)
+            self.assertNotIn("api-github-secret", response.text)
             self.assertNotIn("api-secret-value", fetched.text)
+            self.assertNotIn("api-github-secret", fetched.text)
             self.assertEqual(invalid.status_code, 422)
 
 

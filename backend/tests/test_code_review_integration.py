@@ -1,3 +1,4 @@
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -74,6 +75,74 @@ class CodeReviewIntegrationTests(unittest.TestCase):
         self.assertEqual(review_input.changed_region.after_code, "after from git")
         self.assertEqual(review_input.changed_region.patch, "patch from git")
         self.assertEqual(review_input.changed_region.line_start, 4)
+
+    def test_disabled_github_workflow_uses_state_without_collecting_git_diff(self):
+        state_payload = {
+            "ticket": {
+                "id": "STATE-13",
+                "summary": "State ticket",
+                "description": "State description",
+                "expected_output": "",
+                "actual_output": "",
+                "affected_area": "",
+            },
+            "root_cause": {"reason": "State root cause"},
+            "evidence": [],
+            "recommended_fix_strategy": "State recommendation",
+            "verification_plan": {"steps": []},
+            "changedRegion": {},
+            "changedRegions": [],
+        }
+        state = {
+            "ticket_id": "STATE-13",
+            "git_integration_enabled": False,
+            "code_review_input_mode": "git",
+        }
+
+        with patch(
+            "code_review_agent.state_input.build_multi_file_state_review_payload",
+            return_value=state_payload,
+        ), patch(
+            "code_review_agent.git_integration.collect_git_review",
+            side_effect=AssertionError("Git diff must not run when the toggle is off."),
+        ) as collect_git_review:
+            review_input = _build_review_input(state)
+
+        self.assertEqual(review_input.ticket.id, "STATE-13")
+        collect_git_review.assert_not_called()
+
+    def test_legacy_run_uses_environment_toggle_to_prevent_git_diff(self):
+        state_payload = {
+            "ticket": {
+                "id": "STATE-14",
+                "summary": "State ticket",
+                "description": "State description",
+                "expected_output": "",
+                "actual_output": "",
+                "affected_area": "",
+            },
+            "root_cause": {"reason": "State root cause"},
+            "evidence": [],
+            "recommended_fix_strategy": "State recommendation",
+            "verification_plan": {"steps": []},
+            "changedRegion": {},
+            "changedRegions": [],
+        }
+        with patch.dict(
+            os.environ,
+            {"GITHUB_INTEGRATION_ENABLED": "false", "CODE_REVIEW_INPUT_MODE": "git"},
+            clear=False,
+        ), patch(
+            "code_review_agent.state_input.build_multi_file_state_review_payload",
+            return_value=state_payload,
+        ), patch(
+            "code_review_agent.git_integration.collect_git_review",
+            side_effect=AssertionError("Git diff must not run when the toggle is off."),
+        ) as collect_git_review:
+            review_input = _build_review_input({"ticket_id": "STATE-14"})
+
+        self.assertEqual(review_input.ticket.id, "STATE-14")
+        collect_git_review.assert_not_called()
 
     def test_adapter_converts_workflow_patch_and_analysis_context(self):
         state = {

@@ -66,6 +66,8 @@ def _open_reasons(state: AgentState, patched: bool, report: Dict[str, Any]) -> L
     if str(state.get("issue_scope") or "").lower() == "external":
         return ["external issue"]
     reasons = []
+    if state.get("git_integration_enabled") and report.get("git_preview_verified") is not True:
+        reasons.append("ticket branch was not verified by STP")
     if not patched:
         reasons.append("no code change")
     elif _dict(state.get("review_feedback")).get("is_passed") is not True:

@@ -1,9 +1,11 @@
 import asyncio
+import hashlib
 import json
 import os
 import re
 import sqlite3
 import logging
+import threading
 from pathlib import Path
 from typing import Dict, List, Literal
 
@@ -42,6 +44,7 @@ from app.agents.stp_execution_agent.stp_execution import artifacts_root
 from app.agents.code_development import CodingAgent, PatchProposal
 from app.agents.jira_closure import add_developer_notes
 from app.jira_publish import JiraPublishError, publish_closure
+from app.github_integration import GitHubIntegrationError, run_github_action
 from app.approval_edits import (
     ApprovalEditError,
     apply_code_analysis_guidance,
@@ -51,6 +54,8 @@ from app.approval_edits import (
 
 configure_terminal_logging()
 logger = logging.getLogger(__name__)
+_GIT_WORKFLOW_START_LOCK = threading.Lock()
+_GIT_ACTION_LOCK = threading.Lock()
 
 WORKFLOW_ORDER: List[str] = [
     "jira_ingestion",
@@ -250,6 +255,10 @@ class RerunWorkflowRequest(BaseModel):
     rerun_reason: str | None = Field(default=None, max_length=2000)
 
 
+class GitHubActionRequest(BaseModel):
+    action: Literal["commit", "push", "create_pr", "merge"]
+
+
 class SettingsUpdateRequest(BaseModel):
     values: Dict[str, object] = Field(default_factory=dict)
     clear_secrets: List[str] = Field(default_factory=list)
@@ -328,6 +337,17 @@ def apply_approved_code_patch(current_values: Dict[str, object], ticket_id: str)
 
     updated_patch = dict(code_patch)
     updated_patch.update(application_result)
+    applied_hashes = {}
+    for filename in application_result.get("files_modified", []):
+        path = Path(str(filename)).expanduser().resolve()
+        try:
+            path.relative_to(repo_root)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail="Applied patch target escaped the application root.") from exc
+        if not path.is_file():
+            raise HTTPException(status_code=409, detail="An applied patch file is missing.")
+        applied_hashes[str(filename)] = hashlib.sha256(path.read_bytes()).hexdigest()
+    updated_patch["applied_file_hashes"] = applied_hashes
     updated_patch["status"] = "APPLIED"
     updated_patch["patched_file"] = str(targets[0][0])
     return updated_patch
@@ -573,18 +593,45 @@ def _run_workflow_worker(
 
 
 def _create_workflow_run(ticket_id: str):
-    reset_ticket_log_file(ticket_id)
-    state = {
-        "ticket_id": ticket_id,
-        "run_started_at": datetime.now(timezone.utc).isoformat(),
-        "current_step": "jira_ingestion",
-        "completed_steps": [],
-        "next_nodes": ["jira_ingestion"],
-    }
-    thread_id = str(uuid4())
-    run_store.save_run(thread_id, ticket_id, state)
-    run_store.save_config_snapshot(thread_id, settings_store.safe_snapshot())
-    return thread_id, state
+    with _GIT_WORKFLOW_START_LOCK:
+        configuration_snapshot = settings_store.safe_snapshot()
+        configured_git = (
+            configuration_snapshot.get("values", {}).get("GITHUB_INTEGRATION_ENABLED")
+            == "true"
+        )
+        active_runs = run_store.list_incomplete_runs(limit=None)
+        active_git_runs = []
+        for run in active_runs:
+            snapshot = run_store.get_config_snapshot(run["run_id"]) or {}
+            values = snapshot.get("values") or {}
+            if values.get("GITHUB_INTEGRATION_ENABLED") == "true":
+                active_git_runs.append(run)
+
+        if configured_git and active_runs:
+            raise HTTPException(
+                status_code=409,
+                detail="A Git-enabled workflow needs exclusive use of the local repository. Finish or reject existing runs first.",
+            )
+        if not configured_git and active_git_runs:
+            raise HTTPException(
+                status_code=409,
+                detail="A Git-enabled workflow is using the local repository. Wait until it finishes before starting another run.",
+            )
+
+        reset_ticket_log_file(ticket_id)
+        thread_id = str(uuid4())
+        state = {
+            "ticket_id": ticket_id,
+            "workflow_run_id": thread_id,
+            "git_integration_enabled": configured_git,
+            "run_started_at": datetime.now(timezone.utc).isoformat(),
+            "current_step": "jira_ingestion",
+            "completed_steps": [],
+            "next_nodes": ["jira_ingestion"],
+        }
+        run_store.save_run(thread_id, ticket_id, state)
+        run_store.save_config_snapshot(thread_id, configuration_snapshot)
+        return thread_id, state
 
 
 def _initialize_workflow_checkpoint(thread_id: str, state: dict) -> None:
@@ -882,6 +929,44 @@ def resume_workflow_run(thread_id: str):
     return _workflow_response(thread_id, run["ticket_id"])
 
 
+@app.post("/api/v1/runs/{thread_id}/github-action")
+def run_workflow_github_action(thread_id: str, request: GitHubActionRequest):
+    run = run_store.get_run(thread_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="This run is no longer available.")
+
+    config = {"configurable": {"thread_id": thread_id}}
+    snapshot = graph.get_state(config)
+    current_values = dict(snapshot.values or {})
+    if snapshot.next != ("human_approval",) or current_values.get("pending_approval") != "jira_closure":
+        raise HTTPException(status_code=409, detail="GitHub publishing is available only while Jira Closure is awaiting approval.")
+
+    with _GIT_ACTION_LOCK:
+        try:
+            result = run_github_action(request.action, current_values)
+        except GitHubIntegrationError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        publish = current_values.get("git_publish")
+        publish = dict(publish) if isinstance(publish, dict) else {}
+        actions = publish.get("actions")
+        actions = dict(actions) if isinstance(actions, dict) else {}
+        actions[request.action] = result
+        publish["actions"] = actions
+        if request.action == "commit":
+            publish["commit_sha"] = result["sha"]
+        elif request.action == "push":
+            publish["pushed"] = True
+        elif request.action == "create_pr":
+            publish["pull_request_url"] = result["url"]
+        elif request.action == "merge":
+            publish["merged"] = True
+
+        graph.update_state(config, {"git_publish": publish})
+        _persist_run_state(config, thread_id, run["ticket_id"])
+    return _workflow_response(thread_id, run["ticket_id"])
+
+
 @app.post("/api/v1/approve")
 def approve_workflow(req: ApproveWorkflowRequest):
     # A rejection in either field wins: free text must never turn it into an approval.
@@ -968,6 +1053,14 @@ def approve_workflow(req: ApproveWorkflowRequest):
     if normalized_decision == "approved" and pending == "jira_closure":
         if normalize_human_decision(req.approval_text) != "approved":
             raise HTTPException(status_code=409, detail="Type 'finished' to post the summary and end the run.")
+        if current_values.get("git_integration_enabled") and current_values.get("git_ticket_branch"):
+            publish = current_values.get("git_publish")
+            publish = publish if isinstance(publish, dict) else {}
+            if publish.get("merged") is not True:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Merge the approved ticket pull request before posting the closure to Jira.",
+                )
         # pending_approval outlives the run, so only a graph still paused for approval may be published.
         if current_state.next != ("human_approval",):
             raise HTTPException(status_code=409, detail="This run has already ended; nothing was posted to Jira.")

@@ -587,6 +587,7 @@ def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # 
         report = build_report(state, llm)
         code_change = bool(report["code_change_required"])
         report["needs_code_change"] = code_change
+        report["repo_root"] = str(_workspace_root(state))
         failed = report["investigation_status"] == "analysis_failed"
         # No next step after a failure: approving ends the run instead of testing "no change".
         route = None if failed else "code_development" if code_change else "stp_preparation"
@@ -613,6 +614,7 @@ def run_code_analysis(state: AgentState, llm: Any = None) -> Dict[str, Any]:  # 
         log.exception("run_code_analysis failed")
         message = f"Code analysis failed: {exc}"
         report = _failed_report(str(ticket_id), "", str(exc))
+        report["repo_root"] = str(_workspace_root(state))
         return {
             "code_analysis_report": report,
             "needs_code_change": False,
